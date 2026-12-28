@@ -1160,7 +1160,6 @@ I wrote the first draft.}
        getComputedStyle(bar).borderTopWidth,selectionBelowHeader(),readerFits()]);
    if(splitView){ // One button in the header opens the chat, so no logos float over the text.
      check(!left.offsetWidth && !right.offsetWidth && $("chat-show").offsetWidth>=44 && aligned(paper.bottom,innerHeight),"reader next to a hidden chat");
-     $("toast").hidden=true; // Left over from an earlier check.
      const bar=$("book-actions").getBoundingClientRect();
      check([...$("book-actions").querySelectorAll("button")].every(n=>{ const r=n.getBoundingClientRect();
        return n.scrollWidth<=n.clientWidth+1 && r.left>=bar.left && r.right<=bar.right && r.bottom<=innerHeight && n.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); }),"review bar in the wide reader");
@@ -1959,8 +1958,22 @@ I wrote the first draft.}
  check(input.value==="Keep my unsent note" && $("send-error").textContent.includes("changed"),"stale note sent or lost");
  input.value="";
  $("book-menu").click();
+ const beforeReviewCopy=copied.length;
+ click(modal,"Copy accepted edits");
+ await until(()=>copied.length>beforeReviewCopy && !$("toast").hidden && $("toast").textContent.startsWith("Copied"),"missing copy confirmation");
  pages.querySelector('[data-draft="Pending"] .book-row > button').click();
  check(!modal.open && newParagraphs[1].classList.contains("fixed") && !$("book-actions").hidden,"pending link did not open the edit");
+ if(beside()) leaveChat();
+ await settled(); await tick();
+ {
+   const notice=$("toast").getBoundingClientRect(), bar=$("book-actions").getBoundingClientRect();
+   check(notice.height>0 && notice.top>=0 && notice.bottom+8<=bar.top,
+     "copy confirmation overlaps review controls "+[notice.top,notice.bottom,bar.top,bar.bottom]);
+   for(const button of $("book-actions").querySelectorAll("button")){
+     const r=button.getBoundingClientRect();
+     check(button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),"copy blocked "+button.textContent);
+   }
+ }
  click($("book-actions"),"Accept");
  await until(()=>newParagraphs[1].classList.contains("confirmed"),"could not accept sibling revision");
  const externalDecision=room.messages.at(-1);
@@ -2029,7 +2042,7 @@ I wrote the first draft.}
    await until(()=>paraList().length===countBefore-1 && $("book-actions").textContent.includes("Keep separate"),"no pair preview");
    check(reviewShown() && $("book-back").textContent.includes("¶2–3") &&
      !input.value && !room.busy && room.messages.length===before+1,"join launched worker or targeted wrong paragraph");
-   if(splitView){ checkSplit(); leaveChat(); } // The proposal appears beside the chat.
+   if(splitView){ checkSplit(); leaveChat(); await tick(); } // The proposal appears beside the chat.
    checkReadingControls();
    click($("book-actions"),"Keep separate");
    await until(()=>paraList().length===countBefore,"pair rejection lost a paragraph");
@@ -2158,6 +2171,7 @@ I wrote the first draft.}
    const place=()=>$("book-actions").querySelector(".review-place")?.textContent || "";
    const id=room.messages.at(-1).id;
    viewChanges($("message-"+id));
+   if(splitView) await tick(); // Let the review bar reflow after closing the chat.
    check(place().startsWith("2 of 2") && $("book-count").textContent==="2" && readerFits(),"change counter "+place());
    checkReadingControls();
    const step=label=>$("book-actions").querySelector('[aria-label="'+label+'"]').click();

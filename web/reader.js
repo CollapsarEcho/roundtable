@@ -106,6 +106,10 @@ function makeReader() {
   const feedbackNotes = new Map();
   const active = () => currentMode === "book";
   new ResizeObserver(fitPane).observe(panel);
+  // The review bar can wrap or move between the manuscript and the composer.
+  new ResizeObserver(([entry]) => {
+    $("toast").style.setProperty("--review-height", entry.target.offsetHeight + "px");
+  }).observe($("book-actions"), {box:"border-box"});
   roomy.onchange = fitPane;
   arrange();
   const flat = s => s.replace(/\s+/g," ").trim();

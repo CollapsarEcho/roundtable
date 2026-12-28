@@ -841,7 +841,10 @@ del .tex-preview { background: linear-gradient(currentColor, currentColor) cente
 #book-right { right: max(14px,env(safe-area-inset-right)); }
 .book-view .composer .face { width: var(--disc); height: var(--disc); }
 /* The reader scrolls all the way to the bottom. Only the floating buttons catch taps. */
-body:has(.room.book-view) .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+body:has(.room.book-view) .toast {
+  /* Clear the floating controls, including a two-row review bar on narrow screens. */
+  bottom: calc(max(76px, var(--review-height, 0px) + 26px) + env(safe-area-inset-bottom));
+}
 .book-view:not(.discuss) #book { scroll-padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .book-view:not(.discuss) .composer { grid-row: 3; align-self: end; min-height: 50px; pointer-events: none; }
 .book-view:not(.discuss) .composer button { pointer-events: auto; }
