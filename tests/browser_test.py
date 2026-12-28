@@ -138,7 +138,7 @@ I wrote the first draft.}
                     self.server.originals = [f.read_text() for f in files]
                 texts = [f.read_text() for f in files] if body["text"] else self.server.originals
                 for part in re.split(r"\n\n(?=latex/)", body["text"])[1:]:
-                    before, after = part.split("【原文】\n")[1].split("\n\n【替换为】\n")
+                    before, after = part.split("[Original]\n")[1].split("\n\n[Replacement]\n")
                     hits = [n for n, text in enumerate(texts) if before in text]
                     assert len(hits) == 1 and texts[hits[0]].count(before) == 1, before
                     texts[hits[0]] = texts[hits[0]].replace(before, after)
@@ -513,7 +513,7 @@ I wrote the first draft.}
  receipt.querySelector(".record-info").click();
  check(receipt.parentElement.open,"record title cannot expand");
  message({id:"q",text:"",status:"ok",stage:"answer",who:PARTNER,ts:1700000000,
-   question:{question:"选择处理方式？",options:["A","B"],recommended:0}});
+   question:{question:"Which option?",options:["A","B"],recommended:0}});
  const q=$("message-q");
  check(q.matches(".card.feedback-card") && !q.querySelector("input:checked") &&
        q.querySelector(".primary").disabled,"implicit consent");
@@ -554,19 +554,23 @@ I wrote the first draft.}
  check($("plan-old-plan")?.textContent.includes("View plan"),"legacy approval lost");
  check(!document.querySelector(".folded") && document.documentElement.scrollHeight<=innerHeight+1,"fold and scroll");
  stick=true;
- message({...plan,id:"summary",stage:"summary",text:"## 共识\n"+"保留原图。".repeat(300)+"\n\n## 分歧\n无。\n\n## 待验证\n- 比例尺\n\n## 下一步\n查原图。"});
+ message({...plan,id:"summary",stage:"summary",text:"## Consensus\n"+"Keep the figure. ".repeat(300)+"\n\n## Disagreements\nNone.\n\n## Open questions\n- Scale bar\n\n## Next steps\nCheck the original."});
  const sections=$("message-summary").querySelectorAll(".summary-section");
- check(sections.length===4 && sections[2].querySelector("li").textContent==="比例尺" &&
+ check(sections.length===4 && sections[2].querySelector("li").textContent==="Scale bar" &&
        $("message-summary").matches(".summary-card.optional"),"structured summary lost content");
  if(innerHeight<1000){ // A tall window shows this summary in full.
  const folded=$("message-summary").querySelector(".folded .summary-rows");
- check(folded && sections[0].offsetHeight<55 && sections[3].getBoundingClientRect().bottom<=folded.getBoundingClientRect().bottom+1,"fold hid disagreements or next steps");
+ // Stacked headings occupy a separate row. Only the body is clamped.
+ const preview=sections[0].querySelector(".section-copy");
+ check(folded && preview.offsetHeight<55 && preview.scrollHeight>preview.clientHeight && sections[3].getBoundingClientRect().bottom<=folded.getBoundingClientRect().bottom+1,"fold hid disagreements or next steps");
  foldLong($("message-summary"));
  check($("message-summary").querySelectorAll(".acts .fold").length===1,"duplicate summary controls on resize");
  click($("message-summary"),"Show full summary");
- check(sections[0].offsetHeight>100,"summary not expanded");
+ check(preview.offsetHeight>100,"summary not expanded");
  click($("message-summary"),"Show less");
  }
+ message({...plan,id:"compact",stage:"summary",text:"## Keep\nA\n## Gaps\nB\n## Check\nC\n## Next\nD"});
+ check($("message-compact").querySelectorAll(".summary-rows:not(.stacked) .summary-section").length===4,"compact headings stacked");
  message({...plan,id:"free",stage:"summary",text:"## Outstanding questions\n\nNo agreement yet."});
  check($("message-free").querySelector("h3").textContent==="Outstanding questions" &&
        $("message-free").querySelector(".body p").textContent==="No agreement yet.","long summary headings");
@@ -578,7 +582,7 @@ I wrote the first draft.}
        caption.clientHeight<=46,"long record title displaced disclosure");
  oldRow.click();
  check(caption.clientHeight>46 && caption.scrollHeight<=caption.clientHeight+1 && caption.textContent===oldTitle,"history title still clipped");
- message({...plan,id:"chat",stage:"answer",text:"## 共识\n还在讨论。"});
+ message({...plan,id:"chat",stage:"answer",text:"## Consensus\nStill discussing."});
  message({id:"notice",who:"system",text:"Stopped"});
  check($("message-chat").matches(".msg") && $("message-notice").matches(".note"),"ordinary messages became cards");
  message({id:"long-report",who:"user",report_for:"p",text:plan.text,ts:1700000003,imported:true});
@@ -655,7 +659,7 @@ I wrote the first draft.}
  await tick();
  const times={};
  const msg=i=>({id:String(i),who:"gpt",status:"ok",stage:"answer",ts:1700000000+i,
-   text:"**Status update**\n\n"+"正在检查数据。".repeat(26)+"\n\n- item one\n- item two\n- item three"});
+   text:"**Status update**\n\n"+"Checking the data. ".repeat(26)+"\n\n- item one\n- item two\n- item three"});
  for(const n of [50,74,200,300]){
    room.messages=Array.from({length:n},(_,i)=>msg(i));
    drawLog();

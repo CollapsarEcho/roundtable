@@ -784,8 +784,8 @@ function makeReader() {
       const selected = target;
       draft.disabled = true;
       try {
-        const text = "请根据所选回复的方案，直接修改所选范围内的正文，按需重组段落。保留已经合适的内容。" +
-          (note.value.trim() ? "\n补充要求（优先）\n" + note.value.trim() : "");
+        const text = "Revise the selected text using this feedback. Reorganize paragraphs as needed and keep what already works." +
+          (note.value.trim() ? "\nAdditional instructions take priority\n" + note.value.trim() : "");
         await call("-turn",{path:target.path,stamp:target.stamp,at:target.key,proposal:proposal?.id,
           draft:version,agent:writer,stage:"rewrite",text,feedback:message.id});
         if (token !== generation || page !== pageId || !journal.open) return;

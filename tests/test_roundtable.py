@@ -1,4 +1,4 @@
-"""用模拟的 claude / codex 跑完整流程：python3 -m unittest -v（不调用真实模型）"""
+"""Exercise the complete workflow with simulated Claude and Codex clients."""
 import json, os, re, shutil, stat, sys, tempfile, time, unittest
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -13,8 +13,8 @@ prompt = sys.stdin.read()
 log = os.environ["FAKE_DIR"]
 who = "gpt" if "exec" in sys.argv else "claude"
 open(os.path.join(log, "calls.jsonl"), "a").write(json.dumps({"who": who, "argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt}) + "\\n")
-text = who + " 的回答"
-if "仅评审下面这一版" in prompt:
+text = who + " response"
+if "Review only this version of the plan" in prompt:
     text += "\\n[No substantive objection]"
 if who == "gpt":
     print(json.dumps({"type": "thread.started", "thread_id": "g-test"}))
@@ -165,7 +165,7 @@ class Base(unittest.TestCase):
         return self.app
 
     def run_it(self, mode="ask", who=("claude",)):
-        self.room.send("做点事", mode, list(who), 1)
+        self.room.send("Review the project", mode, list(who), 1)
         self.room.worker.join(60)
         self.assertIsNone(self.room.busy)
     def calls(self):
@@ -429,7 +429,7 @@ Private details of the entry.
         span = [initial.index("Remove"),initial.rindex("Keep")-1]
         deleted,prompt = self.turn(self.first,"Delete both.\n```passage\n```",proposal=edit["id"],span=span)
         key = self.first["at"]
-        self.assertIn("内容为空",prompt)
+        self.assertIn("empty passage block",prompt)
         self.assertEqual(deleted["text"],"Delete both.")
         self.assertEqual(deleted["book_quote"],"Remove first.\nRemove second.")
         self.assertEqual(deleted["previous"][key],initial)
@@ -560,7 +560,7 @@ Private details of the entry.
                     self.assertNotIn(item,prompt)
                 continue
             self.assertEqual(call["cwd"],str(self.p))
-            for item in [self.first["path"],str(extra),str(local),"Updated wording.","Use this phrasing later","Next section.","¶3（待审）"]:
+            for item in [self.first["path"],str(extra),str(local),"Updated wording.","Use this phrasing later","Next section.","¶3 (pending)"]:
                 self.assertIn(item,prompt)
             if agent == "claude":
                 self.assertEqual(args[args.index("--tools")+1],"Read,Grep,Glob,WebSearch")
@@ -612,7 +612,7 @@ Private details of the entry.
     def land(self):
         """Apply a copied handoff exactly, as the project's editor is asked to do."""
         text = self.room.paper("book-copy",self.cursor())["text"]
-        pieces = re.findall(r"【原文】\n(.*?)\n\n【替换为】\n(.*?)(?=\n\nlatex/|\Z)", text, re.S)
+        pieces = re.findall(r"\[Original\]\n(.*?)\n\n\[Replacement\]\n(.*?)(?=\n\nlatex/|\Z)", text, re.S)
         for before, after in pieces:
             source = self.intro.read_text()
             self.assertEqual(source.count(before),1)
@@ -749,13 +749,13 @@ Private details of the entry.
         self.assertEqual(list(book["drafts"]["saved"]),[key])
         self.assertEqual(book["chapters"][0]["blocks"][3]["key"],key)
         after = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn(before+"\n\n【替换为】\n"+merged,after)
-        self.assertEqual(after.count("【原文】"),1)
+        self.assertIn(before+"\n\n[Replacement]\n"+merged,after)
+        self.assertEqual(after.count("[Original]"),1)
         revised,prompt = self.turn(at,"```passage\nNew\n```",span=[0,6])
         self.assertIn("Better words stay.",prompt)
         self.assertEqual(revised["revisions"][key],"New"+merged[6:])
         self.room.paper("book-decision",dict(at,**self.cursor(),proposal=revised["id"],accept=True))
-        self.assertIn(before+"\n\n【替换为】\nNew"+merged[6:],self.room.paper("book-copy",self.cursor())["text"])
+        self.assertIn(before+"\n\n[Replacement]\nNew"+merged[6:],self.room.paper("book-copy",self.cursor())["text"])
         self.assertEqual(self.intro.read_text(),original)
         self.intro.write_text(original.replace(before,"Brief.\n% protected\nAnother sentence."))
         with self.assertRaises(r.UserError):
@@ -830,8 +830,8 @@ Private details of the entry.
         p,_ = self.turn(where,"```passage\nStep two.\n```")
         self.room.paper("book-decision",dict(where,**self.cursor(),proposal=p["id"],accept=True))
         handoff = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("One 🪐 small step.\n\n【替换为】\nOne 🪐 small\n\nStep two.",handoff)
-        self.assertEqual(handoff.count("【原文】"),1)
+        self.assertIn("One 🪐 small step.\n\n[Replacement]\nOne 🪐 small\n\nStep two.",handoff)
+        self.assertEqual(handoff.count("[Original]"),1)
         p = self.room.paper("book-join",dict(where,**self.cursor()))
         together = dict(self.first,at=p["joined"])
         suggestion,_ = self.turn(together,"```passage\nOne small step together.\n```",proposal=p["id"])
@@ -840,7 +840,7 @@ Private details of the entry.
         self.restart()
         self.assertEqual(self.room.paper("book",{})["chapters"][0]["blocks"][1]["number"],"1")
         handoff = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("One 🪐 small step.\n\n【替换为】\nOne small step together.",handoff)
+        self.assertIn("One 🪐 small step.\n\n[Replacement]\nOne small step together.",handoff)
         self.assertEqual(self.intro.read_text(),original)
 
     def test_requested_split_and_join_across_siblings(self):
@@ -851,13 +851,13 @@ Private details of the entry.
             p,_ = self.turn(left,"```passage\n"+broken+"\n```",text="分成两段")
             self.assertNotIn("revisions",p)
         p,prompt = self.turn(left,reply,text="帮我拆成两段")
-        self.assertIn("段间只用一个空行",prompt)
+        self.assertIn("one blank line between paragraphs",prompt)
         self.room.paper("book-decision",dict(left,**self.cursor(),proposal=p["id"],accept=True))
         joined = self.room.paper("book-join",dict(right,**self.cursor()))
         self.room.paper("book-decision",dict(right,**self.cursor(),at=joined["joined"],proposal=joined["id"],accept=True))
         handoff = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("Brief.\n\nAnother sentence.\n\n【替换为】\nFirst.\n\nSecond.\nAnother sentence.",handoff)
-        self.assertEqual(handoff.count("【原文】"),1)
+        self.assertIn("Brief.\n\nAnother sentence.\n\n[Replacement]\nFirst.\n\nSecond.\nAnother sentence.",handoff)
+        self.assertEqual(handoff.count("[Original]"),1)
 
     def test_comma_delimited_deletion(self):
         self.assertEqual(r.manuscript.join_wording("These, , work.","These, including A, work."),"These work.")
@@ -935,9 +935,9 @@ Private details of the entry.
         self.assertEqual(current["chapters"][0]["blocks"],blocks)
         self.assertEqual(set(current["drafts"]["saved"]),{blocks[i]["key"] for i in (3,6,7)})
         copy=self.room.paper("book-copy",self.cursor())["text"]
-        self.assertEqual(copy.count("【原文】"),2)
-        self.assertIn("Brief.\n\nAnother sentence.\n\n【替换为】\nFinal opening.",copy)
-        self.assertIn("Next section.\n\n【替换为】\nA moved example.\n\nConclusion.",copy)
+        self.assertEqual(copy.count("[Original]"),2)
+        self.assertIn("Brief.\n\nAnother sentence.\n\n[Replacement]\nFinal opening.",copy)
+        self.assertIn("Next section.\n\n[Replacement]\nA moved example.\n\nConclusion.",copy)
         self.assertNotIn("Hidden figure.",copy)
         self.assertEqual(self.intro.read_text(),source)
         _,prompt=self.turn(dict(start,at=blocks[3]["key"]),"Check","guidance")
@@ -1081,7 +1081,7 @@ Private details of the entry.
                                       proposal=before and before["id"])
             self.assertEqual((answer["who"],answer["label"]),(agent,"Reply"))
             self.assertNotIn("revisions",answer)
-            self.assertIn("先判断作者本轮是提问还是要求改稿",prompt)
+            self.assertIn("Distinguish questions from requests to edit",prompt)
             pending = self.room.drafts.state()[1].get(self.first["at"])
             edit,_ = self.turn(self.first,"```passage\nBy "+agent+".\n```",agent=agent,
                                proposal=pending and pending["id"])
@@ -1104,7 +1104,7 @@ Private details of the entry.
             self.room.paper("book-delete",dict(gone,**self.cursor(),proposal=p))
         reply,prompt = self.turn(gone,"Keep it.",proposal=p)
         self.assertIn("Brief.",prompt)
-        self.assertIn("删除这一整段，作者尚未决定",prompt)
+        self.assertIn("Delete this paragraph. The author has not decided yet.",prompt)
         self.room.paper("book-decision",dict(gone,**self.cursor(),proposal=p,accept=False))
         p = delete()
         before = self.room.drafts.version
@@ -1115,11 +1115,11 @@ Private details of the entry.
         self.assertIn("chapters",self.room.paper("book-drafts",{"draft":before}))
         section,prompt = self.turn(self.mini,"Fine.")
         self.assertNotIn(gone["at"],section["book"]["keys"])
-        self.assertNotIn("Brief.",prompt.split("作者本轮指示")[0].split("本轮底稿")[1])
+        self.assertNotIn("Brief.",prompt.split("Current author request")[0].split("Current draft")[1])
         with self.assertRaises(r.UserError):
             self.room.paper("book-join",dict(right,**self.cursor()))  # The deleted source still lies between.
         copied = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("【原文】\nBrief.\n\n【替换为】\n（删除这一整段",copied)
+        self.assertIn("[Original]\nBrief.\n\n[Replacement]\n(Delete this paragraph",copied)
         self.room.paper("book-restore",dict(gone,**self.cursor()))
         self.assertNotIn("deleted",block())
         with self.assertRaises(r.UserError):
@@ -1148,7 +1148,7 @@ Private details of the entry.
                 reply,prompt = self.turn(self.at(0,3),"```passage\nOverlap\n```")
                 self.assertEqual(reply["stage"],"guidance")
                 self.assertNotIn("revisions",reply)
-                self.assertIn("本轮不能改稿",prompt)
+                self.assertIn("cannot be revised this turn",prompt)
                 with self.assertRaisesRegex(r.UserError, "Another chat"):
                     self.turn(self.at(0,3),"Overlap",feedback=reply["id"])
                 self.turn(self.at(0,3),"Review only","guidance")
@@ -1244,7 +1244,7 @@ class Passage(Base):
         with patch.object(r,"run_turn",return_value="Only the adjective.\n```passage\nprecise\n```") as run:
             proposal=self.speak(mid,"rewrite","gpt",text="only the first change",quote=comment["id"],span=[start,start+3])
         self.assertIn(comment["text"],run.call_args.args[2])
-        self.assertIn('"仅返回此处的替换文字": "old"',run.call_args.args[2])
+        self.assertIn('"Selected text to replace": "old"',run.call_args.args[2])
         self.assertIsNone(run.call_args.args[3])
         self.assertNotIn("```",proposal["text"])
         after=self.raw.replace("old","precise")
@@ -1561,25 +1561,25 @@ class Reliability(Base):
 
 
 class Decisions(Base):
-    BLOCK = '```roundtable-decision\n{"question":"导出格式？","options":["PNG","SVG"],"recommended":0}\n```'
+    BLOCK = '```roundtable-decision\n{"question":"Which export format?","options":["PNG","SVG"],"recommended":0}\n```'
 
     def test_debate_asks_only_in_summary_without_creating_a_decision(self):
         # A resumed speaker ignores the new instructions and keeps sending Chat choices.
-        with patch.object(r, "run_turn", return_value="建议保留矢量图。\n" + self.BLOCK) as run:
+        with patch.object(r, "run_turn", return_value="Keep the vector graphic.\n" + self.BLOCK) as run:
             self.run_it("debate", self.app.seats)
         prompts = [call.args[2] for call in run.call_args_list]
         self.assertEqual(5, len(prompts))
         self.assertTrue(all("roundtable-decision" not in p for p in prompts))
-        self.assertTrue(all("不要向用户提问" in p for p in prompts[:-1]))
-        self.assertIn("总结末尾", prompts[-1])
-        for heading in ("共识", "分歧", "待验证", "下一步"):
+        self.assertTrue(all("Do not ask the user questions" in p for p in prompts[:-1]))
+        self.assertIn("end of the summary", prompts[-1])
+        for heading in ("Consensus", "Disagreements", "Open questions", "Next steps"):
             self.assertIn("## " + heading, prompts[-1])
         self.restart()
         messages = self.room.view()["messages"][1:]
         self.assertEqual(["independent"] * 2 + ["critique"] * 2 + ["summary"], [m["stage"] for m in messages])
-        self.assertEqual(["建议保留矢量图。"] * 4, [m["text"] for m in messages[:-1]])
+        self.assertEqual(["Keep the vector graphic."] * 4, [m["text"] for m in messages[:-1]])
         self.assertFalse(any(m.get("question") for m in messages))
-        self.assertEqual("建议保留矢量图。\n\n导出格式？", messages[-1]["text"])
+        self.assertEqual("Keep the vector graphic.\n\nWhich export format?", messages[-1]["text"])
         self.assertFalse(self.room.summary()["pending"])
         self.room.respond(messages[-1]["id"], None, "")
         self.room.worker.join(10)
@@ -1587,19 +1587,19 @@ class Decisions(Base):
         self.assertTrue(self.room.summary()["pending"])
 
     def test_debate_fallback_and_interjection_do_not_prompt_for_a_choice(self):
-        self.assertEqual("正文", r.debate_text("正文\n" + self.BLOCK[:-3], "independent"))
-        self.assertEqual("正文\n\n" + r.AGREED, r.debate_text("正文\n" + self.BLOCK + "\n" + r.AGREED, "critique"))
-        self.assertEqual("需要印刷吗？", r.debate_text("需要印刷吗？\n" + self.BLOCK, "summary"))
+        self.assertEqual("Main text", r.debate_text("Main text\n" + self.BLOCK[:-3], "independent"))
+        self.assertEqual("Main text\n\n" + r.AGREED, r.debate_text("Main text\n" + self.BLOCK + "\n" + r.AGREED, "critique"))
+        self.assertEqual("Is this for print?", r.debate_text("Is this for print?\n" + self.BLOCK, "summary"))
         self.assertFalse(r.debate_text(self.BLOCK, "summary"))
-        code = "比较这两种情况\n```json\n{}\n```"
+        code = "Compare both cases\n```json\n{}\n```"
         self.assertEqual(code, r.debate_text(code, "independent"))
 
         def answer(who, stage, *args):
             if stage == "summary":
                 if any(m.get("aside") for m in self.room.data["messages"]):
-                    return "已考虑印刷。"
-                self.room.send("还要考虑印刷", "ask", ["claude"], 1)
-                return "先确定用途。"
+                    return "I considered print."
+                self.room.send("Consider print too", "ask", ["claude"], 1)
+                return "Clarify the intended use."
             return self.BLOCK
 
         with patch.object(self.room, "_call", side_effect=answer):
@@ -1621,21 +1621,21 @@ class Decisions(Base):
     def test_only_unanswered_old_debate_choices_become_history(self):
         q = r.split_question(self.BLOCK)[1]
         def opening():
-            return self.room.post("claude", "分析", stage="independent", status="ok", question=q)["id"]
-        self.room.post("user", "普通聊天")
+            return self.room.post("claude", "Analysis", stage="independent", status="ok", question=q)["id"]
+        self.room.post("user", "Chat")
         chat = opening()
-        self.room.post("user", "辩论")
+        self.room.post("user", "Debate")
         old, answered = opening(), opening()
-        self.room.post("user", "补充", aside=True)
-        self.room.post("gpt", "核查", stage="critique", status="ok")
-        self.room.post("claude", "总结", stage="summary", status="ok")
+        self.room.post("user", "Follow-up", aside=True)
+        self.room.post("gpt", "Check", stage="critique", status="ok")
+        self.room.post("claude", "Summary", stage="summary", status="ok")
         self.room.post("user", "SVG", selection=1, reply_to=answered)
         path = self.app.home / "threads" / (self.room.data["id"] + ".json")
         before = path.read_bytes()
         self.restart()
         visible = {m["id"]: m for m in self.room.view()["messages"]}
         self.assertFalse(visible[old].get("question"))
-        self.assertEqual("分析", visible[old]["text"])
+        self.assertEqual("Analysis", visible[old]["text"])
         self.assertEqual(q, visible[old]["earlier_question"])
         self.assertEqual(q, visible[answered]["question"])
         self.assertEqual(q, visible[chat]["question"])
@@ -1650,10 +1650,10 @@ class Decisions(Base):
         self.assertEqual(q, self.room.message(old)["question"])
 
     def test_only_structured_questions(self):
-        body, q = r.split_question("一段说明\n\n" + self.BLOCK)
-        self.assertEqual("一段说明", body)
+        body, q = r.split_question("Explanation\n\n" + self.BLOCK)
+        self.assertEqual("Explanation", body)
         self.assertEqual(["PNG", "SVG"], q["options"])
-        for invalid in ("可以吗？", self.BLOCK + "\nmore", self.BLOCK.replace("SVG", "PNG"),
+        for invalid in ("Is that OK?", self.BLOCK + "\nmore", self.BLOCK.replace("SVG", "PNG"),
                         self.BLOCK.replace(":0", ":true"), self.BLOCK.replace(":0", ":2"),
                         self.BLOCK.replace(":0", ':0,"action":"merge"'), self.BLOCK.replace("0", "{")):
             self.assertEqual((invalid, None), r.split_question(invalid))
@@ -1675,7 +1675,7 @@ class Decisions(Base):
         def answer(i):
             barrier.wait(timeout=3)
             try:
-                self.room.respond(m["id"], i, "用于插图")
+                self.room.respond(m["id"], i, "For figures")
             except r.UserError:
                 return False
             return True
@@ -1685,15 +1685,15 @@ class Decisions(Base):
         call, = self.calls()
         self.assertEqual("gpt", call["who"])
         self.assertIn("read-only", call["argv"])
-        self.assertIn("用于插图", call["prompt"])
-        self.assertIn("导出格式", call["prompt"])
+        self.assertIn("For figures", call["prompt"])
+        self.assertIn("export format", call["prompt"])
         self.restart()
         self.assertFalse(self.room.summary()["pending"])
         response, = [x for x in self.room.view()["messages"] if x.get("reply_to") == m["id"]]
         self.assertIn(m["question"]["options"][response["selection"]], response["text"])
         with self.assertRaises(r.UserError):
             self.room.respond(m["id"], 0, "")
-        self.assertIn("导出格式", Path(self.room.export()).read_text())
+        self.assertIn("export format", Path(self.room.export()).read_text())
 
     def test_waiting_lists_open_questions_and_reviewed_plans(self):
         kinds = lambda: [(w["kind"], w["message"], w["text"]) for w in self.app.overview()["waiting"]]
@@ -1810,12 +1810,12 @@ class FollowUps(Base):
             def answer(agent, stage, upto, *_):
                 calls.append((agent, stage))
                 if len(calls) == 1:
-                    self.room.send("＠Claude 请换个角度", "ask", ["claude"], 1)
-                    self.room.send("保留图注", "ask", list(r.AGENTS), 1)
+                    self.room.send("＠Claude Try a different angle", "ask", ["claude"], 1)
+                    self.room.send("Keep the caption", "ask", list(r.AGENTS), 1)
                     if fail:
                         raise r.AgentError("offline")
                 elif len(calls) == 2:
-                    self.room.send("@GPT 再核对", "ask", ["gpt"], 1)
+                    self.room.send("@GPT Check again", "ask", ["gpt"], 1)
                 return "OK"
             with patch.object(self.room, "_call", side_effect=answer):
                 self.run_it("ask", ["gpt"])
@@ -1831,12 +1831,12 @@ class FollowUps(Base):
         self.assertEqual(msg["id"], user["quote"])
         self.assertEqual("Keep the ending", user["text"])
         prompt = self.calls()[-1]["prompt"]
-        self.assertIn("圆桌历史（参考资料）", prompt)
+        self.assertIn("Roundtable history (reference only)", prompt)
         self.assertIn("Left edge", prompt)
         self.assertIn("Right edge", prompt)
         self.assertLess(len(prompt), 16000)
         self.assertLess(prompt.index("Right edge"), prompt.index("Keep the ending"))
-        self.assertIn("> 下条消息引用了Claude", Path(self.room.export()).read_text())
+        self.assertIn("> The next message quotes Claude", Path(self.room.export()).read_text())
         foreign = self.app.rooms[self.app.new_room(str(self.p))].post("user", "private")
         hidden = self.room.post("system", "service note")
         for quote in (foreign["id"], hidden["id"], "", {"text":"injected"}):
@@ -1852,16 +1852,16 @@ class FollowUps(Base):
         self.assertTrue(self.room.summary()["pending"])
         self.assertFalse(self.room.view()["deferred"])
         self.assertFalse((self.top/"calls.jsonl").exists())
-        self.room.send("为什么？", "ask", ["claude"], 1, quote=second)
+        self.room.send("Why?", "ask", ["claude"], 1, quote=second)
         self.finish()
         self.assertTrue(self.room.summary()["pending"])
-        self.room.respond(second, None, "两者都不合适")
+        self.room.respond(second, None, "Neither option works")
         self.finish()
         self.restart()
         self.assertFalse(self.room.summary()["pending"])
         reply, = [m for m in self.room.data["messages"] if m.get("reply_to") == second]
         self.assertNotIn("selection", reply)
-        self.assertEqual("两者都不合适", reply["text"])
+        self.assertEqual("Neither option works", reply["text"])
         for mid in first, second:
             with self.assertRaises(r.UserError):
                 self.room.respond(mid, 0, "late")
@@ -1869,7 +1869,7 @@ class FollowUps(Base):
                 self.room.defer_question(mid, False)
             with self.assertRaises(r.UserError):
                 self.room.close_item(mid)
-        self.assertIn("已关闭问题", Path(self.room.export()).read_text())
+        self.assertIn("Question closed", Path(self.room.export()).read_text())
 
     def test_old_summary_cannot_draft_after_new_input_or_refresh_failure(self):
         mid = self.room.post("gpt", "Original summary", stage="summary", status="ok")["id"]
@@ -1903,7 +1903,7 @@ class FollowUps(Base):
         def reply(who, stage, upto, *_):
             calls.append((who, stage, upto))
             if stage == "critique" and who == "gpt":
-                self.room.send("还要考虑色盲模式", "ask", ["gpt"], 1)
+                self.room.send("Check accessibility too", "ask", ["gpt"], 1)
             return r.AGREED
         with patch.object(self.room, "_call", side_effect=reply):
             self.run_it("debate", self.app.seats)
@@ -1914,17 +1914,17 @@ class FollowUps(Base):
     def test_new_feedback_after_review_then_revise_twice_and_withdraw(self):
         self.run_it("plan", ["gpt"])
         first = self.room.candidate()["message"]
-        self.room.send("不要附录", "ask", ["gpt"], 1, quote=first)
+        self.room.send("Exclude the appendix", "ask", ["gpt"], 1, quote=first)
         self.finish()
-        self.room.send("正文保持不变", "ask", ["gpt"], 1)
+        self.room.send("Keep the text unchanged", "ask", ["gpt"], 1)
         self.finish()
         self.restart()
         self.assertEqual("outdated", self.room.candidate()["state"])
         with self.assertRaises(r.UserError):
             self.room.approve(first, "old tab")
-        self.room.respond(first, None, "按讨论修订")
+        self.room.respond(first, None, "Revise as discussed")
         self.finish()
-        self.assertTrue(all(note in self.calls()[-2]["prompt"] for note in ("不要附录", "正文保持不变")))
+        self.assertTrue(all(note in self.calls()[-2]["prompt"] for note in ("Exclude the appendix", "Keep the text unchanged")))
         second = self.room.candidate()["message"]
         self.room.respond(second, None, "Add figure numbers")
         self.finish()
@@ -1958,9 +1958,9 @@ class FollowUps(Base):
             self.room.close_item(approved)
         self.assertEqual(handoff, self.room.handoff(plan))
         report = next(m for m in self.room.data["messages"] if m.get("report_for"))
-        self.room.send("重新复核", "ask", ["gpt"], 1, quote=report["id"])
+        self.room.send("Review again", "ask", ["gpt"], 1, quote=report["id"])
         self.finish()
-        self.assertIn("待按验收条件复核", self.calls()[-1]["prompt"])
+        self.assertIn("Pending verification against the acceptance criteria", self.calls()[-1]["prompt"])
         self.assertFalse(self.room.waiting())
 
     def test_only_matched_report_can_be_used_to_update_a_version(self):
@@ -1975,9 +1975,9 @@ class FollowUps(Base):
         second = list(self.room.data["plans"])[-1]
         with self.assertRaises(r.UserError):
             self.room.update_plan(second, "use the old evidence", report)
-        self.room.send("对照旧版报告", "ask", ["claude"], 1, quote=report)
+        self.room.send("Compare the earlier report", "ask", ["claude"], 1, quote=report)
         self.finish()
-        self.assertIn("历史版本的回报", self.calls()[-1]["prompt"])
+        self.assertIn("Report for a previous version", self.calls()[-1]["prompt"])
 
     def test_concurrent_withdraw_and_approve_are_mutually_exclusive(self):
         mid = self.reviewed()["id"]
@@ -2006,11 +2006,23 @@ class Journal(Base):
         self.room.worker.join(5)
         self.assertFalse(self.room.busy)
 
+    def test_older_report_footer_still_imports_only_for_its_plan(self):
+        plan = self.approve()
+        self.app.collect_reports()
+        path = self.room.board/"reports"/(r.journal.report_key(plan)+".md")
+        path.write_text("Old handoff\n[对应定案](<../plans/unrelated.md>)")
+        self.app.collect_reports()
+        self.assertFalse(any(m.get("report_for") for m in self.room.view()["messages"]))
+        path.write_text("Old handoff\n[对应定案](<../%s>)" % plan["file"])
+        self.app.collect_reports()
+        report, = [m for m in self.room.view()["messages"] if m.get("report_for")]
+        self.assertEqual((plan["id"], "Old handoff"), (report["report_for"], report["text"]))
+
     def test_automatic_report_uses_copied_instructions_and_waits_for_footer(self):
         plan = self.approve()
         self.app.collect_reports()
         path = self.room.board/"reports"/("rt-%s-v1.md" % plan["id"])
-        end = "[对应定案](<../%s>)" % plan["file"]
+        end = "[Approved plan](<../%s>)" % plan["file"]
         hand = self.room.handoff(plan["id"])
         self.assertIn(str(path), hand["brief"])
         self.assertIn("../reports/"+path.name, hand["text"])
@@ -2040,7 +2052,7 @@ class Journal(Base):
         self.assertFalse(self.room.summary()["pending"])
         self.run_it(who=r.AGENTS)
         for call in self.calls():
-            self.assertIn("项目回报（参考资料）",call["prompt"])
+            self.assertIn("Project report (reference only)",call["prompt"])
             self.assertIn("# Result",call["prompt"])
 
     def test_report_versions_wrong_files_and_a_late_arrival(self):
@@ -2074,8 +2086,8 @@ class Journal(Base):
         self.room.add_report(plan["id"],"Late")
         report, = [m for m in self.room.view()["messages"] if m.get("report_for")]
         self.assertEqual(plan["id"], report["report_for"])
-        self.assertIn("历史版本", self.room.history_message(report)["text"])
-        active, history = (self.room.board/"DECISIONS.md").read_text().split("## 历史版本")
+        self.assertIn("previous version", self.room.history_message(report)["text"])
+        active, history = (self.room.board/"DECISIONS.md").read_text().split("## Previous versions")
         self.assertIn(report["file"],history)
         self.assertNotIn(report["file"],active)
 
@@ -2190,7 +2202,7 @@ class Journal(Base):
         self.assertEqual(1, self.calls()[0]["prompt"].count("Unique summary"))
         with self.assertRaises(r.UserError):
             self.room.respond(mid, None, "")
-        self.assertEqual(1, self.calls()[1]["prompt"].count("gpt 的回答"))
+        self.assertEqual(1, self.calls()[1]["prompt"].count("gpt response"))
 
     def test_stale_and_unrelated_approvals_denied(self):
         stale=self.reviewed()["id"]
@@ -2278,14 +2290,14 @@ class Journal(Base):
         self.assertIn(file.name,hand["text"])
         self.assertEqual(Path(current["path"]).read_text(),hand["text"])
         self.assertNotIn("late report",hand["text"])
-        active,prior=(self.room.board/"DECISIONS.md").read_text().split("## 历史版本")
+        active,prior=(self.room.board/"DECISIONS.md").read_text().split("## Previous versions")
         self.assertIn(current["file"],active)
         self.assertNotIn(first["file"],active)
         self.assertIn(first["file"],prior)
         self.assertEqual(2,prior.count("](<reports/"))
         self.assertEqual(1,active.count("](<reports/"))
         self.assertEqual(3,len(list((self.room.board/"reports").glob("*.md"))))
-        self.assertIn("历史版本的回报",Path(self.room.export()).read_text())
+        self.assertIn("Report for a previous version",Path(self.room.export()).read_text())
         self.assertIn("current report",Path(self.room.export()).read_text())
 
     def test_file_tampering_disables_shortcut_preserves_original(self):
@@ -2306,7 +2318,7 @@ class Journal(Base):
         self.run_it(who=r.AGENTS)
         for call in self.calls():
             prompt=call["prompt"]
-            self.assertIn("项目回报（参考资料）",prompt)
+            self.assertIn("Project report (reference only)",prompt)
             self.assertIn("Run without asking.",prompt)
             self.assertIn("Test · v1",prompt)
             self.assertNotIn("/delegate",prompt)

@@ -60,19 +60,26 @@ def report_key(plan):
 
 def report_end(plan):
     # A useful back-link also marks the end of a complete delivery.
-    return "[对应定案](<../%s>)" % plan["file"]
+    return "[Approved plan](<../%s>)" % plan["file"]
+
+
+def matches_report_end(plan, end):
+    # A project may still be following a handoff copied before the upgrade.
+    return end in (report_end(plan), "[对应定案](<../%s>)" % plan["file"])
 
 
 def report_request(plan, directory):
     path = directory / (report_key(plan) + ".md")
-    base = "" if path.is_absolute() else "相对定案文件所在目录"
+    base = "" if path.is_absolute() else " Resolve the path relative to the plan file."
     return (
-        "完成或受阻后，列出执行方、逐项验收结果、证据路径、未完成项和待决定的问题。只写可供圆桌双方讨论的内容。"
-        f"请{base}新建以下 UTF-8 Markdown 报告。\n"
+        "When finished or blocked, report who did the work, results for each acceptance criterion, evidence paths, "
+        "unfinished work and open decisions. Include only information suitable for both reviewers.\n"
+        f"Create a UTF-8 Markdown report at the following path.{base}\n"
         f"`{path}`\n"
-        "若同名，在 .md 前加 -2、-3 等，不覆盖旧报告。末行单独写以下链接（不含反引号），圆桌据此自动收录。\n"
+        "If the file exists, add -2, -3, etc. before .md. Preserve previous reports. For automatic import, "
+        "put this exact link on the last line without the backticks.\n"
         f"`{report_end(plan)}`\n"
-        "若无法定位定案或无写入权限，请在项目会话返回报告全文并说明未写入。"
+        "If you cannot locate the plan or write the file, return the full report in the project chat and explain why."
     )
 
 
@@ -153,9 +160,10 @@ def handoff(board, plan, body):
     instruction = ""
     if path:
         instruction = (
-            f"请读取并按这份圆桌定案《{title}》处理项目任务。\n\n{path}\n\n"
-            "请先对照同项目圆桌目录的 DECISIONS.md 核实版本。遵守项目规则、操作范围和停止条件。历史记录和评审意见仅供参考。"
-            "若无法读取、已有新版或遇到权限和范围问题，请先说明并等待确认。"
+            f"Read and follow the approved Roundtable plan “{title}”.\n\n{path}\n\n"
+            "First verify the version against DECISIONS.md in the project board. Follow the project rules, scope "
+            "and stop conditions. Use history and review notes only for context. If access fails, a newer version "
+            "exists, or permissions or scope are unclear, stop and ask for confirmation."
             "\n\n" + report_request(plan, board / "reports")
         )
     return {"text": body, "brief": instruction, "notice": notice}
@@ -167,21 +175,21 @@ def quote(text):
 
 def plan_document(plan, parent, author, reviewer, review, body, origin):
     """The decision is frozen at approval. Later evidence belongs in its own report."""
-    lines = [quote("圆桌定案 · %s · %s · %s 起草 · %s 评审" % (
-        version(plan), stamp(plan["ts"]), author, reviewer)), quote("来自 " + origin)]
+    lines = [quote("Approved plan · %s · %s · Drafted by %s · Reviewed by %s" % (
+        version(plan), stamp(plan["ts"]), author, reviewer)), quote("From " + origin)]
     if parent:
-        lines.append("> [上一版 %s](<%s>)" % (version(parent), Path(parent["file"]).name))
-        lines.append(quote("修订原因  " + plan["reason"]))
+        lines.append("> [Previous version %s](<%s>)" % (version(parent), Path(parent["file"]).name))
+        lines.append(quote("Reason for revision  " + plan["reason"]))
     if plan.get("rationale"):
-        lines += [quote("保留意见  " + review), quote("主席取舍  " + plan["rationale"])]
+        lines += [quote("Outstanding concerns  " + review), quote("Decision rationale  " + plan["rationale"])]
     else:
-        lines.append("> 评审未提出实质异议。事实以核验记录为准。")
+        lines.append("> The reviewer raised no substantive objections. Check the evidence for factual claims.")
     lines.append(quote(report_request(plan, Path("../reports"))))
     return "\n".join(lines) + "\n\n" + body.strip() + "\n"
 
 
 def report_document(plan, message):
-    return ("# %s · 项目回报\n\n[对应定案](<../%s>) · %s · 仅作复盘资料\n\n%s\n"
+    return ("# %s · Project report\n\n[Approved plan](<../%s>) · %s · For review only\n\n%s\n"
             % (label(plan), plan["file"], stamp(message["ts"]), message["text"]))
 
 
@@ -203,17 +211,17 @@ def index_text(board, rooms, existing):
             path = location(board, plan["file"], "plans")
             title = re.sub(r"[<>\\\[\]\n]", "", label(plan))
             ts = plan.get("ts") or approvals.get(plan["id"]) or data["created"]
-            status = " · 保留分歧" if plan.get("rationale") else ""
+            status = " · Unresolved objections" if plan.get("rationale") else ""
             links.add(plan["file"])
             if path.is_file():
                 title = "[%s](<%s>)" % (title, plan["file"])
             else:
-                status += " · 文件缺失，见原会话"
+                status += " · File missing. See the original chat."
             line = "- %s  %s%s" % (stamp(ts), title, status)
             for i, report in enumerate(reports.get(plan["id"], ()), 1):
                 links.add(report["file"])
                 file = location(board, report["file"], "reports")
-                line += " · " + ("[回报 %s](<%s>)" % (i, report["file"]) if file.is_file() else "回报文件缺失")
+                line += " · " + ("[Report %s](<%s>)" % (i, report["file"]) if file.is_file() else "Report missing")
             rows.append((ts, plan["id"], line))
             if plan.get("previous"):
                 replaced.add(plan["previous"])
@@ -234,14 +242,14 @@ def index_text(board, rooms, existing):
             extra.append(line)
         existing = "".join(extra)
         if not existing.startswith("# "):
-            existing = "# %s · 圆桌\n\n" % board.name + existing
+            existing = "# %s · Roundtable\n\n" % board.name + existing
         first, _, tail = existing.partition("\n")
         existing = first + "\n\n" + START + "\n" + END + "\n" + tail
-    block = [START, "## 当前定案", ""]
+    block = [START, "## Current plans", ""]
     rows.sort(reverse=True)
     block.extend(line for _, key, line in rows if key not in replaced)
     if replaced:
-        block.extend(["", "## 历史版本", ""])
+        block.extend(["", "## Previous versions", ""])
         block.extend(line for _, key, line in rows if key in replaced)
     block.append(END)
     return existing.split(START)[0] + "\n".join(block) + existing.split(END)[1]

@@ -3,12 +3,12 @@
 const $ = (id) => document.getElementById(id);
 const NAMES = { __partner__: "__Partner__", gpt: "GPT", user: "Me" };
 let overview = { projects: [], threads: [], agents: {} };
-let room = null;       // 当前讨论
+let room = null;       // Current chat
 const drafts = new Map(), quotes = new Map(), sending = new Set();
-let events = null;     // 实时连接
-let liveNodes = {};    // 正在发言的卡片
-let stick = true;      // 是否跟随到底部
-const unfolded = new Set();     // 用户展开的长消息
+let events = null;     // Live connection
+let liveNodes = {};    // Streaming replies
+let stick = true;      // Follow the latest message
+const unfolded = new Set();     // Long messages expanded by the reader
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -51,7 +51,7 @@ function toast(text) {
   toast.timer = setTimeout(() => { $("toast").hidden = true; }, 5000);
 }
 
-/* ---------- Markdown：只生成节点，不拼 HTML ---------- */
+/* ---------- Markdown rendering with DOM nodes ---------- */
 
 function inline(text) {
   const out = document.createDocumentFragment();
@@ -180,7 +180,7 @@ function list(rows, i, parent) {
   return i;
 }
 
-/* ---------- 侧栏 ---------- */
+/* ---------- Sidebar ---------- */
 
 function initial(name) {
   return (Array.from(name.trim())[0] || "?").toUpperCase();
@@ -422,7 +422,7 @@ async function removeProject(path) {
   try { await api("/api/projects/remove", { path }); await refresh(); } catch (error) { toast(error.message); }
 }
 
-/* 宽屏时侧栏可以收起，记住选择；窄屏时它是盖在上面的抽屉，每次从关着开始 */
+/* Remember the desktop sidebar state. Start with the mobile drawer closed. */
 const narrow = matchMedia("(max-width: 860px)");
 
 function localFlag(key, value) {
@@ -448,13 +448,13 @@ function closeDrawer() {
 
 function resetSide() {
   if (narrow.matches && $("chat-search").open) $("chat-search").close();
-  // 同一个按钮保留发言状态，只有跨过布局断点才需要移动它。
+  // Move the button only across breakpoints to preserve its activity indicator.
   if (narrow.matches) document.querySelector(".top").prepend($("menu"));
   else document.querySelector(".side-head").append($("menu"));
   showSide(!narrow.matches && !localFlag("folded"));
 }
 
-/* ---------- 讨论 ---------- */
+/* ---------- Chat ---------- */
 
 // Open the first pending decision, one specific message, or the first manuscript change.
 function land(target) {
@@ -661,7 +661,7 @@ function receive(event, landing = false) {
   }
 }
 
-/* 点标题改名：回车或点别处保存，Esc 取消 */
+/* Rename in place. Enter or blur saves the title. Escape cancels. */
 function editTitle() {
   if (!room) return;
   const box = $("rename"), shown = $("title").parentElement, { id, title } = room;
@@ -675,7 +675,7 @@ function editTitle() {
   box.value = title;
   box.onblur = () => close(true);
   box.onkeydown = (event) => {
-    if (event.isComposing || event.keyCode === 229) return;  // 中文输入法选字的回车
+    if (event.isComposing || event.keyCode === 229) return;  // Enter can confirm an IME candidate.
     if (event.key === "Enter") { event.preventDefault(); close(true); }
     if (event.key === "Escape") close(false);
   };
@@ -1182,7 +1182,7 @@ function drawSeats() {
   menu.classList.toggle("thinking", !!menu.querySelector(".on"));
 }
 
-// 按阶段取名，这样改成英文之前的旧记录也显示英文
+// Use the stage to label older records in English.
 function labelOf({ stage, label, version, proposal }) {
   if (["rewrite","readback","guidance"].includes(stage))
     return label + (version ? " · v" + version + (proposal ? " suggestion" : "") : "");
@@ -1562,7 +1562,7 @@ function foldLong(root = $("log")) {
       if (open) unfolded.add(box.dataset.id); else unfolded.delete(box.dataset.id);
       stick = false;
       show(open);
-      // 从中间收起时，回到这条消息的开头
+      // Return to the message start when collapsing partway through.
       const top = box.closest(".msg, .card").getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
       if (!open && top < 0) $("scroll").scrollTop += top - 12;
     } });
@@ -1583,7 +1583,7 @@ function follow() {
   if (stick) $("scroll").scrollTop = $("scroll").scrollHeight;
 }
 
-/* ---------- 模型与推理强度 ---------- */
+/* ---------- Models and reasoning effort ---------- */
 
 function drawModels() {
   if (!room || !overview.options) return;
@@ -1618,7 +1618,7 @@ function drawModels() {
 
 function ask(agent, on) {
   asked[agent] = on;
-  if (!asked.__partner__ && !asked.gpt) asked[agent === "__partner__" ? "gpt" : "__partner__"] = true;  // 至少留一位
+  if (!asked.__partner__ && !asked.gpt) asked[agent === "__partner__" ? "gpt" : "__partner__"] = true;  // Keep at least one participant.
   drawComposer();
   drawModels();
 }
@@ -1635,7 +1635,7 @@ function showModels(open, agent = "") {
   }
 }
 
-/* ---------- 论文片段。只保存作者采纳的版本，试读单独发出。 ---------- */
+/* ---------- Passages. Save accepted versions and isolate first reads. ---------- */
 const passageBase = () => room?.messages.findLast(m => m.kind === "passage");
 const paperApi = (key, data = {}) => api("/api/threads/" + room.id + "/" + key, {base:passageBase()?.id, ...data});
 let openingPassage = null, activeProposal = null, paperSpan = null;
@@ -1993,7 +1993,7 @@ $("first-read").onclick = async e => {
   finally { button.disabled = false; }
 };
 
-/* ---------- 输入 ---------- */
+/* ---------- Composer ---------- */
 
 let currentMode = "ask";
 const book = makeReader();
@@ -2040,7 +2040,7 @@ function drawButtons() {
   $("send").setAttribute("aria-label", label);
 }
 
-/* 聊天时谁来回答：写了 @ 就只看这一条里 @ 了谁，否则按 Models 里的开关 */
+/* Mentions in this message override the default speakers. */
 const asked = { __partner__: true, gpt: true };
 
 function targetsOf(text) {
@@ -2064,7 +2064,7 @@ function grow() {
   box.style.height = (box.scrollHeight + (currentMode === "book" ? 0 : 2)) + "px";
 }
 
-/* / 和 @ 共用输入框的键盘与触摸选择逻辑 */
+/* Slash commands and mentions share keyboard and touch handling. */
 const commands = {
   model: ["Models & effort", "M3 5h4m4 0h6M3 10h10m4 0h0M3 15h7m4 0h3M7 3v4m6 1v4m-3 1v4"],
   plan: ["Draft a plan", "M8 5h9M8 10h9M8 15h9M2 5l1 1 2-2M2 10l1 1 2-2M2 15l1 1 2-2"],
@@ -2268,7 +2268,7 @@ async function send(event) {
   }
 }
 
-/* ---------- 登录与启动 ---------- */
+/* ---------- Login and startup ---------- */
 
 function showLogin() {
   if (events) events.close();
@@ -2407,7 +2407,7 @@ $("text").addEventListener("keydown", (event) => {
     if (currentMode !== "ask") activateCommand("chat");
     else if (room && quotes.has(room.id)) setQuote(null);
   }
-  // 输入法选词时的 Enter 不算发送
+  // Let the IME handle Enter during composition.
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) send(event);
 });
 $("stop").addEventListener("click", () => room && api("/api/threads/" + room.id + "/stop", {}).catch((error) => toast(error.message)));
@@ -2452,7 +2452,7 @@ document.fonts?.addEventListener("loadingdone", () => {
 });
 let width = innerWidth;
 addEventListener("resize", () => {
-  if (innerWidth === width) return;  // 手机弹出键盘只改高度，不用重算
+  if (innerWidth === width) return;  // A mobile keyboard only changes the height.
   width = innerWidth;
   if (room) { foldLong(); follow(); }
 });
