@@ -608,7 +608,7 @@ function makeReader() {
     // Keep older messages in place when the line above the message box changes the height of the log.
     const scroll = $("scroll"), log = $("log");
     const offset = !stick ? scroll.scrollTop - log.offsetTop : 0;
-    const place = candidate() && action(el("strong",{},"Change in " + shortLabel(focus)),jumpChange,"quote");
+    const place = candidate() && action(el("strong",{},"This change"),jumpChange,"quote");
     if (place) place.title = "The next message is about this change. Tap to return to it";
     $("book-context").replaceChildren(...(place ? [place,el("button",{type:"button",id:"book-release",title:"Write about something else",
       "aria-label":"Write about something else",onclick:() => choose(null)},icon("close"))] : []));
@@ -662,18 +662,20 @@ function makeReader() {
   function composer() {
     if (!active()) return;
     const sending = comments.attached().length;
-    input.placeholder = !agent ? "" : sending ? "Add a note (optional)" : candidate() ? "What should be different?" :
+    input.placeholder = !agent ? "" : sending ? "Note for " + NAMES[agent] + " (optional)" : candidate() ? "What should be different?" :
       "Ask or revise with " + NAMES[agent] + "…";
     const send = $("send"), hasText = firstRead || !!input.value.trim();
-    // Comments can go without a note. The logo stays next to the arrow then, to choose who gets them.
-    send.hidden = !agent || !!room.busy || !(hasText || sending);
+    // One button at a time: the arrow as soon as there is something to send, and comments go without a note.
+    const ready = hasText || !!sending;
+    send.hidden = !agent || !!room.busy || !ready;
     input.form.classList.toggle("with-comments",!!sending);
     if (agent) {
       const to = firstRead ? firstReader() : agent;
       send.dataset.agent = to;
       send.setAttribute("aria-label",send.title = (firstRead ? "First read by " : "Send to ") + NAMES[to]);
-      $("book-model").hidden = !!room.busy || hasText;
+      $("book-model").hidden = !!room.busy || ready;
       if ($("book-model").hidden) unfold(false);
+      comments.address(agent,!room.busy && !hasText && !!sending);
     }
     for (const button of $("book-actions").querySelectorAll("[data-idle]")) button.disabled = !!room.busy;
   }
@@ -894,17 +896,21 @@ function makeReader() {
     go(blocks.get(keys[stop]));
   }
 
-  // What became of each comment, below the answer to all of them. A message without comments has one change at most.
+  function changeLink(change) {
+    const link = action("View changes",() => view(change,link.dataset.outcome),"view-changes");
+    link.dataset.change = change.id;
+    link.title = change.book.label;
+    return link;
+  }
+
+  // What became of each comment, below the answer to all of them. A single one needs no list: its link stands in
+  // the closing row. The author thinks in comments, so a row shows its comment, not a paragraph.
   function answers(m) {
     const waiting = () => m.proposals.filter(p => pending.get(p.book.at)?.id === p.id).map(p => p.id);
-    const listed = !!m.answers[0]?.id, number = id => m.answers.findIndex(a => a.id === id) + 1;
-    const rows = (m.proposals || []).map(p => {
-      const link = action("View changes",() => view({...m,...p},link.dataset.outcome),"view-changes");
-      link.title = p.book.label;
-      return [number(p.comments[0]),el("li",{"data-change":p.id},listed ? el("b",{},p.comments.map(number).join(", ")) : null,
-        el("span",{},p.book.keys.length > 1 ? count(p.book.keys.length,"place") : shortLabel(p.book)),link)];
-    });
-    for (const a of m.answers) if (a.note) rows.push([number(a.id),el("li",{},listed ? el("b",{},number(a.id)) : null,el("span",{class:"bad"},a.note))]);
+    const several = m.answers.length > 1, number = id => m.answers.findIndex(a => a.id === id) + 1;
+    const rows = several ? (m.proposals || []).map(p => [number(p.comments[0]),el("li",{},el("b",{},p.comments.map(number).join(", ")),
+      el("span",{},(p.asked || "").replace(/\s+/g," ")),changeLink({...m,...p}))]) : [];
+    for (const a of m.answers) if (a.note) rows.push([number(a.id),el("li",{},several ? el("b",{},number(a.id)) : null,el("span",{class:"bad"},a.note))]);
     if (!rows.length) return null;
     const every = m.proposals?.length > 1 && action("Accept all",async () => {
       const left = waiting();
@@ -920,9 +926,8 @@ function makeReader() {
   }
 
   function addRevision(row,message) {
-    const link = action("View changes", () => view(message,link.dataset.outcome),"view-changes");
-    link.title = message.book.label;
-    if (message.book.keys.length > 1) {
+    const link = changeLink(message);
+    if (message.book.keys.length > 1 && !message.answers) {
       const count = editCount(message);
       link.title += " · " + count.textContent;
       row.append(count);
@@ -936,8 +941,7 @@ function makeReader() {
     let decided = false;
     for (const m of records) {
       if (m.who !== "system" || !m.proposal || !m.revisions) continue;
-      const link = $("message-" + m.proposal)?.querySelector(".book-response .view-changes") ||
-        $("log").querySelector('[data-change="' + m.proposal + '"] .view-changes');
+      const link = $("log").querySelector('.view-changes[data-change="' + m.proposal + '"]');
       if (!link) continue;
       $("message-" + m.id)?.remove();
       if (link.dataset.outcome) continue;
@@ -1277,7 +1281,8 @@ function makeReader() {
   }
 
   // Prepare the change between text (0) and chat (1). The chosen logo carries the
-  // message box with it. Where the chat covers the text, it slides in like a sheet.
+  // message box with it. Where the chat covers the text, it slides in like a sheet. It comes from the left, where
+  // the arrow points and where it stands on a wide screen.
   function morph(chat, who, at, before) {
     shell.style.setProperty("--below",chat.below + "px");
     shell.classList.add("sliding");
@@ -1305,8 +1310,8 @@ function makeReader() {
     if (agent) steps.push([$("first-read"),...arriving],[$("book-line"),...arriving]);
     if (paged.matches) {
       const move = (node, from, to) => steps.push([node,{transform:"translateX(" + from + "px)"},{transform:"translateX(" + to + "px)"}]);
-      for (const node of [header,$("scroll")]) move(node,width,0);
-      move(panel,0,-width/4);
+      for (const node of [header,$("scroll")]) move(node,-width,0);
+      move(panel,0,width/4);
     }
     motion = {at, moves:steps.map(([node,...frames]) => {
       const move = node.animate(frames,{duration:1000, fill:"both"});
@@ -1355,8 +1360,8 @@ function makeReader() {
     done?.();
   }
 
-  // Swipe between the manuscript and its current discussion. Only the two
-  // reader buttons choose a different recipient for the author's note.
+  // Swipe between the manuscript and its current discussion: right to the chat, left to the text, like pages that
+  // lie side by side. Only the two reader buttons choose a different recipient for the author's note.
   function dragTo(dx) {
     if (!swipe.moving) {
       swipe.moving = true;
@@ -1365,7 +1370,7 @@ function makeReader() {
       }
       morph(dock(),agent,swipe.opening ? 0 : 1);
     }
-    show(Math.max(0,Math.min(1,(swipe.opening ? 0 : 1) - dx/shell.clientWidth)));
+    show(Math.max(0,Math.min(1,(swipe.opening ? 0 : 1) + dx/shell.clientWidth)));
   }
 
   function release(start, commit) {
@@ -1393,7 +1398,7 @@ function makeReader() {
     },{passive:true});
     pane.addEventListener("touchmove", e => {
       if (!swipe) return;
-      const finger = e.touches[0], sign = swipe.opening ? -1 : 1;
+      const finger = e.touches[0], sign = swipe.opening ? 1 : -1;
       if (e.touches.length !== 1 || finger.identifier !== swipe.identifier) return cancelSwipe();
       const dx = finger.clientX-swipe.x, dy = finger.clientY-swipe.y;
       if (!swipe.moving && !swipe.across) {
@@ -1412,7 +1417,7 @@ function makeReader() {
       swipe = null;
       if (!start?.across || !active()) return;
       if (e.cancelable) e.preventDefault();
-      const far = (finger.clientX-start.x)*(start.opening ? -1 : 1);
+      const far = (finger.clientX-start.x)*(start.opening ? 1 : -1);
       // A finger that rests before lifting is no longer a flick.
       const flick = start.speed > .35 && e.timeStamp-start.lastTime < 90;
       const commit = far > shell.clientWidth*.35 || (flick && far > 40);
@@ -1436,6 +1441,7 @@ function makeReader() {
     change:id => pending.get("comment:" + id),
     // The message is about something else for now: a first read, or a change under review.
     aside:() => firstRead || !!candidate(),
+    speakers:speakers.map(([,seat]) => seat), switchTo:seat => discuss(seat,false),
     release() { firstRead = false; drawFirstRead(); choose(null); },
     show(b, spot) {
       uncover();

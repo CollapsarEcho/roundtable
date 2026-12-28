@@ -539,6 +539,19 @@ Fit \& more & $-0.21$ \\
         for new in ("","First part.\n\nSecond part."):
             self.assertFalse(r.comments.allowed(old,new,True))
 
+    def test_a_first_read_answers_in_the_language_of_the_author(self):
+        said = lambda text, **more: dict(who="user", text=text, ts=1, **more)
+        auto = said(r.passage.AUTOMATIC[1], comments=[dict(text="这句太长")])
+        self.assertIsNone(r.passage.in_chinese([said(r.passage.FIRST_READ)]))
+        self.assertTrue(r.passage.in_chinese([said("Shorter"), auto, said(r.passage.FIRST_READ), dict(who="gpt", text="Done.")]))
+        self.assertFalse(r.passage.in_chinese([auto, said("Shorter, please")]))
+        reading = r.passage.prompt([], dict(text="Text."), dict(writing="readback"), "Claude", True)
+        self.assertIn("Answer in Chinese.", reading)
+        self.assertNotIn("Answer in Chinese.", r.passage.prompt([], dict(text="Text."), dict(writing="readback"), "Claude"))
+        self.assertFalse(self.room.author_in_chinese([]))
+        self.room.data["messages"].append(said("先读这一节"))
+        self.assertTrue(self.app.rooms[self.app.new_room(str(self.p))].author_in_chinese([]))
+
     def test_a_part_title_can_change_but_stays_a_title(self):
         title = "\\noindent\\textbf{Part I: Learned estimators.}\nBody."
         self.assertTrue(r.comments.allowed(title,title.replace("Learned","Trained"),False))
@@ -1127,7 +1140,7 @@ class Comments(Base):
         why = self.add("Is this needed?", self.part(1, "We also saw drift."))
         last = self.add("Shorter.", self.part(2, "which is long,"))
         far = self.add("Exact?", self.part(3, "5\\%"), path=self.RESULTS)
-        reply, prompt = self.ask("**1.** Done.\n\n```edits\n" + self.edit("C1", 1, "The noise is", "The scatter is") +
+        reply, prompt = self.ask("**1, 3–5.** Done.\n\n```edits\n" + self.edit("C1", 1, "The noise is", "The scatter is") +
             self.edit("C1", 1, "The noise \\cite{a} hides the\nsignal in", "The scatter \\cite{a} hides the signal in") +
             self.edit("C1", 4, "The noise fell", "The scatter fell") + self.edit("C2", 1, "large", "3\\%") +
             self.edit("C4", 3, ", which is long,") + self.edit("C5", 4, "6\\%", "5.1\\%") + "```",
@@ -1137,10 +1150,12 @@ class Comments(Base):
         self.assertIn("## C1 · P1\nMarked text:\nnoise\nComment:\nCall it scatter everywhere.", prompt)
         self.assertIn("## C5 · P4", prompt)
         self.assertTrue(prompt.endswith("Keep it brief."))
-        self.assertEqual(reply["text"], "**1.** Done.")
+        self.assertEqual(reply["text"], "**1, 3–5.** Done.")
+        self.assertIn("starts with its number in bold" if len(reply["answers"]) > 1 else "without a number", prompt)
         self.assertNotIn("comments", reply)
         self.assertEqual([c["id"] for c in self.room.data["messages"][-2]["comments"]], [term, size, why, last, far])
-        self.assertEqual([self.held()[i]["state"] for i in (term, size, why, last, far)], ["changed", "changed", "answered", "changed", "open"])
+        self.assertEqual([self.held()[i]["state"] for i in (term, size, last, far)], ["changed", "changed", "changed", "open"])
+        self.assertNotIn(why, self.held())  # Answered, so it is done.
         self.assertIn("did not fit", self.held()[far]["note"])
         self.assertEqual(reply["proposals"][0]["book"]["label"], "First · ¶1 +1")
         first, second, third = [p["id"] for p in reply["proposals"]]
@@ -1174,6 +1189,25 @@ class Comments(Base):
         self.assertIn("Earlier suggestion, not accepted:\n- , which is long,\n+ (deleted)", again)
         self.assertIn("C2. “is large”: Give a number.", again)
         self.assertIn("The scatter is 3", again)
+
+    def test_an_answer_settles_a_comment_and_silence_does_not(self):
+        one, two, three = [self.add(t, self.part(0, "large")) for t in ("What is this?", "And this?", "Shorter.")]
+        reply, prompt = self.ask("**1.** Drift.\n\n**3.** Kept, it has 2 numbers.", one, two, three)
+        self.assertIn("Every comment asks for a better text, also a question", prompt)
+        self.assertEqual({i: c["note"] for i, c in self.held().items()}, {two: r.comments.SILENT})
+        self.assertEqual(reply["answers"], [{"id": one}, {"id": two, "note": r.comments.SILENT}, {"id": three}])
+        # The message keeps what is needed to open a settled comment again.
+        kept = self.room.data["messages"][-2]["comments"][0]
+        self.add(kept["text"], *kept["parts"], id=one, path=kept["path"])
+        self.assertEqual(self.held()[one]["state"], "open")
+        # One comment needs no number, whatever a model calls it. Without any number nobody can tell what is missing.
+        self.assertEqual(self.ask("**C1.** It is drift.", one)[0]["text"], "It is drift.")
+        self.assertEqual(r.comments.silent("All done.", 3), [])
+        self.assertEqual(r.comments.silent("- **C1 和 2.** 改了 3 处。\n- **4–6.** Same.", 7), [3, 7])
+        # Older versions kept answered comments. What the author still sees there is open again.
+        self.app.keep_comments(self.room, [dict(self.held()[two], state="answered", back="open")])
+        self.restart()
+        self.assertEqual(self.held()[two]["state"], "open")
 
     def test_shared_split_deleted_and_broken_changes(self):
         a = self.add("Two paragraphs.", self.part(0, "The noise \\cite{a}"))

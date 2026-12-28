@@ -407,7 +407,7 @@ details.steps { font-size: var(--s); color: var(--soft); }
 details.steps summary { cursor: pointer; width: fit-content; }
 details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere; }
 .foot:not(.book-response) { display: contents; }
-.foot > :where(.face, .chat-time, .elapsed, .about, .bad, .reply) { display: none; } /* For phones, see below. */
+.foot > :where(.chat-time, .elapsed, .about, .bad, .reply) { display: none; } /* For phones, see below. */
 
 .body { overflow-wrap: anywhere; }
 .body > * + * { margin-top: 10px; }
@@ -816,26 +816,22 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .entry:focus-within { box-shadow: none; }
   .room .composer .entry:focus-within { border-color: var(--line); }
 }
-/* On phones and tablets an answer takes the full width between a line in its speaker's colour and a closing row.
+/* On phones and tablets an answer takes the full width between its logo and model at the top left and a closing row.
    Only the user's words stay in a bubble. */
 @media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) {
   .log { gap: 14px; }
-  .log .msg:not(.me) { position: relative; column-gap: 7px; row-gap: 8px; justify-items: start;
-    grid-template-columns: minmax(14px, 1fr) auto minmax(0, auto) minmax(14px, 1fr); }
+  .log .msg:not(.me) { position: relative; gap: 6px 7px; justify-items: start; grid-template-columns: auto minmax(0, 1fr); }
   .msg .stack { display: contents; }
   .msg:not(.me) .stack > * { grid-column: 1 / -1; }
-  .msg:not(.me)::before, .msg:not(.me)::after { content: ""; grid-area: 1 / 1; place-self: center stretch; height: 1px;
-    background: color-mix(in srgb, var(--mark) 60%, transparent); }
-  .msg:not(.me)::after { grid-column: 4; }
-  .msg > .face { grid-area: 1 / 2; align-self: center; width: 20px; height: 20px; background: none; position: static; }
-  .msg > .face svg, .foot > .face svg { width: 100%; height: 100%; }
+  .msg > .face { grid-area: 1 / 1; align-self: center; width: 20px; height: 20px; background: none; position: static; }
+  .msg > .face svg { width: 100%; height: 100%; }
   .msg > button.face:hover { box-shadow: none; }
-  .msg > button.face::after { inset: -10px 15% auto; height: 44px; } /* The logo and the model name. */
-  .msg:not(.me) .stack > .meta { grid-area: 1 / 3; align-self: center; line-height: 24px; }
+  .msg > button.face::after { inset: -12px auto auto -8px; width: 200px; height: 44px; } /* The logo and the model name. */
+  .msg:not(.me) .stack > .meta { grid-area: 1 / 2; align-self: center; line-height: 24px; }
   .msg .speaker { font-size: 14px; }
   .meta > :is(.chat-time, .elapsed, .bad, .reply) { display: none; }
   .log .msg:not(.me) .bubble { justify-self: stretch; border: 0; padding: 0; background: none; --code: color-mix(in srgb, var(--ink) 6%, transparent); }
-  .msg:not(.me) .typing { display: none; } /* The logo in the line above breathes instead. */
+  .msg:not(.me) .typing { display: none; } /* The logo at the top breathes instead. */
   .log .msg.me { grid-template-columns: minmax(0, 1fr); gap: 0; justify-items: end; }
   .msg.me > .face, .msg.me .meta { display: none; }
   .msg.me :is(.bubble, .quoted) { max-width: 86%; }
@@ -843,15 +839,14 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .msg .foot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 10px; width: 100%; min-width: 0; margin-top: -4px;
     container-type: inline-size; color: var(--soft); font-size: var(--xs); font-variant-numeric: tabular-nums; }
   .msg.me .foot { justify-content: flex-end; margin: 0; }
+  .msg.me .foot:empty { display: none; }
   .foot > *, .foot .steps summary { display: flex; align-items: center; min-height: 32px; margin-block: 0; line-height: 1.4; font-size: inherit; }
   .foot .steps summary { min-height: 44px; margin-block: -6px; }
   .foot > .steps { display: block; }
-  .foot > .face { width: 16px; height: 32px; background: none; }
   .foot > .now { min-width: 0; flex: 0 1 auto; }
   .foot > .now:empty { display: none; }
-  /* While an answer runs, the closing row holds the time and the current step. Its logo comes with the finished answer. */
+  /* While an answer runs, the closing row holds the time and the current step. */
   [data-live] .foot { flex-wrap: nowrap; align-items: baseline; }
-  [data-live] .foot > .face { display: none; }
   [data-live] .foot > .elapsed { order: -1; flex: none; }
   .foot > .reply { align-self: auto; margin: -1px 0 0 -7px; }
   .msg.me .foot > .reply { justify-content: flex-end; }
@@ -868,10 +863,11 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .foot.book-response .steps:not([open]) .step-count { display: none; } /* Leaves room for the time and the action. */
   /* The open list runs below the whole row without pushing the time away. */
   .foot .steps ol { width: calc(100cqw - 26px); margin: 2px calc(26px - 100cqw) 6px 0; }
-  .round-title { justify-content: center; }
   .round-title::after { content: none; }
   /* Two views of a round that face each other are built alike. */
-  .round .gpt .stack > .meta { grid-column: 3; justify-self: start; flex-direction: row; }
+  .round .gpt > .face { grid-column: 1; }
+  .round .gpt > button.face::after { right: auto; left: -8px; }
+  .round .gpt .stack > .meta { grid-column: 2; justify-self: start; flex-direction: row; }
 }
 @media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) {
   @media (prefers-reduced-motion: no-preference) { [data-live] > .face { animation: working 1.8s ease-in-out infinite; } }
@@ -1158,6 +1154,11 @@ body:has(.room.book-view.discuss) .toast { bottom: calc(var(--composer-height, 6
 .comment-text em { display: block; color: var(--user); font-style: normal; font-size: var(--s); }
 #comment-list .gone { justify-content: space-between; align-items: center; min-height: 52px; padding-left: 44px; color: var(--soft); font-size: var(--m); }
 #comment-list .gone button { min-height: 44px; padding: 0 14px; color: var(--user); font-weight: 600; }
+#comment-to { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 10px 6px 8px; color: var(--soft); font: var(--s)/1.4 var(--ui); }
+#comment-list #comment-to button { position: relative; display: grid; place-items: center; width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; color: var(--mark); background: color-mix(in srgb, var(--mark) 12%, var(--card)); }
+#comment-to button::after { content: ""; position: absolute; inset: -4px; }
+#comment-to button[aria-pressed=true] { box-shadow: 0 0 0 1px var(--who); }
+#comment-to svg { width: 66%; height: 66%; }
 #comment-list .editing { flex-wrap: wrap; }
 #comment-list .editing > :not(#comment-box) { display: none; }
 #comment-box { background: var(--card); color: var(--ink); }
@@ -1205,16 +1206,16 @@ body:has(.room.book-view.discuss) .toast { bottom: calc(var(--composer-height, 6
 .sent-comments li button { display: block; width: 100%; white-space: normal; min-height: 44px; padding: 7px 8px; border: 0; background: none; color: var(--ink); text-align: left; font: var(--m)/1.42 var(--ui); overflow-wrap: anywhere; }
 /* One line for each comment that changed the text. */
 .answers { width: 100%; min-width: 0; font-size: var(--s); }
-.answers li { display: flex; align-items: center; gap: 10px; min-height: 44px; border-top: 1px solid var(--line); }
+.answers li { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .answers li b { min-width: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.answers li > span { min-width: 0; color: var(--soft); }
-.answers li > span.bad { color: var(--bad); padding-block: 8px; }
+.answers li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.answers li > span.bad { white-space: normal; color: var(--bad); padding-block: 8px; }
 .answers button { min-height: 44px; border: 0; background: none; color: var(--who); font-size: var(--s); }
 .answers .view-changes { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 0 2px; white-space: nowrap; }
 .answers .view-changes::after { content: ""; width: 7px; height: 7px; flex: none; border: solid currentColor; border-width: var(--stroke) var(--stroke) 0 0; transform: rotate(45deg); }
 .answers .view-changes.accepted { color: var(--seal); }
 .answers .view-changes.kept { color: var(--soft); }
-.answers .accept-all { display: block; width: 100%; border-top: 1px solid var(--line); border-radius: 0; font-weight: 600; }
+.answers .accept-all { display: block; margin-left: auto; padding: 0 2px; font-weight: 600; }
 /* The comment behind a change, above the review bar's buttons. */
 #book-actions:where(.review-bar) button.review-asked { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 40px; margin-bottom: -8px; padding: 6px 10px 0; color: var(--ink); text-align: left; font: var(--s)/1.4 var(--ui); }
 .review-asked .icon { flex: none; width: 16px; height: 16px; color: var(--user); }
@@ -1257,11 +1258,9 @@ body:has(.room.book-view.discuss) .toast { bottom: calc(var(--composer-height, 6
 @keyframes unfold { from { height: calc(var(--disc) + 6px); } }
 .discuss #send svg { padding: 11px; color: white; background: #3478ed; }
 .discuss #send[data-agent="__partner__"] svg { background: var(--partner-mark); }
-/* Comments go without a note, so the arrow is ready next to the logo that chooses who gets them. */
+/* Comments go without a note, so the arrow is ready although nothing is typed. */
 .discuss .with-comments .entry:has(#text:not([hidden]):placeholder-shown) #send svg { color: #fff; background: #3478ed; }
 .discuss .with-comments .entry:has(#text:not([hidden]):placeholder-shown) #send[data-agent="__partner__"] svg { background: var(--partner-mark); }
-.discuss .buttons:has(#book-model:not([hidden]) ~ #send:not([hidden])) { gap: 8px; }
-.discuss .buttons:has(#send:not([hidden])) #book-switch { right: calc(var(--disc) + 5px); }
 /* While the dock changes, one pill stands in for the logo's rim, the review bar and the message box. */
 .sliding #book-pill { display: block; box-sizing: border-box; border: 1px solid var(--line); background: var(--card); }
 .sliding .entry { border-color: transparent; background: none; }
@@ -1457,7 +1456,7 @@ body:has(.room.book-view.discuss) .toast { bottom: calc(var(--composer-height, 6
   .book-view .scroll { grid-area: 2 / 1 / 4; }
   .book-view.discuss .scroll { position: relative; z-index: 4; background: var(--paper); }
   .book-view.discuss:not(.sliding) .composer { z-index: 5; } /* Its menus open over the chat. */
-  .sliding :is(.top,.scroll) { box-shadow: -8px 0 24px rgb(0 0 0 / .12); }
+  .sliding :is(.top,.scroll) { box-shadow: 8px 0 24px rgb(0 0 0 / .12); }
   /* On the way back the text is already in place under the leaving chat. */
   .sliding:not(.discuss) .scroll {
     display: block; position: relative; z-index: 4; background: var(--paper); margin-bottom: var(--below); pointer-events: none;
@@ -1543,7 +1542,6 @@ body:has(.room.book-view.discuss) .toast { bottom: calc(var(--composer-height, 6
   .top { padding-block: 8px; }
   .top-icon, #book-tools > button { min-width: 52px; min-height: 52px; }
   #book-tools #book-size { font-size: 19px; }
-  .foot > .face { width: 20px; }
   .msg > .face { width: 24px; height: 24px; }
   .reply { width: 38px; }
   .book-number::before { font-size: 13px; }

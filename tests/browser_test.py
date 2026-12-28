@@ -506,7 +506,7 @@ I wrote the first draft.}
  if(plain.matches){
    const foot=stream.now.parentElement, time=stream.time[1].getBoundingClientRect();
    check(aligned(time.left,$("log").getBoundingClientRect().left) && time.width && time.right<stream.now.getBoundingClientRect().left &&
-     !foot.querySelector(".face").offsetWidth && !stream.time[0].offsetWidth && !liveNodes.gpt.body.querySelector(".typing").offsetWidth,
+     !foot.querySelector(".face") && !stream.time[0].offsetWidth && !liveNodes.gpt.body.querySelector(".typing").offsetWidth,
      "closing row of a running answer");
    check((getComputedStyle(foot.closest(".msg").querySelector(":scope > .face")).animationName==="working")===!reduced,
      "the logo above should breathe while an answer runs");
@@ -649,21 +649,19 @@ I wrote the first draft.}
    const avatar=row.querySelector(".face").getBoundingClientRect();
    const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect();
    if(plain.matches){
-     // On a phone or a tablet the user keeps a bubble. An answer runs between a line with its model and a closing row.
-     const foot=row.querySelector(".foot"), time=foot.querySelector(".chat-time").getBoundingClientRect();
-     check(time.top>=full.bottom-6 && !row.querySelector(".meta .chat-time").offsetWidth && row.querySelector(".meta .reply")?.offsetWidth===0 &&
+     // On a phone or a tablet the user keeps a bubble. An answer starts with its logo and model at the left and ends with a closing row.
+     const foot=row.querySelector(".foot"), time=foot.querySelector(".chat-time")?.getBoundingClientRect(); // Only an answer has a time.
+     check(!time===mine && foot.getBoundingClientRect().top>=full.bottom-6 && (mine || time.width && !row.querySelector(".meta .chat-time").offsetWidth) && row.querySelector(".meta .reply")?.offsetWidth===0 &&
        foot.querySelector(".reply").offsetWidth && foot.scrollWidth<=foot.clientWidth+1,"phone closing row "+who);
      if(mine) check(!avatar.width && !row.querySelector(".meta").offsetWidth && aligned(full.right,column.right) &&
        full.width<=column.width*.86+1 && full.width>column.width*.8 && column.right-foot.querySelector(".reply svg").getBoundingClientRect().right<4,"user bubble on a phone");
      else{
-       const name=row.querySelector(".speaker").getBoundingClientRect(), style=getComputedStyle(row,"::before");
+       const name=row.querySelector(".speaker").getBoundingClientRect();
        check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
          getComputedStyle(bubble).backgroundColor==="rgba(0, 0, 0, 0)","answer width on a phone "+who);
-       check(Math.abs((avatar.left+name.right)/2-(column.left+column.right)/2)<1 && avatar.width===(tablet ? 24 : 20) && name.bottom<=full.top &&
-         style.height==="1px" && parseFloat(style.width)>40 && style.width===getComputedStyle(row,"::after").width,"model line on a phone "+who);
-       check(foot.firstElementChild.matches(".face."+who) && !foot.textContent.includes(row.querySelector(".speaker").textContent),"closing logo "+who);
-       const mark=foot.querySelector(".face svg").getBoundingClientRect();
-       check(Math.abs(mark.top+mark.height/2-time.top-time.height/2)<1.5,"closing logo off the line "+who);
+       check(aligned(avatar.left,column.left) && avatar.width===(tablet ? 24 : 20) && name.left>avatar.right && name.left-avatar.right<10 && name.bottom<=full.top &&
+         Math.abs(avatar.top+avatar.height/2-name.top-name.height/2)<2 && ["::before","::after"].every(end=>getComputedStyle(row,end).content==="none"),"logo and model on a phone "+who);
+       check(!foot.querySelector(".face") && !foot.textContent.includes(row.querySelector(".speaker").textContent),"a logo in the closing row "+who);
        row.scrollIntoView({block:"center"});
        const at=row.querySelector(".speaker").getBoundingClientRect();
        check(document.elementFromPoint((at.left+at.right)/2,at.top+at.height/2)?.closest("button.face"),"the model name does not open its settings");
@@ -701,7 +699,7 @@ I wrote the first draft.}
        if(innerWidth<=600) check(aligned(a.bubble.left,b.bubble.left) && aligned(a.bubble.width,column.width) && (a.meta.top>=b.bubble.bottom || b.meta.top>=a.bubble.bottom),"phone round not stacked");
        else if(plain.matches) check(aligned(a.face.top,b.face.top) && aligned(a.bubble.top,b.bubble.top) && a.face.bottom<=a.bubble.top && b.face.bottom<=b.bubble.top &&
          aligned(a.bubble.left,column.left) && aligned(b.bubble.right,column.right) && a.bubble.right<b.bubble.left && aligned(a.bubble.width,b.bubble.width) &&
-         [a,b].every(n=>Math.abs((n.face.left+n.meta.right)/2-(n.bubble.left+n.bubble.right)/2)<1),"tablet round not side by side");
+         [a,b].every(n=>aligned(n.face.left,n.bubble.left) && n.meta.left>n.face.right && n.meta.left-n.face.right<10),"tablet round not side by side");
        else check(aligned(a.face.top,b.face.top) && aligned(a.face.left,column.left) && aligned(b.face.right,column.right) &&
          a.face.right<a.bubble.left && a.bubble.right<b.bubble.left && b.bubble.right<b.face.left &&
          aligned(a.bubble.width,b.bubble.width) && a.bubble.width>=250 && aligned(b.meta.right,b.bubble.right),"round not facing each other");
@@ -1394,7 +1392,7 @@ I wrote the first draft.}
      check(!doc.querySelector(".fixed,h1 button,h2 button") && !modal.open && $("book-actions").hidden && doc.scrollTop===at && !input.offsetWidth,"a tap in the text chose something");
      check(getComputedStyle(firstPara).boxShadow==="none","a mark next to the text being read");
    }
-   await swipeOn(firstPara,-100);
+   await swipeOn(firstPara,100);
    check($("book-model").classList.contains("gpt"),"first swipe did not default to GPT");
    check(!$("book-line").offsetHeight && input.placeholder.startsWith("Ask or revise with GPT"),"something above the message box without comments");
    input.value="Keep these notes";
@@ -1466,32 +1464,32 @@ I wrote the first draft.}
        rect($("send")).top>=rect(input).bottom,"mobile note or toolbar geometry "+[input.clientWidth,input.clientHeight,input.scrollHeight,rect($("send")).top-rect(input).bottom]);
    }else check(rect($("send")).left>=rect(input).right,
      "desktop note moved to a second row");
-   await swipeOn($("scroll"),100,160);
-   await swipeOn($("scroll"),24);
-   await swipeOn($("scroll"),-100);
-   await swipeOn(input,100);
+   await swipeOn($("scroll"),-100,160);
+   await swipeOn($("scroll"),-24);
+   await swipeOn($("scroll"),100);
+   await swipeOn(input,-100);
    const wideTable=el("div",{class:"table"});
    $("scroll").append(wideTable);
-   await swipeOn(wideTable,100);
+   await swipeOn(wideTable,-100);
    wideTable.remove();
    checkChatSpeaker("gpt");
    const savedY=doc.scrollTop;
-   await swipeOn($("scroll"),100);
+   await swipeOn($("scroll"),-100);
    checkReadingControls();
    await Promise.all(doc.getAnimations().map(anim=>anim.finished));
    checkReadingControls();
    if(narrow.matches) check(doc.scrollTop===savedY,"swipe moved the manuscript");
-   await swipeOn(firstPara,100);
-   checkReadingControls();
    await swipeOn(firstPara,-100);
+   checkReadingControls();
+   await swipeOn(firstPara,100);
    checkChatSpeaker("gpt");
    leaveChat();
    checkReadingControls();
    $("book-left").click();
    checkChatSpeaker(PARTNER);
-   await swipeOn($("scroll"),100);
+   await swipeOn($("scroll"),-100);
    checkReadingControls();
-   await swipeOn(firstPara,-100);
+   await swipeOn(firstPara,100);
    checkChatSpeaker(PARTNER);
    check(input.value===note && readerFits(),"changing the recipient lost the note");
    typeNote(note.repeat(40));
@@ -1776,7 +1774,7 @@ I wrote the first draft.}
    const bounds=row.querySelector(".bubble").getBoundingClientRect();
    check((plain.matches && who==="user" ? bounds.left>discussionBox.left+40 : aligned(bounds.left,discussionBox.left+discussionInset)) &&
          aligned(bounds.right,discussionBox.right-discussionInset),"reader bubble edges "+[who,discussionBox.width,discussionInset,bounds.left-discussionBox.left,discussionBox.right-bounds.right,getComputedStyle(row).gridTemplateColumns]);
-   check(row.querySelector(".chat-time").textContent.match(/^[0-9]+ [A-Za-z]+ \d\d:\d\d$/),"old message missing date or time");
+   check(who==="user" ? !row.querySelector(".chat-time") : row.querySelector(".chat-time").textContent.match(/^[0-9]+ [A-Za-z]+ \d\d:\d\d$/),"old message missing date or time");
    if(who!=="user"){
      row.querySelector(".face").click();
      checkModelPanel(who);
@@ -1800,7 +1798,7 @@ I wrote the first draft.}
      !/Revision|Review|First read/.test(meta.textContent),"redundant date or stage "+meta.textContent);
  };
  checkTimeOnly($("message-"+reviewId));
- checkTimeOnly($("log").querySelector(".msg.me"));
+ check([...$("log").querySelectorAll(".msg.me")].every(n=>!n.querySelector(".chat-time")) && $("log").querySelector(".msg.me b").title,"a time on the author's own message");
  check([...$("message-"+reviewId).querySelectorAll("button")].some(b=>b.textContent==="Use feedback") && !$("message-"+reviewId).querySelector(".view-changes"),"an answer without changes "+$("message-"+reviewId).textContent);
  leaveChat();
  $("book-right").click();
@@ -1850,8 +1848,9 @@ I wrote the first draft.}
    check(fresh.color===colour("--"+who) && fresh.backgroundColor!=="rgba(0, 0, 0, 0)" &&
      old.color===colour("--gone") && old.textDecorationLine==="none","change colours of "+who+" "+fresh.color+" "+old.color);
  };
- const answered=$("message-"+room.messages.at(-1).id).querySelector(".answers");
- check(answered.querySelectorAll("li").length===1 && answered.textContent==="¶1View changes" && !firstPara.querySelector("ins") && !reviewShown() &&
+ // One change: its link stands in the closing row, without a list, a paragraph or a line.
+ const answered=$("message-"+room.messages.at(-1).id);
+ check(!answered.querySelector(".answers") && answered.querySelector(".foot .view-changes").textContent==="View changes" && !answered.querySelector(".foot").textContent.includes("¶") && !firstPara.querySelector("ins") && !reviewShown() &&
    !$("log").contains($("book-actions")),"suggestion in the chat "+answered.textContent);
  viewChanges($("message-"+room.messages.at(-1).id));
  check(reviewShown() && barsInPlace(),"pending review not reachable from chat");
@@ -1959,7 +1958,7 @@ I wrote the first draft.}
    const shown=[...$("log").children].map(node=>node.id);
    check(shown.join()===wanted.join(),"reader lost or reordered messages across chapters");
    for(const meta of $("log").querySelectorAll(".me .meta")){
-     check(meta.textContent===meta.querySelector("time").textContent+NAMES.user,"extra paragraph label beside nickname");
+     check(meta.textContent===NAMES.user,"extra label beside nickname "+meta.textContent);
    }
    for(const m of room.messages.filter(m=>m.book && m.writing==="decision" && holder(m.proposal)))
      checkOutcome(m.proposal,!!Object.keys(m.revisions).length);
@@ -1995,8 +1994,8 @@ I wrote the first draft.}
  chatPane.scrollTop=$("log").offsetTop+5;
  if(browsing) await until(()=>!stick,"could not browse older reader messages");
  const topBefore=$("message-"+reviewId).getBoundingClientRect().top;
- await swipeOn(chatPane,100);
- await swipeOn(firstPara,-100);
+ await swipeOn(chatPane,-100);
+ await swipeOn(firstPara,100);
  await tick();
  check(stick!==browsing && (!browsing || Math.abs($("message-"+reviewId).getBoundingClientRect().top-topBefore)<2) &&
    $("book-model").classList.contains(PARTNER),"swipe moved older messages or changed recipient");
@@ -2091,7 +2090,7 @@ I wrote the first draft.}
    await settled();
    input.value=text; await submit();
    await until(()=>!room.busy && room.messages.at(-1).proposals && $("message-"+room.messages.at(-1).id),"no change for "+text);
-   await book.sync(); // The bar can open at once then.
+   await book.sync(true); // The reply can arrive a moment before its change. The bar can open at once then.
    return room.messages.at(-1);
  };
  doc.scrollTop=0; await tick();
@@ -2104,7 +2103,7 @@ I wrote the first draft.}
  $("book-right").click(); await settled();
  {
    const capsule=$("book-context"), r=capsule.getBoundingClientRect(), release=$("book-release").getBoundingClientRect();
-   check(capsule.textContent==="Change in ¶1" && r.height===36 && r.bottom+4<=input.closest(".entry").getBoundingClientRect().top && r.right<=innerWidth &&
+   check(capsule.textContent==="This change" && r.height===36 && r.bottom+4<=input.closest(".entry").getBoundingClientRect().top && r.right<=innerWidth &&
      release.width>=40 && release.height>=44 && input.placeholder==="What should be different?","the change above the message box "+[capsule.textContent,r.height,release.width]);
    const again=await request("[[🪐 measured|🪐 careful]]");
    check($("book-count").textContent==="1" && holder(deletion.id) && confirmed.querySelector("ins")?.textContent.trim()==="careful","a further wish did not replace the change "+[$("book-count").textContent,confirmed.innerHTML]);
@@ -2255,32 +2254,33 @@ I wrote the first draft.}
    await until(()=>shown(strip),"header did not hide again");
    strip.click();
    await until(()=>shown($("book-tools")),"strip tap did not return the header");
-   // The chat follows the finger. Stopping half way changes nothing.
+   // The chat follows the finger from the left, where the arrow in the reader points. Stopping half way changes nothing.
+   check($("chat-show").querySelector("use").getAttribute("href")==="#i-back" && $("chat-hide").querySelector("use").getAttribute("href")==="#i-forward","arrows between text and chat");
    const y=doc.scrollTop, point=x=>({clientX:x,clientY:300,identifier:1});
    const touch=(node,type,x,wait)=>node.dispatchEvent(Object.assign(new Event(type,{bubbles:true,cancelable:true}),
      {touches:type==="touchend"?[]:[point(x)],changedTouches:[point(x)]}));
-   const from=innerWidth-60;
+   const from=60;
    matchMedia=watch; // With the real movement from here on.
-   touch(line,"touchstart",from); touch(line,"touchmove",from-30); touch(line,"touchmove",from-90);
-   check(shell.classList.contains("sliding") && aligned($("scroll").getBoundingClientRect().left,shell.clientWidth-90) &&
+   touch(line,"touchstart",from); touch(line,"touchmove",from+30); touch(line,"touchmove",from+90);
+   check(shell.classList.contains("sliding") && aligned($("scroll").getBoundingClientRect().right,90) && doc.getBoundingClientRect().left>0 &&
      aligned($("composer").getBoundingClientRect().left,0) && shown(doc),"chat does not follow the finger");
    {
      const pill=$("book-pill").getBoundingClientRect().width, full=input.closest(".entry").getBoundingClientRect().width;
      const show=$("chat-show").getBoundingClientRect(), name=$("book-index").getBoundingClientRect(), header=$("title").closest("header").getBoundingClientRect();
-     check(aligned(header.left,shell.clientWidth-90) && show.width>=44 && name.left>=show.right-1,"headers overlap during a swipe "+[header.left,show.left,show.right,name.left]);
+     check(aligned(header.right,90) && show.width>=44 && name.left>=show.right-1,"headers overlap during a swipe "+[header.right,show.left,show.right,name.left]);
      check(aligned(pill,discSize+6+(full-discSize-6)*90/shell.clientWidth),"message box does not follow the finger "+[pill,full]);
    }
    await new Promise(r=>setTimeout(r,120));
-   touch(line,"touchend",from-90);
+   touch(line,"touchend",from+90);
    await settled();
    check(!shell.classList.contains("discuss") && !input.offsetWidth &&
      getComputedStyle(doc).transform==="none" && Math.abs(doc.scrollTop-y)<1,"cancelled swipe changed the reader");
    checkReadingControls();
-   touch(line,"touchstart",from); touch(line,"touchmove",from-30); touch(line,"touchmove",40);
+   touch(line,"touchstart",from); touch(line,"touchmove",from+30); touch(line,"touchmove",innerWidth-40);
    await new Promise(r=>setTimeout(r,120));
-   touch(line,"touchend",40); await settled();
+   touch(line,"touchend",innerWidth-40); await settled();
    check(shell.classList.contains("discuss") && input.offsetWidth && getComputedStyle($("scroll")).transform==="none","long swipe did not open the chat");
-   await swipeOn($("scroll"),100);
+   await swipeOn($("scroll"),-100);
    checkReadingControls();
  }
  // Applied edits leave the handoff but stay in the history.
@@ -2400,10 +2400,18 @@ I wrote the first draft.}
    if(splitView) $("chat-show").click(); else $("book-right").click();
    await settled();
    const seat=$("book-model"), arrow=$("send"), entry=input.closest(".entry");
-   check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Add a note (optional)","comments above the message box "+notes.textContent);
-   check(!seat.hidden && !arrow.hidden && !arrow.disabled && rect(seat).right<=rect(arrow).left && rect(arrow).right<=rect(entry).right && rect(input).right<=rect(seat).left+1 &&
-     rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"logo and arrow for comments");
+   check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
+   // One button at a time. With comments to send it is the arrow.
+   check(seat.hidden && !arrow.hidden && !arrow.disabled && rect(arrow).right<=rect(entry).right && rect(input).right<=rect(arrow).left+1 && input.scrollWidth<=input.clientWidth+1 &&
+     [...entry.querySelectorAll(".buttons button")].filter(b=>b.offsetWidth).length===1 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"more than the arrow for comments");
    notes.click(); await tick();
+   // Who gets them is chosen below the list, while nothing is typed.
+   { const to=$("comment-to"), picks=[...to.querySelectorAll("button")], was=arrow.dataset.agent, chosen=()=>picks.filter(b=>b.getAttribute("aria-pressed")==="true").map(b=>b.dataset.seat).join();
+     check(picks.length===2 && chosen()===was && picks.every(b=>b.contains(document.elementFromPoint(rect(b).left+18,rect(b).top+18)) && rect(b).width===36) && rect(picks[1]).left-rect(picks[0]).right>11,"partner choice below the list "+JSON.stringify([chosen(),...picks.map(b=>[rect(b),document.elementFromPoint(rect(b).left+18,rect(b).top+18)?.outerHTML.slice(0,90)])]));
+     input.value="x"; book.composer(); check(!to.offsetWidth,"partner choice while typing"); input.value=""; book.composer(); check(to.offsetWidth,"partner choice did not return");
+     picks.find(b=>b.dataset.seat!==was).click(); await settled(); await tick();
+     check(list.hidden && arrow.dataset.agent!==was && !arrow.hidden && $("book-model").hidden && notes.textContent==="4 comments" && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","the comments did not go to the other partner");
+     notes.click(); await tick(); picks.find(b=>b.dataset.seat===was).click(); await settled(); await tick(); check(arrow.dataset.agent===was,"not back with the first partner"); notes.click(); await tick(); }
    const rows=()=>[...list.querySelectorAll("li")];
    check(rows().length===4 && rect(list).top>=0 && rect(list).left>=rect(entry).left-1 && rect(list).right<=rect(entry).right+1 && rect(list).bottom<=rect(notes).top &&
      list.scrollWidth<=list.clientWidth+1 && rows().every(l=>l.offsetHeight>=52),"list of comments");
@@ -2412,7 +2420,9 @@ I wrote the first draft.}
    check(rows()[3].textContent.includes("Comment deleted") && notes.textContent==="3 comments" && currentMode==="book","deleting one comment");
    click(rows()[3],"Undo"); await until(()=>room.comments.length===4 && rows()[3].textContent.includes("One too many"),"undo");
    rows()[3].querySelector(".drop").click(); await until(()=>room.comments.length===3,"not deleted again");
-   rows()[2].querySelector(".tick").click(); check(notes.textContent==="2 of 3 comments","leaving one out");
+   for(const n of [0,1,2]) rows()[n].querySelector(".tick").click();
+   check(arrow.hidden && $("book-model").offsetWidth && !$("comment-to").offsetWidth,"no logo without comments to send");
+   for(const n of [0,1]) rows()[n].querySelector(".tick").click(); check(notes.textContent==="2 of 3 comments","leaving one out");
    rows()[2].querySelector(".tick").click(); check(notes.textContent==="3 comments","taking it in again");
    rows()[0].querySelector(".comment-text").click(); await tick();
    check(field().value==="Make this shorter" && document.activeElement===field() && inside() && currentMode==="book","editing in the chat "+JSON.stringify(rect(box)));
@@ -2433,11 +2443,19 @@ I wrote the first draft.}
    await tick();
    const reply=$("message-"+room.messages.at(-1).id), mine=$("message-"+room.messages.at(-2).id), answers=()=>[...reply.querySelectorAll(".answers li")];
    check(!mine.querySelector(".bubble") && mine.querySelector(".sent-comments summary").textContent==="3 comments" && room.title==="Make it shorter","sent comments "+room.title);
-   check(answers().map(l=>l.textContent).join("|")==="1¶2View changes|22 placesView changes" && reply.querySelector(".accept-all") &&
+   check(answers().map(l=>l.textContent).join("|")==="1Make it shorterView changes|2Join these twoView changes" && answers().every(l=>getComputedStyle(l).borderTopWidth==="0px") && reply.querySelector(".accept-all") &&
      !reply.textContent.includes("<<<") && answers().every(l=>l.offsetHeight>=44 && l.scrollWidth<=l.clientWidth+1),"changes for each comment "+answers().map(l=>l.textContent));
    mine.querySelector("summary").click();
    check(mine.querySelectorAll("li").length===3 && mine.scrollWidth<=mine.clientWidth+1,"sent comments do not open");
-   check(notes.textContent==="1 comment" && notes.classList.contains("off"),"the answered comment goes along again");
+   // An answer settles a comment. A tap on it in the bubble opens it again.
+   check(!notes.offsetWidth && room.comments.length===2 && room.comments.every(c=>c.state==="changed"),"the answered comment is still there "+room.comments.map(c=>c.state));
+   mine.querySelectorAll("li button")[2].click(); await tick();
+   { const box=$("comment-box"), again=()=>room.comments.find(c=>c.text==="Why is this here?");
+     check(again()?.state==="open" && box.offsetWidth && box.querySelector("textarea").value==="Why is this here?" && notes.textContent==="1 comment" && !notes.classList.contains("off"),"the answered comment did not open again "+notes.textContent);
+     await until(()=>again().ts,"the reopened comment was not saved");
+     box.querySelector(".comment-delete").click(); await until(()=>!again(),"the reopened comment stays"); await tick();
+     if(!list.hidden) notes.click(); await tick();
+     check(!notes.offsetWidth && room.comments.length===2,"comments after deleting the reopened one "+notes.textContent); }
    click(answers()[0],"View changes"); await settled(); await tick();
    const bar=$("book-actions"), asked=()=>bar.querySelector(".review-asked");
    check(asked()?.textContent==="Make it shorter" && bar.textContent.includes("1 of 2") && readerFits() && P[1].querySelector("ins").textContent.trim()==="Setting" &&
@@ -2448,15 +2466,15 @@ I wrote the first draft.}
    check(rect(P[3]).top>=rect(doc).top && rect(P[3]).top<rect(bar).top,"the second place is out of sight");
    click(bar,"Accept"); await until(()=>bar.textContent.includes("Discard") && asked().textContent==="Make it shorter" || bar.hidden,"not accepted");
    // A comment whose words are gone stays and says so.
-   { const real=room.comments; room.comments=[...real,{...real.find(c=>c.state==="open" || c.state==="answered"),id:"0123456789ab",state:"open",text:"On old words",parts:[{key:real[0].parts[0].key,span:[0,9],text:"Gone from the text"}]}];
+   { const real=room.comments; room.comments=[...real,{...real[0],id:"0123456789ab",state:"open",text:"On old words",parts:[{key:real[0].parts[0].key,span:[0,9],text:"Gone from the text"}]}];
      if(!input.offsetWidth) $("book-right").click(); await settled(); notes.click(); await tick();
      const old=rows().find(l=>l.textContent.includes("On old words"));
      check(old?.querySelector("em")?.textContent==="The marked text has changed" && rows().filter(l=>l.textContent.includes("has changed")).length===1,"no word about the changed text "+rows().map(l=>l.textContent));
      room.comments=real; notes.click(); book.comments.draw(); }
-   check(room.comments.length===2 && P[2].textContent.startsWith("Setting 1") && P[3].textContent.startsWith("Setting 2"),"one decision for both places");
+   check(room.comments.length===1 && P[2].textContent.startsWith("Setting 1") && P[3].textContent.startsWith("Setting 2"),"one decision for both places");
    if(bar.hidden){ if(!input.offsetWidth) $("book-right").click(); await settled(); click(answers()[0],"View changes"); await settled(); }
    click(bar,"Discard"); await until(()=>bar.hidden,"not discarded");
-   check(room.comments.find(c=>c.text==="Make it shorter").state==="open" && P[1].textContent.startsWith("Background 0") && marks().length===2,"the comment is not open again");
+   check(room.comments.find(c=>c.text==="Make it shorter").state==="open" && P[1].textContent.startsWith("Background 0") && marks().length===1,"the comment is not open again");
    if(!input.offsetWidth) $("book-right").click();
    await settled();
    check(answers().map(l=>l.querySelector(".view-changes").textContent).join()==="Discarded,Accepted" && !reply.querySelector(".accept-all"),"outcomes in the chat "+answers().map(l=>l.textContent));
@@ -2512,7 +2530,7 @@ I wrote the first draft.}
    leaveReader();
    // Leaving keeps the comments for the next time.
    await start(); await until(()=>currentMode==="book" && paras().length===17,"paper not reopened");
-   check(room.comments.length===2 && $("book-notes").textContent==="1 of 2 comments","comments lost when leaving "+$("book-notes").textContent);
+   check(room.comments.length===1 && $("book-notes").textContent==="1 comment","comments lost when leaving "+$("book-notes").textContent);
    if(!splitView){ // The sheet with the drafts has the same way out.
      if(input.offsetWidth) leaveChat();
      await settled();

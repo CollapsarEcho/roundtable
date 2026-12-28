@@ -1391,7 +1391,7 @@ function face(who, interactive = false) {
 function bubble(who, meta, content, foot) {
   return el("article", { class: "msg " + (who === "user" ? "me" : who) }, face(who,true),
     el("div", { class: "stack" }, el("div", { class: "meta" }, ...meta), ...content,
-      el("div", { class: "foot" }, who === "user" ? null : face(who), ...foot)));
+      el("div", { class: "foot" }, ...foot)));
 }
 
 function turnInfo(message) {
@@ -1434,10 +1434,12 @@ function turnCard(message) {
   const state = { stopped: "stopped, incomplete", error: "could not answer" }[message.status];
   const label = labelOf(message);
   const earlier = message.earlier_question;
+  const single = message.answers?.length === 1; // One comment needs no number.
+  const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
   const stamp = () => chatStamp(message.ts,label), trouble = () => state && el("span",{class:"bad"},state);
   const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label,
     stamp(), trouble()],
-    [message.text ? el("div", { class: "bubble", "data-id": message.id }, message.status === "error" ? el("div", { class: "body" }, message.text) : markdown(message.text)) : null,
+    [text ? el("div", { class: "bubble", "data-id": message.id }, message.status === "error" ? el("div", { class: "body" }, text) : markdown(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
     [turnInfo(message), trouble(), stamp()]);
@@ -1445,9 +1447,10 @@ function turnCard(message) {
   if (message.status === "error") card.classList.add("error");
   if (message.book && message.status === "ok") {
     const list = message.answers && book.answers(message);
+    const change = message.revisions ? message : single && message.proposals?.[0];
     if (list) foot.before(list);
-    else if (message.revisions) book.addRevision(foot,message);
-    else if (message.text && (message.answers ? !message.answers[0]?.id : ["guidance","rewrite"].includes(message.stage)))
+    if (change) book.addRevision(foot,{...message,...change});
+    else if (!list && message.text && (message.answers ? !message.answers[0]?.id : ["guidance","rewrite"].includes(message.stage)))
       foot.append(action("Use feedback", () => book.useFeedback(message),"",true));
     if (foot.querySelector(".steps, .now, button")) foot.classList.add("book-response");
   } else if (!message.book && message.writing && message.status === "ok") {
@@ -1576,9 +1579,9 @@ function messageNode(m) {
     const quote = m.comments ? book.comments.sent(m) : m.book && (m.span || m.writing === "readback") && book.quoted(m.book_quote ? m :
       room.messages.slice(room.messages.indexOf(m) + 1).find(x => x.who !== "user") || m);
     card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",
-      [about, chatStamp(m.ts), el("b", {}, NAMES.user)],
+      [about, el("b", {title:clock(m.ts)}, NAMES.user)], // The answers show the time. The author's own bubbles stay plain.
       [quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text))],
-      [about && el("span", {class:"about"}, about), chatStamp(m.ts)]);
+      [about && el("span", {class:"about"}, about)]);
     if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) {
       const foot = card.querySelector(".foot");
       book.addRevision(foot,m);
@@ -1593,7 +1596,9 @@ function messageNode(m) {
       const replyButton = () => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
         onclick:()=>setQuote(m.id)}, icon("reply"));
       const reply = replyButton();
-      card.querySelector(".foot > .chat-time")?.after(replyButton());
+      const foot = card.querySelector(".foot"), time = foot?.querySelector(":scope > .chat-time");
+      if (time) time.after(replyButton());
+      else foot?.append(replyButton());
       const menu = bar.querySelector(".popup");
       if (menu) {
         const item = action("Reply", () => setQuote(m.id));

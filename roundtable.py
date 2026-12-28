@@ -522,7 +522,7 @@ STAGES = {
                 "and explain how it affects the conclusion. Stay read-only. If you have no substantive objection, "
                 "briefly explain why and end with the following line on its own.\n" + AGREED,
     "summary": "Close the debate without introducing new arguments. Use four Markdown headings on separate lines, "
-               "in this order, translated if the user requests a different language.\n"
+               "in this order, in the language of your reply.\n"
                "## Consensus\nSeparate verified findings, inferences and claims based on one shared source. State if there is no consensus.\n"
                "## Disagreements\nRepresent both positions fairly, including {other}'s reasoning.\n"
                "## Open questions\nExplain how to check gaps in the evidence.\n"
@@ -588,8 +588,8 @@ def build_prompt(agent, project, board, messages, stage, first, extra="", seats=
     if extra:
         parts.append(extra)
     task = STAGES[stage].format(other=NAMES[other(agent, seats)])
-    task += ("\nUse $...$ for inline math and $$...$$ for display math without backticks. Use concise English by default. "
-             "Honor the user's language preference. Ignore the language of automatic action messages.")
+    task += ("\nUse $...$ for inline math and $$...$$ for display math without backticks. Be concise. "
+             "Write in the language the user writes in, unless they ask for another. Ignore the language of automatic action messages.")
     if reads_files:
         paths = json.dumps(references, ensure_ascii=False)
         task += ("\nYou may read the main project, its board and these additional reference directories for this turn: " + paths
@@ -1042,6 +1042,14 @@ class Room:
             raise UserError(str(exc)) from exc
 
     # -- Comments belong to the manuscript. Every chat and device sees the same ones.
+    def author_in_chinese(self, messages):
+        """In a new chat, the author's latest words elsewhere tell the language."""
+        found = passage.in_chinese(messages)
+        if found is None:
+            others = [m for room in list(self.app.rooms.values()) if room is not self for m in list(room.data["messages"])]
+            found = passage.in_chinese(sorted(others, key=lambda m: m["ts"]))
+        return bool(found)
+
     def comment(self, body):
         """Add, change or remove one comment. Undo brings a removed one back under its old name."""
         ident = body.get("id") or uuid.uuid4().hex[:12]
@@ -1611,11 +1619,12 @@ class Room:
                 if changes:
                     meta["proposals"] = changes
                     meta["book"] = dict(meta["book"], keys=list(dict.fromkeys(k for c in changes for k in c["book"]["keys"])))
-                # A follow-up without a new change leaves the earlier one to decide on.
+                # A comment that got an answer is done, like one whose change was accepted. The chat keeps both and can
+                # open it again. A follow-up without a new change leaves the earlier one to decide on.
                 waiting = {c["id"] for c in self.app.comments.get(self.data["project"], []) if comments.back(c) == "changed"}
                 self.mark_comments({o["id"]: dict(state="changed", change=o["change"]) if o.get("change") else
                                     dict(state="changed") if o["id"] in waiting else
-                                    dict(state="open", note=o["note"]) if o.get("note") else dict(state="answered")
+                                    dict(state="open", note=o["note"]) if o.get("note") else None
                                     for o in outcome if "id" in o})
             elif status == "ok" and stage == "rewrite":
                 current = self.paper_target(self.message(meta["passage_id"]), meta.get("proposal"))
@@ -1705,10 +1714,10 @@ class Room:
             if comments.ours(request):
                 prompt = comments.prompt(messages, request, extra, NAMES, agent)
             elif source:
-                prompt = passage.prompt([], extra, request, NAMES[agent])
+                prompt = passage.prompt([], extra, request, NAMES[agent], self.author_in_chinese(messages))
             else:
                 source = current.get("source") or {}
-                prompt = passage.prompt(messages, current, request, NAMES[agent])
+                prompt = passage.prompt(messages, current, request, NAMES[agent], self.author_in_chinese(messages))
             choice = dict(turn.choice, paper=stage)
             if stage != "readback" and provider.reads_files:
                 if str(cwd) not in self.app.config["projects"] or os.path.realpath(cwd) != str(cwd):
@@ -1916,7 +1925,7 @@ class App:
             self.comments = json.loads((self.home / "comments.json").read_text("utf-8"))
             for items in self.comments.values():
                 for c in items:
-                    if c["state"] == "sent":  # The service stopped before the answer came.
+                    if c["state"] in ("sent", "answered"):  # Stopped before the answer came, or only answered by an older version.
                         c["state"] = comments.back(c)
         code_file = self.home / "access-code"
         if not code_file.exists():

@@ -3,7 +3,7 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, call, redraw, split, still} = reader;
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, call, redraw, speakers, switchTo, split, still} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
@@ -13,9 +13,9 @@ function makeComments(reader) {
   const all = () => active() ? (room.comments || []).filter(c => inScope(c.path)) : [];
   // A change that no longer fits, or that somebody took back, leaves its comment open.
   const state = c => c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
-  const unanswered = () => all().filter(c => ["open","answered"].includes(state(c)));
-  const wanted = c => choices.get(c.id) ?? state(c) === "open";
-  const attached = () => aside() ? [] : inOrder(unanswered().filter(wanted));
+  const unsent = () => all().filter(c => state(c) === "open");
+  const wanted = c => choices.get(c.id) ?? true;
+  const attached = () => aside() ? [] : inOrder(unsent().filter(wanted));
 
   /* ---------- Where a comment stands ---------- */
 
@@ -283,10 +283,11 @@ function makeComments(reader) {
   }
   async function restore(c) {
     removed.delete(c.id);
-    room.comments = [...room.comments,{...c,state:"open"}];
+    const before = room.comments;
+    room.comments = [...before,{...c,state:"open"}];
     draw();
     try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text}); }
-    catch (error) { toast(error.message); }
+    catch (error) { room.comments = before; draw(); toast(error.message); }
   }
 
   function go(c) {
@@ -311,9 +312,9 @@ function makeComments(reader) {
 
   function row(c) {
     if (removed.has(c.id)) return el("li",{class:"gone"},el("span",{},"Comment deleted"),action("Undo",() => restore(c)));
-    const now = state(c), waits = now === "open" || now === "answered", on = waits && !aside() && wanted(c);
+    const now = state(c), waits = now === "open", on = waits && !aside() && wanted(c);
     const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? "Being answered" :
-      [now === "answered" ? "Answered" : c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
+      [c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
     const tick = waits ? el("button",{type:"button",class:"tick",role:"checkbox","aria-checked":String(on),
       "aria-label":on ? "Goes with the message" : "Left out of the message",title:on ? "Goes with the message" : "Left out of the message",
       onclick:() => {
@@ -350,10 +351,20 @@ function makeComments(reader) {
     field.setSelectionRange(field.value.length,field.value.length);
   }
 
+  // Who gets the comments. The message box has room for the arrow only, so the choice stands below the list.
+  const to = el("div",{id:"comment-to",role:"group","aria-label":"Send to"},el("span",{},"Send to"),...speakers.map(seat =>
+    el("button",{type:"button",class:"face " + seat,"data-seat":seat,title:NAMES[seat],"aria-label":NAMES[seat],
+      onclick:() => { if (to.dataset.agent === seat) fold(); else switchTo(seat); }},...face(seat).childNodes)));
+  function address(agent, open) {
+    to.hidden = !open;
+    to.dataset.agent = agent;
+    for (const button of to.querySelectorAll("button")) button.setAttribute("aria-pressed",String(button.dataset.seat === agent));
+  }
+
   function draw() {
     waiting = false;
     refresh();
-    const rows = unanswered(), sending = attached();
+    const rows = unsent(), sending = attached();
     capsule.hidden = !rows.length && list.hidden;
     capsule.classList.toggle("off",!sending.length);
     const n = sending.length && sending.length < rows.length ? sending.length + " of " + rows.length : rows.length;
@@ -365,7 +376,7 @@ function makeComments(reader) {
     const shown = inOrder([...all(),...[...removed.values()].filter(c => !room.comments.some(x => x.id === c.id))]);
     if (!shown.length) list.hidden = true;
     const y = list.scrollTop;
-    list.replaceChildren(el("ol",{},...shown.map(row)));
+    list.replaceChildren(el("ol",{},...shown.map(row)),to);
     list.scrollTop = y;
     redraw();
   }
@@ -373,6 +384,7 @@ function makeComments(reader) {
   capsule.onclick = () => {
     if (!list.hidden) return fold();
     showModels(false);
+    $("toast").hidden = true; // It would lie on the list.
     list.hidden = false;
     draw();
   };
@@ -393,12 +405,17 @@ function makeComments(reader) {
     else fold();
   });
 
-  // Above the author's own message: the comments that went with it. Those still waiting can be opened again.
+  // Above the author's own message: the comments that went with it. An answered one is done. A tap opens it again.
   function sent(m) {
     return el("details",{class:"quoted sent-comments"},el("summary",{},icon("feedback"),el("strong",{class:"place"},count(m.comments.length,"comment")),icon("down")),
       el("ol",{},...m.comments.map(c => el("li",{},action(el("span",{},el("small",{},...excerpt(c.quote.replace(/\s+/g," ").trim(),90)),c.text),() => {
-        const now = (room.comments || []).find(x => x.id === c.id);
-        if (now && ["open","answered"].includes(state(now))) {
+        let now = (room.comments || []).find(x => x.id === c.id);
+        const revised = room.messages.some(x => x.answers?.some(a => a.id === c.id && a.change));
+        if (!now && c.parts && !revised && active()) {
+          restore({id:c.id,path:c.path,parts:c.parts,text:c.text});
+          now = room.comments.find(x => x.id === c.id);
+        }
+        if (now && state(now) === "open") {
           list.hidden = false;
           draw();
           const line = list.querySelector('[data-comment="' + c.id + '"]');
@@ -413,8 +430,8 @@ function makeComments(reader) {
       })))));
   }
 
-  return {all,attached,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
-    count:() => unanswered().length,
+  return {all,attached,address,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
+    count:() => unsent().length,
     sentOff(ids) { for (const id of ids) choices.delete(id); fold(); },
     reset() { shut(); list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
 }

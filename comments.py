@@ -10,6 +10,7 @@ import passage
 TEXT, QUOTE, PARTS, MOST, MATERIAL = 4000, 60_000, 80, 200, 400_000
 AT = "comment:"  # A change answers a comment, not a paragraph, so this is what it is filed under.
 UNFIT = "The change did not fit the text. The comment is open again."
+SILENT = "The reply does not mention this comment. It is open again."
 
 
 def checked(project, body):
@@ -199,8 +200,9 @@ def prepare(project, chosen, drafts, message=None):
             notes.append("\n".join(note + tried(earlier.get(None))))
             continue
         quote = "\n\n".join(p["text"] for p in c["parts"])
+        # The path and the parts let the author open the comment again from the chat.
         listed.append(dict(id=c["id"], text=c["text"], quote=quote[:600], label=label(text, keys, c["path"]),
-                           at=keys[0] if keys else None))
+                           at=keys[0] if keys else None, path=c["path"], parts=c["parts"]))
         shown = quote if len(quote) <= 1600 else quote[:900] + "\n[…]\n" + quote[-600:]
         note = [f"## C{n} · " + ("P" + str(places[0]) + (f"–P{places[-1]}" if len(places) > 1 else "") if places else c["path"]),
                 "Marked text" + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", c["text"]]
@@ -266,24 +268,28 @@ def one(text, limit):
 def prompt(messages, request, reading, names, agent):
     history = [[names.get(m["who"], "Author" if m["who"] == "user" else "Roundtable"), m["book"]["label"], said(m)]
                for m in messages[:-1] if m.get("book") and m["who"] != "system" and m.get("status", "ok") == "ok"][-8:]
-    listed = bool(request.get("comments"))
+    listed = len(request.get("comments", []))
     task = (" The author marked words in the text and wrote a comment about each. Read all comments first, then work through "
             "them. Decide how far each one reaches: a word, a sentence, or several places, such as a term used throughout. "
-            "Make every change it needs and no other change. When a comment only asks something, answer it and change nothing. "
-            "Reply with one short line for each comment that starts with its number in bold, such as **1.**, and says what you "
-            "changed or answers the question.") if listed else (
+            "Every comment asks for a better text, also a question or a complaint: the marked words do not work for a reader "
+            "yet. Answer it, and change the text so that nobody has to ask again. Take missing facts from the manuscript or "
+            "the project files and never make them up. Leave the text alone only if the facts cannot be found, if it is right "
+            "as it stands, or if the author wants to discuss first. Then say why and what you need. "
+            "Make every change a comment needs and no other change. "
+            "Reply with one short line " + ("for each comment that starts with its number in bold, such as **1.**, and "
+            if listed > 1 else "without a number that ") + "answers a question and says what you changed.") if listed else (
             " The author writes to you while reading. Decide how far the message reaches: a sentence, a paragraph, a section "
             "or everything given. If another file needs the same change, name it. “Here” and “this” mean what is on the author's screen. Questions, critiques, checks and "
             "comparisons get a direct answer and no edits. Change the text only on explicit request, including requests to "
             "shorten, rephrase or change tone. If unclear, discuss the issue and end with one sentence that suggests a change. "
-            "Make every change the request needs and no other change, all under C1. Say briefly what you changed.")
+            "Make every change the request needs and no other change, all under C1, a name the author does not see. Say briefly what you changed.")
     return "\n\n".join([
         f"You are {names[agent]}, revising a manuscript in Roundtable." + passage.REVIEW_RULES + task +
         " Preserve citation keys, LaTeX commands, numbers, conditions and strength of evidence unless the author asks about them.",
         FORMAT,
         "Shared discussion (chronological)\n" + json.dumps(history, ensure_ascii=False),
-        "The text. P numbers are only for your replacements. When you mention a place, use its ¶ number and its section, "
-        "which the author sees too.\n\n" + reading["pages"],
+        "The text. P numbers are only for your replacements. The author sees where the changes are, so do not say it. "
+        "To point to another place, use its ¶ number and its section, which the author sees too.\n\n" + reading["pages"],
         ("The comments\n\n" if listed else "The request\n\n") + reading["notes"],
         "Current author request\n" + request["text"]])
 
@@ -316,14 +322,27 @@ def allowed(before, after, caption):
         len(parts) == len(manuscript.fragments(before)) or not caption and manuscript.safe_fragments(parts))
 
 
+def silent(text, count):
+    """Comments that a reply to several leaves out. Without any numbers in bold nobody can tell."""
+    heads = re.findall(r"(?m)^\W*\*\*((?:[C\d\s.,、&+–-]|and|和)+)\*\*", text)
+    named = {int(n) for head in heads for n in re.findall(r"\d+", head)}
+    for head in heads:
+        for a, b in re.findall(r"(\d+)\s*[–-]\s*C?(\d+)", head):
+            named.update(range(int(a), min(int(b), count) + 1))
+    return [n for n in range(1, count + 1) if n not in named] if count > 1 and named else []
+
+
 def revision(reply, reading):
     """Split a reply into its text, one change per comment, and what became of each comment."""
     asked = reading["asked"]
     numbers = range(1, len(asked) + 1)
-    result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **found.get(n, {})} for n, c in enumerate(asked, 1)]
     text, mark, block = reply.replace("\r\n", "\n").partition("```edits")
+    if len(asked) == 1:  # One request needs no number.
+        text = re.sub(r"^\s*\*\*C?1\.?\*\*\.?\s*", "", text)
+    left_out = {n: dict(note=SILENT) for n in silent(text, len(asked))}
+    result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **(found.get(n) or left_out.get(n, {}))} for n, c in enumerate(asked, 1)]
     if not mark:
-        return reply.strip(), [], result({})
+        return text.strip(), [], result({})
     body = re.fullmatch(r"(?s)[ \t]*\n(.*?)\n?```\s*", block)
     head, *entries = HEADER.split(body[1]) if body else [block]
     if not entries:
