@@ -3,7 +3,7 @@
 // One continuous document. The paragraph at the reading line and the target
 // of an editorial turn deliberately have separate lifetimes.
 function makeReader() {
-  const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room");
+  const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room"), header = shell.querySelector(".top");
   const input = $("text"), partner = "__partner__";
   const speakers = [[$("book-left"),partner],[$("book-right"),"gpt"]];
   // On a phone the two bars float over the page, so they can slide away without moving the text.
@@ -14,35 +14,25 @@ function makeReader() {
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
     "(min-width: 600px) and (min-height: 900px) and (orientation: portrait)");
   const beside = () => !!agent && split.matches;
-  // Next to the text, the chat keeps its usual header and message box. The reader brings its own
-  // bar and the review bar, and the passage a note is about sits above the message box like a reply.
+  // The chat is the ordinary one, with its own header and message box. The passage a note is about sits
+  // above the message box like a reply. The reader has its own bar. A wide screen shows both, a phone one
+  // at a time.
   function arrange() {
-    const apart = beside(), header = shell.querySelector(".top"), tools = $("book-tools"), selection = $("book-selection");
-    const put = (node, after) => { if (after.nextElementSibling !== node) after.after(node); };
+    const apart = beside();
     shell.classList.toggle("apart",apart);
-    const toggle = $("chat-hide"), label = apart ? "Hide chat" : "Show chat";
-    toggle.title = label;
-    toggle.setAttribute("aria-label",label);
-    toggle.setAttribute("aria-expanded",String(apart));
-    if (apart) put(tools,header);
-    else if (tools.parentElement !== header) header.append(tools);
-    if (apart) {
-      put($("book-context"),$("reply-preview"));
-      put($("book-excerpt"),$("book-context"));
-      if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions"));
-    } else {
-      if ($("book-context").parentElement !== $("scroll")) $("scroll").prepend($("book-context"));
-      if ($("book-excerpt").parentElement !== selection) selection.append($("book-excerpt"));
-      put($("book-actions"),$("book-pill"));
-    }
+    $("chat-hide").title = apart ? "Hide chat" : "Back to text";
+    $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
+    if (agent) { if ($("book-context").nextElementSibling !== $("book-excerpt")) $("book-context").after($("book-excerpt")); }
+    else if ($("book-excerpt").parentElement !== $("book-selection")) $("book-selection").append($("book-excerpt"));
+    if (apart) { if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions")); }
+    else if ($("book-pill").nextElementSibling !== $("book-actions")) $("book-pill").after($("book-actions"));
     fitPane();
   }
   // One row holds the chapter, the position and the tools when there is room. A narrow pane takes two,
   // and so does its review bar.
   function fitPane() {
-    const apart = beside(), tools = $("book-tools");
     shell.classList.toggle("tight",panel.clientWidth < 560);
-    const after = (apart ? panel.clientWidth >= 560 : roomy.matches) ? $("book-index") : apart ? tools : tools.parentElement;
+    const after = (beside() ? panel.clientWidth >= 560 : roomy.matches) ? $("book-index") : $("book-tools");
     if (after.nextElementSibling !== $("book-selection")) after.after($("book-selection"));
   }
   const roomy = matchMedia("(min-width: 1000px)");
@@ -114,10 +104,10 @@ function makeReader() {
   let focus, pinned, span, agent, following, diff, generation = 0, scrollTimer, size;
   let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching, reselect, rangeStart;
   const feedbackNotes = new Map();
+  const active = () => currentMode === "book";
   new ResizeObserver(fitPane).observe(panel);
   roomy.onchange = fitPane;
   arrange();
-  const active = () => currentMode === "book";
   const flat = s => s.replace(/\s+/g," ").trim();
   const base = () => room.messages.findLast(m => m.book)?.id;
   const current = b => saved.get(b.key)?.revisions[b.key] ?? b.baseline ?? b.text;
@@ -258,6 +248,7 @@ function makeReader() {
     currentMode = "book";
     notation.configure(data);
     shell.classList.add("book-view");
+    arrange();
     $("paper").hidden = true;
     diff = true;
     size = Number(pos.size) || 0;
@@ -553,12 +544,8 @@ function makeReader() {
     const trial = action(NAMES[firstReader()] + " · First read", () => send("",true).catch(error=>toast(error.message)),"",true);
     trial.title = "Read only this selection, without earlier discussion";
     trial.classList.add("first-read");
-    if (beside()) $("book-context").replaceChildren(
+    $("book-context").replaceChildren(
       action(el("span",{},el("strong",{},focus.label),...typeset(preview)),showText,"quote"), trial);
-    else $("book-context").replaceChildren(
-      el("header",{}, el("strong",{class:agent},NAMES[agent]), el("small",{},room.title), trial),
-      action(el("span",{},...typeset(preview+(preview.length<excerpt.length || focus.keys.size>1 ? "…" : ""))), showText)
-    );
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
     else follow();
   }
@@ -669,15 +656,15 @@ function makeReader() {
     // A long selection is still on screen after its opening paragraph scrolls past.
     const last = focus.keys.size > 1 && [...focus.keys].findLast(k => !blocks.get(k).node.hidden);
     const bottom = last ? blocks.get(last).node.getBoundingClientRect().bottom : pos.bottom;
-    const covered = agent && !beside(), away = !covered && (bottom < area.top || pos.top > area.bottom);
-    const prefix = covered ? "‹ Text" : !pinned ? "Reading" : away ?
+    const away = (bottom < area.top || pos.top > area.bottom);
+    const prefix = !pinned ? "Reading" : away ?
       (bottom < area.top ? "↑ Back to" : "↓ Back to") : candidate()?.book.join ? "Join" : "Pinned";
     const jump = $("book-back");
     jump.classList.toggle("returning", !rangeStart && pinned && away);
     const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? "¶" + rangeStart.number : prefix);
     const target = rangeStart ? "Tap last paragraph" : focus.label;
     jump.replaceChildren(position, " ", el("strong",{},target));
-    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : (covered ? "Back to text · " : "Return to ") + focus.label;
+    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : "Return to " + focus.label;
     if (!rangeStart && candidate() && focus.keys.size > 1) jump.append(" ",editCount(candidate()));
     $("book-range").textContent = rangeStart ? "By number…" : "Selection";
     $("book-pin").textContent = rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin";
@@ -1359,7 +1346,7 @@ function makeReader() {
         // Floating bars don't push the text. Move it only if they would cover the words.
         const covered = $("book-selection").getBoundingClientRect().bottom + 8 - top;
         if (covered > 0) panel.scrollTop -= covered;
-      } else if (opening && !beside() && !roomy.matches && top >= panel.getBoundingClientRect().top)
+      } else if (opening && !roomy.matches && top >= panel.getBoundingClientRect().top)
         panel.scrollTop += $("book-excerpt").offsetHeight;
     }
   }
@@ -1426,8 +1413,12 @@ function makeReader() {
       [input,...arriving],
       [$("stop").parentElement,...(agent ? arriving : leaving)],
     ];
-    if (paged.matches) steps.push([$("scroll"),{transform:"translateX(" + width + "px)"},{transform:"none"}],
-      [panel,{transform:"none"},{transform:"translateX(" + -width/4 + "px)"}]);
+    if (agent) for (const quote of [$("book-context"),$("book-excerpt")]) steps.push([quote,...arriving]);
+    if (paged.matches) {
+      const move = (node, from, to) => steps.push([node,{transform:"translateX(" + from + "px)"},{transform:"translateX(" + to + "px)"}]);
+      for (const node of [header,$("scroll")]) move(node,width,0);
+      move(panel,0,-width/4);
+    }
     motion = {at, moves:steps.map(([node,...frames]) => {
       const move = node.animate(frames,{duration:1000, fill:"both"});
       move.pause();
@@ -1595,7 +1586,8 @@ function makeReader() {
     } else choose(focus,true);
   };
   $("book-back").onclick = showText;
-  $("chat-hide").onclick = () => agent ? discuss(null) : rangeStart ? toast(rangeHint) : discuss(lastAgent);
+  $("chat-hide").onclick = () => discuss(null);
+  $("chat-show").onclick = () => rangeStart ? toast(rangeHint) : discuss(lastAgent);
   $("book-clear-span").onclick = () => {
     getSelection().removeAllRanges();
     span = null;
@@ -1619,5 +1611,5 @@ function makeReader() {
     button.append(face(seat));
     button.onclick = () => rangeStart ? toast(rangeHint) : discuss(seat);
   }
-  return {open,close,sync,review,composer,send,addRevision,showDecisions,reviseRange,quotation,recoveryButton,refreshRecovery};
+  return {open,close,arrange,sync,review,composer,send,addRevision,showDecisions,reviseRange,quotation,recoveryButton,refreshRecovery};
 }

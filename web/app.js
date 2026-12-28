@@ -451,6 +451,7 @@ function resetSide() {
   // Move the button only across breakpoints to preserve its activity indicator.
   if (narrow.matches) document.querySelector(".top").prepend($("menu"));
   else document.querySelector(".side-head").append($("menu"));
+  if (currentMode === "book") book.arrange();
   showSide(!narrow.matches && !localFlag("folded"));
 }
 

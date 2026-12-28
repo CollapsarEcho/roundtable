@@ -1114,14 +1114,27 @@ I wrote the first draft.}
  const splitView=innerWidth>=1050 && innerWidth>innerHeight || innerWidth>=600 && innerHeight>=900 && innerHeight>innerWidth;
  const beside=()=>splitView && !!$("scroll").offsetHeight;
  // Next to the text the chat has its own button. Elsewhere the reading position leads back.
- const leaveChat=()=>(beside() ? $("chat-hide") : $("book-back")).click();
+ const covering=()=>!splitView && !!$("scroll").offsetHeight; // On a phone the chat has the whole screen.
+ const leaveChat=()=>$($("scroll").offsetHeight ? "chat-hide" : "book-back").click();
  const docTop=()=>doc.getBoundingClientRect().top+(narrow.matches && !beside()?100:0);
  const reviewShown=()=>!!$("book-actions").querySelector(".primary")?.offsetHeight;
  const reviewing=()=>$("app").querySelector(".room").classList.contains("reviewing");
  const readerFits=()=>[$("book-tools"),doc,$("composer"),$("book-selection"),$("book-actions")].every(
    n=>n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth+1);
  const selectionBelowHeader=()=>{
-   const bar=$("book-selection").getBoundingClientRect(), header=(beside() ? $("book-tools") : $("book-tools").closest("header")).getBoundingClientRect();
+   const bar=$("book-selection").getBoundingClientRect(), header=$("book-tools").getBoundingClientRect();
+   const top=$("title").closest("header").getBoundingClientRect(), hit=(x,y)=>document.elementFromPoint(x,y);
+   if(covering()){ // The ordinary chat, with nothing of the reader's bars showing through.
+     const back=$("chat-hide").getBoundingClientRect();
+     return $("title").offsetWidth>60 && $("title").contains(hit(top.left+$("title").getBoundingClientRect().left-top.left+5,top.top+top.height/2)) &&
+       (!narrow.matches || Math.abs(innerWidth-$("chat-hide").querySelector("rect").getBoundingClientRect().right-14)<1) &&
+       $("chat-hide").title==="Back to text" && $("chat-hide").contains(hit(back.left+back.width/2,back.top+back.height/2)) &&
+       aligned($("scroll").getBoundingClientRect().top,top.bottom) && aligned($("book-tools").getBoundingClientRect().top,top.top) &&
+       ["book-tools","book-selection","book"].every(id=>getComputedStyle($(id)).visibility==="hidden") && (!narrow.matches || $("menu").parentElement.contains($("title")));
+   }
+   if(narrow.matches && !!$("menu").offsetWidth!==beside()) return false; // The projects button stays with the chat.
+   { const b=$("chat-show").getBoundingClientRect(), index=$("book-index").getBoundingClientRect();
+     if(beside() ? b.width : getComputedStyle($("chat-show")).visibility!=="hidden" && !(b.width>=44 && b.right<=index.left && b.left>=header.left)) return false; }
    if(narrow.matches && reviewing()) return true; // The review bar names the position instead.
    // Wide windows keep everything in one row. Elsewhere the selection has its own row below.
    const placed=(beside() ? doc.clientWidth>=560 : innerWidth>=1000)
@@ -1146,7 +1159,7 @@ I wrote the first draft.}
      "unexpected reader layout "+[innerWidth,input.offsetWidth,$("send").offsetWidth,document.activeElement.id,
        getComputedStyle(bar).borderTopWidth,selectionBelowHeader(),readerFits()]);
    if(splitView){ // One button in the header opens the chat, so no logos float over the text.
-     check(!left.offsetWidth && !right.offsetWidth && $("chat-hide").offsetWidth>=40 && aligned(paper.bottom,innerHeight),"reader next to a hidden chat");
+     check(!left.offsetWidth && !right.offsetWidth && $("chat-show").offsetWidth>=44 && aligned(paper.bottom,innerHeight),"reader next to a hidden chat");
      $("toast").hidden=true; // Left over from an earlier check.
      const bar=$("book-actions").getBoundingClientRect();
      check([...$("book-actions").querySelectorAll("button")].every(n=>{ const r=n.getBoundingClientRect();
@@ -1191,7 +1204,7 @@ I wrote the first draft.}
    }
  };
  // Check end positions. The movement itself is covered by the scrolling checks below.
- for(const node of [$("book-selection"),doc.closest(".room").querySelector(".top"),$("book-strip")]) node.style.transition="none";
+ for(const node of [$("book-selection"),$("book-tools"),$("book-strip")]) node.style.transition="none";
  if(splitView){ // The first /revise opens the reader next to the chat, without fixing a paragraph.
    check(beside() && $("book-pin").textContent==="Pin" && $("title").offsetWidth,"reader did not open next to the chat");
    $("chat-hide").click(); await until(()=>!doc.closest(".room").classList.contains("sliding"),"chat did not leave");
@@ -1584,10 +1597,10 @@ I wrote the first draft.}
    for(const shown of [true,false]){
      // The button that hides the chat stays on screen and brings it back.
      $("chat-hide").click(); await settled();
-     { const b=$("chat-hide").getBoundingClientRect();
-       check(!input.offsetWidth && b.width>=40 && b.right<=$("book-index").getBoundingClientRect().left+4 && $("chat-hide").title==="Show chat" && readerFits() &&
-         $("chat-hide").contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),"no way back to the hidden chat"); }
-     $("chat-hide").click(); await settled(); stays("hiding and showing"); check($("chat-hide").title==="Hide chat","toggle label");
+     { const b=$("chat-show").getBoundingClientRect();
+       check(!input.offsetWidth && b.width>=40 && b.right<=$("book-index").getBoundingClientRect().left && !$("chat-hide").offsetWidth && readerFits() &&
+         $("chat-show").contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),"no way back to the hidden chat"); }
+     $("chat-show").click(); await settled(); stays("hiding and showing"); check($("chat-hide").title==="Hide chat" && !$("chat-show").offsetWidth,"toggle label");
      if(!shown) $("chat-hide").click();
      await settled();
      $("book-exit").click(); await until(()=>currentMode!=="book","reader still open");
@@ -1625,7 +1638,7 @@ I wrote the first draft.}
      $("book-model").contains(document.elementFromPoint(here.left+18,here.top+18)),"speaker strip layout");
    pick.click();
    check(!strip() && $("book-model").classList.contains("gpt") && input.placeholder.includes("GPT") &&
-     (beside() || $("book-context").querySelector("strong").textContent==="GPT") && Math.abs($("scroll").scrollTop-log)<2,"strip did not switch speaker");
+     Math.abs($("scroll").scrollTop-log)<2,"strip did not switch speaker");
    $("book-model").click();
    document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
    check(!strip() && $("book-model").classList.contains("gpt"),"tap outside did not close the strip");
@@ -1659,7 +1672,7 @@ I wrote the first draft.}
  }
  const excerptAtTop=()=>{
    const box=$("book-excerpt").getBoundingClientRect(),clear=$("book-clear-span").getBoundingClientRect();
-   if(beside()) return selectionBelowHeader() && box.height>=40 && box.bottom<input.closest(".entry").getBoundingClientRect().top &&
+   if(beside() || covering()) return selectionBelowHeader() && box.height>=40 && box.bottom<input.closest(".entry").getBoundingClientRect().top &&
      !$("book-context").offsetHeight && clear.width>=40 && !reviewShown() && readerFits();
    return selectionBelowHeader() && box.height>0 && (innerWidth>=1000 ? box.left>=$("book-back").getBoundingClientRect().right-1 && box.right<=$("book-range").getBoundingClientRect().left+1
        : box.top>=$("book-back").getBoundingClientRect().bottom-1) &&
@@ -2215,6 +2228,8 @@ I wrote the first draft.}
      aligned($("composer").getBoundingClientRect().left,0) && shown(doc),"chat does not follow the finger");
    {
      const pill=$("book-pill").getBoundingClientRect().width, full=input.closest(".entry").getBoundingClientRect().width;
+     const show=$("chat-show").getBoundingClientRect(), name=$("book-index").getBoundingClientRect(), header=$("title").closest("header").getBoundingClientRect();
+     check(aligned(header.left,shell.clientWidth-90) && show.width>=44 && name.left>=show.right-1,"headers overlap during a swipe "+[header.left,show.left,show.right,name.left]);
      check(aligned(pill,42+(full-42)*90/shell.clientWidth),"message box does not follow the finger "+[pill,full]);
    }
    await new Promise(r=>setTimeout(r,120));
