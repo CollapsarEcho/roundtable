@@ -1574,6 +1574,12 @@ I wrote the first draft.}
    old.click(); check(modal.open,"earlier version not shown"); $("journal-close").click(); stays("earlier version");
    // Reopening the reader brings the split back. Hiding the chat is remembered too.
    for(const shown of [true,false]){
+     // The button that hides the chat stays on screen and brings it back.
+     $("chat-hide").click(); await settled();
+     { const b=$("chat-hide").getBoundingClientRect();
+       check(!input.offsetWidth && b.width>=40 && b.right<=$("book-index").getBoundingClientRect().left+4 && $("chat-hide").title==="Show chat" && readerFits() &&
+         $("chat-hide").contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),"no way back to the hidden chat"); }
+     $("chat-hide").click(); await settled(); stays("hiding and showing"); check($("chat-hide").title==="Hide chat","toggle label");
      if(!shown) $("chat-hide").click();
      await settled();
      $("book-exit").click(); await until(()=>currentMode!=="book","reader still open");

@@ -884,6 +884,11 @@ body:has(.room.book-view) .toast { bottom: calc(76px + env(safe-area-inset-botto
 }
 .composer #book-excerpt > span { font-size: var(--s); }
 .composer #book-clear-span { flex: none; width: 40px; height: 40px; padding: 0; border: 0; background: none; color: var(--soft); font-size: var(--l); }
+/* With the chat hidden, the same button waits at the start of the reader's bar. */
+@media (min-width: 1050px) and (orientation: landscape), (min-width: 600px) and (min-height: 900px) and (orientation: portrait) {
+  .book-view:not(.apart) #chat-hide { display: grid; order: -1; margin: 0 -4px 0 -9px; }
+  .book-view:not(.apart) .top > .menu { order: -2; }
+}
 /* The line between text and chat. */
 #book-split { display: none; touch-action: none; z-index: 3; place-items: center; outline: 0; }
 #book-split::before { content: ""; border-radius: 3px; background: var(--line); }

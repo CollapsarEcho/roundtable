@@ -20,6 +20,10 @@ function makeReader() {
     const apart = beside(), header = shell.querySelector(".top"), tools = $("book-tools"), selection = $("book-selection");
     const put = (node, after) => { if (after.nextElementSibling !== node) after.after(node); };
     shell.classList.toggle("apart",apart);
+    const toggle = $("chat-hide"), label = apart ? "Hide chat" : "Show chat";
+    toggle.title = label;
+    toggle.setAttribute("aria-label",label);
+    toggle.setAttribute("aria-expanded",String(apart));
     if (apart) put(tools,header);
     else if (tools.parentElement !== header) header.append(tools);
     if (apart) {
@@ -1591,7 +1595,7 @@ function makeReader() {
     } else choose(focus,true);
   };
   $("book-back").onclick = showText;
-  $("chat-hide").onclick = () => discuss(null);
+  $("chat-hide").onclick = () => agent ? discuss(null) : rangeStart ? toast(rangeHint) : discuss(lastAgent);
   $("book-clear-span").onclick = () => {
     getSelection().removeAllRanges();
     span = null;
