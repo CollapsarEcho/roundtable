@@ -9,6 +9,7 @@
 !/local_process.py
 !/manuscript.py
 !/floats.py
+!/comments.py
 !/passage.py
 !/tests/
 !/web/

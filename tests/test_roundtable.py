@@ -207,11 +207,11 @@ class Paper(Base):
         (self.p/self.SI).with_suffix(".aux").write_text("\\newlabel{tab:s}{{S2}{4}}\n")
 
     def turn(self, ch, block, text):
-        self.room._call = lambda *a: "Shorter.\n```passage\n" + text + "\n```"
-        data = self.room.paper("book", {})
-        base = next((m["id"] for m in reversed(self.room.data["messages"]) if m.get("book")), None)
-        self.room.paper("book-turn", dict(base=base, draft=data["drafts"]["version"], path=ch["path"], stamp=ch["stamp"],
-                                          at=block["key"], agent="gpt", stage="rewrite", text="shorter"))
+        fence = "[C1 P%d]\n<<<<<<<\n%s\n=======\n%s\n>>>>>>>\n"
+        self.room._call = lambda agent, stage, upto, extra, turn: "Shorter.\n```edits\n" + fence % (
+            next(n for n, k in extra["places"].items() if k == block["key"]), extra["words"][block["key"]], text) + "```"
+        self.room.paper("book-send", dict(comments=[], agent="gpt", text="shorter", seen=[block["key"]]*2,
+                                          draft=self.room.drafts.version))
         self.room.worker.join(20)
 
     def test_first_revise_lists_documents_and_remembers_the_choice(self):
@@ -268,7 +268,7 @@ class Paper(Base):
         self.room.paper("book-source", {"paths":[self.MAIN]})
         paper = self.room.paper("book", {})["chapters"][0]
         self.turn(paper, next(b for b in paper["blocks"] if b.get("number") == "2"), "We scanned a phantom.")
-        edit = self.room.data["messages"][-1]
+        edit = self.room.data["messages"][-1]["proposals"][0]
         self.assertEqual(edit["book"]["label"], "Methods · ¶2")
         self.assertEqual(list(self.room.paper("book", {})["drafts"]["pending"].values()), [edit["id"]])
         original = (self.p/self.MAIN).read_text()
@@ -398,29 +398,39 @@ Private details of the entry.
         base = next((m["id"] for m in reversed(self.room.data["messages"]) if m.get("book")), None)
         return dict(base=base, draft=self.room.drafts.version)
 
-    def turn(self,where,reply,stage="rewrite",text="Edit",**kw):
-        agent=kw.pop("agent","gpt" if stage=="rewrite" else "claude")
-        args=dict(where,**self.cursor(),agent=agent,stage=stage,text=text,**kw)
+    def first_read(self,where,reply="First impression.",agent="claude"):
         with patch.object(r,"run_turn",return_value=reply) as run:
-            self.room.paper("book-turn",args)
+            self.room.paper("book-turn",dict(where,**self.cursor(),agent=agent))
             self.room.worker.join(10)
-            msg=self.room.data["messages"][-1]
-            self.assertEqual(msg.get("status"),"ok",msg)
-            self.assertIsNone(self.room.busy)
-            self.assertNotIn("extra",self.room.data["messages"][-2])
-            return msg,run.call_args.args[2]
+        msg = self.room.data["messages"][-1]
+        self.assertEqual(msg.get("status"),"ok",msg)
+        self.assertNotIn("extra",self.room.data["messages"][-2])
+        return msg,run.call_args.args[2]
 
-    def test_book_selection_quote_stays_with_the_exchange(self):
-        edit,_ = self.turn(self.first,"New.\n```passage\nmeasured\n```",span=[6,11])
-        self.assertEqual(edit["book_quote"],"small")
-        self.assertEqual(self.room.data["messages"][-2]["book_quote"],"small")  # Shown above the author's own note.
-        self.assertNotIn("book_quote",self.room.drafts.snapshot()["history"][0])
-        review,_ = self.turn(self.first,"Looks right.","guidance",proposal=edit["id"],span=[6,14])
-        self.assertEqual(review["book_quote"],"measured")
-        self.restart()
-        self.assertEqual(self.room.view()["messages"][-1]["book_quote"],"measured")
-        follow,_ = self.turn(self.first,"More.","guidance",proposal=edit["id"])
-        self.assertNotIn("book_quote",follow)
+    def scope(self,where):
+        """The passage in the text as it stands, with joined and split paragraphs."""
+        chapter = next(c for c in self.room.paper("book",{})["chapters"] if c["path"] == where["path"])
+        return r.manuscript.scope(chapter,where["at"])[0], chapter["blocks"]
+
+    def revise(self,where,*texts,**more):
+        """A suggestion for whole paragraphs, as earlier versions stored it."""
+        book, _ = self.scope(where)
+        return self.room.post("gpt","Revised.",stage="rewrite",status="ok",book=book,proposal=more.get("proposal"),
+                              revisions={k:t for k,t in zip(book["keys"],texts) if t is not None})
+
+    def join(self,left,right):
+        """A suggestion to join two paragraphs, as earlier versions stored it."""
+        book, blocks = self.scope(right)
+        i = next(i for i,b in enumerate(blocks) if b["key"] == right["at"])
+        pair, saved = blocks[i-1:i+1], self.room.drafts.state()[0]
+        self.assertEqual(pair[0]["key"],left["at"])
+        words = [saved[b["key"]]["revisions"][b["key"]] if b["key"] in saved else b["text"] for b in pair]
+        key = r.manuscript.joined_block(pair)["key"]
+        book.update(at=key,keys=[key],join=[b["key"] for b in pair],label="First · ¶2–3")
+        return self.room.post("user","Join",writing="join",book=book,previous={key:"\n\n".join(words)},revisions={key:"\n".join(words)})
+
+    def settle(self,where,change,accept=True,room=None):
+        (room or self.room).paper("book-decision",dict(where,**self.cursor(),at=change["book"]["at"],proposal=change["id"],accept=accept))
 
     FLOATS = r"""\chapter{Discussion}
 Last one.
@@ -507,10 +517,7 @@ Fit \& more & $-0.21$ \\
         chapter = self.chapters[1]
         where = [dict(path=chapter["path"],stamp=chapter["stamp"],at=b["key"]) for b in captions]
         for change, text in zip(where,("Bias of the \\textbf{fit} at $90^\\circ$.","Median error, lower is better.")):
-            edit, prompt = self.turn(change,"Shorter.\n```passage\n"+text+"\n```")
-            self.assertEqual(edit["revisions"],{change["at"]:text})
-            self.assertIn("The caption of ",prompt)
-            self.room.paper("book-decision",dict(change,**self.cursor(),proposal=edit["id"],accept=True))
+            self.settle(change,self.revise(change,text))
         note = self.room.paper("book-copy",self.cursor())["text"]
         self.assertIn("\\caption[Short]{Bias of the \\textbf{fit} at $90^\\circ$.}\\label{fig:snr}",note)
         self.assertIn("\\newcommand{\\capError}{Median error, lower is better.}",note)
@@ -526,35 +533,17 @@ Fit \& more & $-0.21$ \\
 
     def test_captions_keep_their_place(self):
         captions = [b for b in self.with_floats() if "caption" in b]
-        chapter = self.chapters[1]
-        where = dict(path=chapter["path"],stamp=chapter["stamp"],at=captions[0]["key"])
-        for change in ("book-delete","book-join"):
-            with self.assertRaises(r.UserError):
-                self.room.paper(change,dict(where,**self.cursor()))
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-split",dict(where,**self.cursor(),span=[2,7],side="before"))
-        edit, _ = self.turn(where,"Two parts.\n```passage\nFirst part.\n\nSecond part.\n```")
-        self.assertFalse(edit.get("revisions"))
+        text = r.comments.Text(self.p,self.room.drafts)
+        old = text.words(captions[0]["key"])
+        self.assertTrue(r.comments.allowed(old,"Another caption.",True))
+        for new in ("","First part.\n\nSecond part."):
+            self.assertFalse(r.comments.allowed(old,new,True))
 
-    def test_delete_sentences_from_pending_draft(self):
-        initial = "Keep 🪐.\nRemove first.\nRemove second.\nKeep this."
-        original = self.intro.read_bytes()
-        edit,_ = self.turn(self.first,"```passage\n"+initial+"\n```")
-        span = [initial.index("Remove"),initial.rindex("Keep")-1]
-        deleted,prompt = self.turn(self.first,"Delete both.\n```passage\n```",proposal=edit["id"],span=span)
-        key = self.first["at"]
-        self.assertIn("empty passage block",prompt)
-        self.assertEqual(deleted["text"],"Delete both.")
-        self.assertEqual(deleted["book_quote"],"Remove first.\nRemove second.")
-        self.assertEqual(deleted["previous"][key],initial)
-        self.assertEqual(deleted["revisions"][key],"Keep 🪐.\nKeep this.")
-        self.assertEqual(self.room.drafts.snapshot()["saved"],{})
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-decision",dict(self.first,**self.cursor(),proposal=edit["id"],accept=True))
-        self.room.paper("book-decision",dict(self.first,**self.cursor(),proposal=deleted["id"],accept=True))
-        self.restart()
-        self.assertIn("Keep 🪐.\nKeep this.",self.room.paper("book-copy",self.cursor())["text"])
-        self.assertEqual(original,self.intro.read_bytes())
+    def test_a_part_title_can_change_but_stays_a_title(self):
+        title = "\\noindent\\textbf{Part I: Learned estimators.}\nBody."
+        self.assertTrue(r.comments.allowed(title,title.replace("Learned","Trained"),False))
+        for new in ("Body.","Part I: Learned estimators.\nBody.",title.replace("\\noindent","")):
+            self.assertFalse(r.comments.allowed(title,new,False))
 
     def test_empty_replacement_needs_valid_selection_and_complete_fences(self):
         empty = "Remove.\n```passage\n```"
@@ -568,86 +557,30 @@ Fit \& more & $-0.21$ \\
             self.assertIsNone(suggest(empty,"abc",span))
         for reply in ("Delete it.",empty[:-1],empty+"\nExtra.",empty+"\n"+empty):
             self.assertIsNone(suggest(reply,"abc",[1,2]))
-        for scope in (self.first,self.mini):
-            m,_ = self.turn(scope,empty)
-            self.assertNotIn("revisions",m)
-            self.assertNotIn("```",m["text"])
-        self.assertEqual(r.manuscript.revision(empty,dict(book=dict(keys=["key"]),span=[0,5]),
-                         dict(texts=["Only.\n\\par\\endgroup"])),{})
 
-    def test_failed_deletion_recovery_is_explicit_and_version_bound(self):
-        edit,_ = self.turn(self.first,"```passage\nOne small step.\n```")
+    def test_an_old_failed_deletion_reads_as_words(self):
+        edit = self.revise(self.first,"One small step.")
         text = "Delete.\n```passage\n```" + r.manuscript.LEGACY_FAILURE
-        def failure(quote):
-            return self.room.post("gpt",text,book=edit["book"],proposal=edit["id"],span=[4,9],
-                                  book_quote=quote,stage="rewrite",status="ok")
-        stale = failure("wrong")
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-recover",dict(self.cursor(),message=stale["id"]))
-        old = failure("small")
+        old = self.room.post("gpt",text,book=edit["book"],proposal=edit["id"],span=[4,9],book_quote="small",stage="rewrite",status="ok")
         self.restart()
-        self.assertTrue(self.room.view()["messages"][-1]["retry_deletion"])
-        self.assertEqual(self.room.drafts.version,edit["id"])
-        with patch.object(r,"run_turn") as run:
-            result = self.room.paper("book-recover",dict(self.cursor(),message=old["id"]))
-            run.assert_not_called()
+        self.assertEqual(self.room.view()["messages"][-1]["text"],"Delete.\n\nDeletion was not applied.")
         self.assertEqual(self.room.message(old["id"])["text"],text)
-        self.assertEqual(self.room.message(result["id"])["revisions"][self.first["at"]],"One step.")
-        self.assertEqual(self.room.drafts.snapshot()["saved"],{})
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-recover",dict(self.cursor(),message=old["id"]))
+        self.assertEqual(self.room.drafts.version,edit["id"])
 
-    def test_recover_larger_selection_after_deleting_only_its_last_sentence(self):
-        key = self.first["at"]
-        draft = "Intro.\nOne.\nTwo.\nEnd."
-        edit,_ = self.turn(self.first,"```passage\n"+draft+"\n```")
-        def failure(start):
-            return self.room.post("gpt","Delete.\n```passage\n```" + r.manuscript.LEGACY_FAILURE,
-                                  book=edit["book"],proposal=edit["id"],span=[start,16],
-                                  book_quote=draft[start:16],stage="rewrite",status="ok")
-        both, last = failure(7), failure(12)
-        def recover(message,proposal):
-            args = dict(self.cursor(),message=message["id"],proposal=proposal["id"])
-            return self.room.message(self.room.paper("book-recover",args)["id"])
-        shorter = recover(last,edit)
-        self.assertEqual(shorter["revisions"][key],"Intro.\nOne.\nEnd.")
-        with self.assertRaises(r.UserError):
-            recover(last,shorter)
-        full = recover(both,shorter)
-        self.assertEqual(full["previous"],shorter["revisions"])
-        self.assertEqual(full["book_quote"],"One.")
-        self.assertEqual(full["revisions"][key],"Intro.\nEnd.")
-        with self.assertRaises(r.UserError):
-            recover(last,full)
-
-    def test_book_scope_and_shared_editorial_context(self):
+    def test_a_first_read_sees_the_current_words_only(self):
         self.assertEqual(["First","Discussion"],[ch["title"] for ch in self.chapters])
         self.assertTrue(self.room.view()["has_book"])
         self.assertEqual(self.room.data["messages"],[])
-        self.turn(self.first,"Choose a sharper adjective.","guidance","Make the contrast precise.")
-        m,prompt=self.turn(self.first,"Revised.\n```passage\nmeasured\n```",span=[6,11])
-        self.assertIn("sharper adjective",prompt)
-        self.assertIn("Make the contrast",prompt)
-        self.assertIn("Brief.",prompt)
-        self.assertIn("Another sentence.",prompt)
-        self.assertIn("Next section.",prompt)
-        self.assertNotIn("Last one.",prompt)
-        self.assertEqual(m["revisions"][self.first["at"]],"One 🪐 measured step.")
-        _,review=self.turn(self.first,"Reads well.","guidance",proposal=m["id"])
-        self.assertIn("Revised.",review)
-        self.assertIn("measured step",review)
-        _,independent=self.turn(self.first,"First impression","readback",proposal=m["id"])
-        self.assertIn("measured step",independent)
-        self.assertNotIn("sharper adjective",independent)
-        self.assertNotIn("Brief.",independent)
-        choice=dict(self.first,proposal=m["id"],**self.cursor(),accept=True)
-        self.room.paper("book-decision",choice)
+        change = self.revise(self.first,"One 🪐 measured step.")
+        self.settle(self.first,change)
         with self.assertRaises(r.UserError):
-            self.room.paper("book-decision",choice)
+            self.settle(self.first,change)
+        self.revise(self.first,"One 🪐 waiting step.")
         self.restart()
-        _,prompt=self.turn(self.first,"Check only","guidance")
+        _,prompt = self.first_read(self.first)
         self.assertIn("measured step",prompt)
-        self.assertNotIn("small step",prompt)
+        for other in ("small step","waiting step","Revised.","Brief."):
+            self.assertNotIn(other,prompt)
         self.assertEqual(self.room.data["sessions"],{})
         self.assertFalse(self.room.waiting())
         self.run_it()
@@ -660,21 +593,26 @@ Fit \& more & $-0.21$ \\
         local = self.top / "other research"
         local.mkdir()
         r.write_json(self.app.home / "read-roots.json", [str(local)])
-        p,_ = self.turn(self.at(0,4),"```passage\nUpdated wording.\n```",text="Use this phrasing later")
-        for agent, stage in [("claude","guidance"),("gpt","rewrite"),("claude","readback")]:
-            self.room.paper("book-turn",dict(self.first,**self.cursor(),agent=agent,stage=stage,text="Check the chapter"))
+        self.settle(self.at(0,4),self.revise(self.at(0,4),"Updated wording."))
+        self.first_read(self.mini,"Use this phrasing later")
+        reach = [str(extra),str(local),"Updated wording.","Use this phrasing later","Next section."]
+        for agent in ("claude","gpt",None):
+            if agent:
+                self.room.paper("book-send",dict(self.cursor(),comments=[],agent=agent,text="Check the chapter",seen=[self.first["at"]]*2))
+            else:
+                self.room.paper("book-turn",dict(self.first,**self.cursor(),agent="claude"))
             self.room.worker.join(10)
             call = self.calls()[-1]
             args, prompt = call["argv"], call["prompt"]
-            if stage == "readback":
+            if not agent:
                 self.assertEqual(args[args.index("--tools")+1],"")
                 self.assertNotIn("--settings",args)
                 self.assertNotEqual(call["cwd"],str(self.p))
-                for item in [str(self.p),str(extra),str(local),"Updated wording.","Use this phrasing later","Next section."]:
+                for item in [str(self.p),*reach]:
                     self.assertNotIn(item,prompt)
                 continue
             self.assertEqual(call["cwd"],str(self.p))
-            for item in [self.first["path"],str(extra),str(local),"Updated wording.","Use this phrasing later","Next section.","¶3 (pending)"]:
+            for item in [self.first["path"],*reach]:
                 self.assertIn(item,prompt)
             if agent == "claude":
                 self.assertEqual(args[args.index("--tools")+1],"Read,Grep,Glob,WebSearch")
@@ -684,26 +622,18 @@ Fit \& more & $-0.21$ \\
             else:
                 self.assertEqual(args[args.index("--sandbox")+1],"read-only")
                 self.assertIn("--ephemeral",args)
-        self.assertEqual(self.room.drafts.snapshot()["pending"],{self.at(0,4)["at"]:p["id"]})
+        self.assertEqual(self.room.drafts.snapshot()["pending"],{})
         self.assertEqual(self.room.data["sessions"],{})
 
     def test_sections_multi_chapter_handoff_and_rework(self):
-        anchor=self.mini
-        m,prompt=self.turn(anchor,"```passage\n[P1]\nShort.\n[P2]\nAnother point.\n```")
-        self.assertNotIn("Hidden figure",prompt)
-        self.assertEqual(len(m["revisions"]),2)
-        reply,prompt=self.turn(self.at(0,3),"```passage\nCannot overlap\n```")
-        self.assertNotIn("revisions",reply)
-        self.assertIn("Open Drafts to find it",prompt)
-        revised,_=self.turn(anchor,"```passage\n[P2]\nFinal point.\n```",proposal=m["id"])
+        first = self.revise(self.mini,"Short.","Another point.")
+        revised = self.revise(self.mini,"Short.","Final point.",proposal=first["id"])
         with self.assertRaises(r.UserError):
-            self.room.paper("book-decision",dict(anchor,**self.cursor(),accept=True,proposal=m["id"]))
-        self.room.paper("book-decision",dict(anchor,**self.cursor(),accept=True,proposal=revised["id"]))
-        last=self.at(1,1)
-        for keep in (True,False):
-            m,prompt=self.turn(last,"```passage\nFinal chapter.\n```")
-            self.assertNotIn("Short.",prompt)
-            self.room.paper("book-decision",dict(last,**self.cursor(),accept=not keep,proposal=m["id"]))
+            self.settle(self.mini,first)
+        self.settle(self.mini,revised)
+        last = self.at(1,1)
+        for accept in (False,True):
+            self.settle(last,self.revise(last,"Final chapter."),accept)
         self.restart()
         text=self.room.paper("book-copy",self.cursor())["text"]
         for q in ["Brief.", "Short.", "Another sentence.", "Final point.", "Final chapter.", "PDF"]:
@@ -720,8 +650,7 @@ Fit \& more & $-0.21$ \\
         """Revise the paragraph as a freshly opened reader would, then accept it."""
         self.chapters = self.room.paper("book",{})["chapters"]
         where = self.at(index,b)
-        m, _ = self.turn(where,"```passage\n"+wording+"\n```")
-        self.room.paper("book-decision",dict(where,**self.cursor(),proposal=m["id"],accept=True))
+        self.settle(where,self.revise(where,wording))
 
     def land(self):
         """Apply a copied handoff exactly, as the project's editor is asked to do."""
@@ -789,14 +718,12 @@ Fit \& more & $-0.21$ \\
         self.land()
         self.chapters = self.room.paper("book",{})["chapters"]
         where = self.at(0,3)
-        split = self.room.paper("book-split",dict(where,**self.cursor(),span=[5,9],side="before"))
-        self.room.paper("book-decision",dict(where,**self.cursor(),proposal=split["id"],accept=True))
+        self.settle(where,self.revise(where,"One.\n\nTwo."))
         self.assertEqual([("One. Two.","One.\n\nTwo.")],self.land())
         self.chapters = self.room.paper("book",{})["chapters"]
         self.assertEqual({},self.room.paper("book",{})["drafts"]["saved"])
         right = self.at(0,4)
-        joined = self.room.paper("book-turn",dict(right,**self.cursor(),stage="rewrite",agent="gpt",text="这里跟前面一段连起来"))
-        self.room.paper("book-decision",dict(right,**self.cursor(),at=joined["joined"],proposal=joined["id"],accept=True))
+        self.settle(right,self.join(self.at(0,3),right))
         self.assertEqual([("One.\n\nTwo.","One.\nTwo.")],self.land())
         self.assertEqual({},self.room.paper("book",{})["drafts"]["saved"])
         # Separate them again in the source. The finished join must not come back.
@@ -810,54 +737,41 @@ Fit \& more & $-0.21$ \\
         changes = lambda: [(w["chat"], w["count"]) for w in self.app.overview()["waiting"] if w["kind"] == "changes"]
         self.assertEqual([], changes())
         other = self.app.rooms[self.app.new_room(str(self.p))]
-        first, _ = self.turn(self.at(0,4),"```passage\nNew second.\n```")
-        self.turn(self.at(0,3),"```passage\nNew first.\n```")
+        first = self.revise(self.at(0,4),"New second.")
+        self.revise(self.at(0,3),"New first.")
         # One entry per project, even when several chats share the manuscript.
         self.assertEqual([(self.room.data["id"], 2)], changes())
         order = [m["revisions"] for m in r.manuscript.reviewable(self.p, other.drafts)]
         self.assertEqual(["New first.", "New second."], [next(iter(x.values())) for x in order])
-        self.room.paper("book-decision",dict(self.at(0,4),**self.cursor(),proposal=first["id"],accept=False))
+        self.settle(self.at(0,4),first,False)
         self.assertEqual([(self.room.data["id"], 1)], changes())
         self.intro.write_text(self.intro.read_text().replace("Brief.","Edited elsewhere."))
         self.assertEqual([], changes())
         self.intro.unlink()
         self.assertEqual([], changes())
 
-    def test_join_preview_reject_accept_revise_and_handoff(self):
+    def test_an_old_join_is_reviewed_revised_and_handed_off(self):
         left, right = self.at(0,3), self.at(0,4)
         original = self.intro.read_text()
         for where, text in [(left,"Better words stay."),(right,"And another sentence.")]:
-            p,_ = self.turn(where,"```passage\n"+text+"\n```")
-            self.room.paper("book-decision",dict(where,**self.cursor(),proposal=p["id"],accept=True))
+            self.settle(where,self.revise(where,text))
         shared = self.app.rooms[self.app.new_room(str(self.p))]
-        saved = self.cursor()
-        with patch.object(r,"run_turn") as run:
-            p = self.room.paper("book-turn",dict(right,**saved,stage="rewrite",agent="gpt",text="这里跟前面一段连起来"))
-            run.assert_not_called()
-        key = p["joined"]
-        at = dict(left,at=key)
+        seen = self.cursor()["draft"]
+        p = self.join(left,right)
+        key = p["book"]["at"]
         before = "Brief.\n\nAnother sentence."
         merged = "Better words stay.\nAnd another sentence."
-        change = self.room.message(p["id"])
-        self.assertEqual(change["book"]["label"],"First · ¶2–3")
-        self.assertEqual(change["revisions"][key],merged)
-        self.assertEqual(change["book"]["join"],[left["at"],right["at"]])
-        delta = shared.paper("book-drafts",{"draft":saved["draft"]})
+        self.assertEqual(p["revisions"],{key:merged})
+        delta = shared.paper("book-drafts",{"draft":seen})
         block = delta["chapters"][0]["blocks"][3]
         self.assertEqual((block["key"],block["text"],block["number"]),(key,before,"2–3"))
         self.assertEqual(delta["pending"],{key:p["id"]})
         self.assertNotIn(before,self.room.paper("book-copy",self.cursor())["text"])
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-join",dict(right,**saved))
-        with self.assertRaises(r.UserError):
-            self.turn(left,"Stale edit")
-        _,prompt = self.turn(at,"Reads well.",stage="guidance",proposal=p["id"])
-        self.assertIn(merged.replace("\n","\\n"),prompt)
-        self.room.paper("book-decision",dict(at,**self.cursor(),proposal=p["id"],accept=False))
+        self.settle(left,p,False)
         self.assertEqual(self.room.paper("book",{})["chapters"],self.chapters)
         self.assertEqual(len(self.room.drafts.snapshot()["saved"]),2)
-        p = self.room.paper("book-join",dict(right,**self.cursor()))
-        shared.paper("book-decision",dict(at,draft=p["id"],proposal=p["id"],accept=True))
+        p = self.join(left,right)
+        shared.paper("book-decision",dict(left,at=key,draft=p["id"],proposal=p["id"],accept=True))
         self.restart()
         book = self.room.paper("book",{})
         self.assertEqual(list(book["drafts"]["saved"]),[key])
@@ -865,181 +779,74 @@ Fit \& more & $-0.21$ \\
         after = self.room.paper("book-copy",self.cursor())["text"]
         self.assertIn(before+"\n\n[Replacement]\n"+merged,after)
         self.assertEqual(after.count("[Original]"),1)
-        revised,prompt = self.turn(at,"```passage\nNew\n```",span=[0,6])
-        self.assertIn("Better words stay.",prompt)
-        self.assertEqual(revised["revisions"][key],"New"+merged[6:])
-        self.room.paper("book-decision",dict(at,**self.cursor(),proposal=revised["id"],accept=True))
+        joined = dict(left,at=key)
+        self.settle(joined,self.revise(joined,"New"+merged[6:]))
         self.assertIn(before+"\n\n[Replacement]\nNew"+merged[6:],self.room.paper("book-copy",self.cursor())["text"])
         self.assertEqual(self.intro.read_text(),original)
         self.intro.write_text(original.replace(before,"Brief.\n% protected\nAnother sentence."))
         with self.assertRaises(r.UserError):
             self.room.paper("book-copy",self.cursor())
 
-    def test_join_boundaries_and_active_edits(self):
-        left, right = self.at(0,3), self.at(0,4)
-        for where in (self.first,self.mini,left,self.at(0,7),self.at(1,1)):
-            with self.assertRaises(r.UserError):
-                self.room.paper("book-join",dict(where,**self.cursor()))
-        self.room.drafts.writers["other"] = {left["at"]}
-        with self.assertRaisesRegex(r.UserError,"Another chat"):
-            self.room.paper("book-join",dict(right,**self.cursor()))
-        self.room.drafts.writers.clear()
-        self.turn(left,"```passage\nKeep this.\n```")
-        with self.assertRaisesRegex(r.UserError,"pending"):
-            self.room.paper("book-join",dict(right,**self.cursor()))
-        for text in ("这里跟前面一段连起来","请把这段和上一段合并成一段。","Join with previous paragraph"):
-            self.assertTrue(r.manuscript.join_request(text))
-        for text in ("和前一段的逻辑怎么衔接？","不要和上一段合并","Should we join with the previous paragraph?"):
-            self.assertFalse(r.manuscript.join_request(text))
-
-    def test_join_request_needs_explicit_targets(self):
-        left, right = self.at(0,3), self.at(0,4)
-        original = self.intro.read_text()
-        request = "这两段能不能合并一下"
-        self.turn(right, "Discuss the transition.", "guidance", text=request)
-        cursor = self.cursor()
-        args = dict(right, **cursor, stage="rewrite", agent="gpt")
-        for text in (request, "合并这两段", "把这两段合并，保留引用",
-                     "这两段可以合并吗？", "合并", "Can you merge these two paragraphs?"):
-            with self.assertRaises(r.JoinSelectionRequired):
-                self.room.paper("book-turn",dict(args,text=text))
-        with self.assertRaises(r.JoinSelectionRequired):
-            self.room.paper("book-turn",dict(args,text=request,at=f"range:{self.first['at']}:{right['at']}"))
-        for text in ("不要把这两段合并", "这两段的过渡怎么写？", "Should we merge these two paragraphs?"):
-            self.assertFalse(r.manuscript.join_request(text, True))
-        self.assertEqual(self.cursor(),cursor)
-        pair = dict(args,at=f"range:{left['at']}:{right['at']}")
-        result = self.room.paper("book-turn",dict(pair,text=request))
-        change = self.room.message(result["id"])
-        self.assertEqual(change["book"]["join"],[left["at"],right["at"]])
-        self.assertEqual(change["revisions"][result["joined"]],"Brief.\nAnother sentence.")
-        self.assertEqual(self.intro.read_text(),original)
-
-    def test_split_revise_child_rejoin_and_handoff(self):
+    def test_an_old_split_is_revised_rejoined_and_handed_off(self):
         original = self.intro.read_text()
         other = self.app.rooms[self.app.new_room(str(self.p))]
-        for side, span in [("before",[0,3]),("after",[0,1]),("after",[6,16]),("bad",[6,11])]:
-            with self.assertRaises(r.UserError):
-                self.room.paper("book-split",dict(self.first,**self.cursor(),span=span,side=side))
-        with patch.object(r,"run_turn") as run:
-            p = self.room.paper("book-turn",dict(self.first,**self.cursor(),span=[6,11],
-                                stage="rewrite",agent="gpt",text="从这里另起一段"))
-            run.assert_not_called()
-        self.assertEqual(self.room.message(p["id"])["revisions"][self.first["at"]],"One 🪐\n\nsmall step.")
+        p = self.revise(self.first,"One 🪐 small\n\nstep.")
         self.assertEqual(other.paper("book",{})["chapters"],self.chapters)
-        self.room.paper("book-decision",dict(self.first,**self.cursor(),proposal=p["id"],accept=False))
-        self.assertFalse(other.paper("book",{})["drafts"]["pending"])
-        p = self.room.paper("book-split",dict(self.first,**self.cursor(),span=[6,11],side="after"))
-        self.room.paper("book-decision",dict(self.first,**self.cursor(),proposal=p["id"],accept=True))
+        self.settle(self.first,p)
         delta = other.paper("book-drafts",{"draft":p["id"]})
         blocks = delta["chapters"][0]["blocks"]
         self.assertEqual([b["number"] for b in blocks if b["kind"]=="prose"],["1.1","1.2","2","3","4"])
         self.assertEqual([blocks[i]["text"] for i in [1,2]],["One 🪐 small","step."])
-        where = dict(self.first,at=blocks[2]["key"])
-        self.assertEqual(set(delta["saved"]),{blocks[1]["key"],where["at"]})
+        left, right = (dict(self.first,at=blocks[i]["key"]) for i in (1,2))
+        self.assertEqual(set(delta["saved"]),{left["at"],right["at"]})
         self.restart()
         self.assertEqual(self.room.paper("book",{})["chapters"],delta["chapters"])
         with self.assertRaises(r.UserError):
-            self.turn(self.first,"Stale")
-        p,_ = self.turn(where,"```passage\nStep two.\n```")
-        self.room.paper("book-decision",dict(where,**self.cursor(),proposal=p["id"],accept=True))
+            self.first_read(self.first)  # The undivided paragraph is gone.
+        self.settle(right,self.revise(right,"Step two."))
         handoff = self.room.paper("book-copy",self.cursor())["text"]
         self.assertIn("One 🪐 small step.\n\n[Replacement]\nOne 🪐 small\n\nStep two.",handoff)
         self.assertEqual(handoff.count("[Original]"),1)
-        p = self.room.paper("book-join",dict(where,**self.cursor()))
-        together = dict(self.first,at=p["joined"])
-        suggestion,_ = self.turn(together,"```passage\nOne small step together.\n```",proposal=p["id"])
+        joined = self.join(left,right)
         self.assertEqual(self.room.paper("book",{})["chapters"][0]["blocks"][1]["baseline"],"One 🪐 small\n\nStep two.")
-        self.room.paper("book-decision",dict(together,**self.cursor(),proposal=suggestion["id"],accept=True))
+        self.settle(left,joined)
         self.restart()
         self.assertEqual(self.room.paper("book",{})["chapters"][0]["blocks"][1]["number"],"1")
         handoff = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("One 🪐 small step.\n\n[Replacement]\nOne small step together.",handoff)
+        self.assertIn("One 🪐 small step.\n\n[Replacement]\nOne 🪐 small\nStep two.",handoff)
         self.assertEqual(self.intro.read_text(),original)
 
-    def test_requested_split_and_join_across_siblings(self):
-        left, right = self.at(0,3), self.at(0,4)
-        reply = "```passage\nFirst.\n\nSecond.\n```"
-        self.assertNotIn("revisions",self.turn(left,reply)[0])
-        for broken in ("$a\n\nb$",r"\textbf{Some"+"\n\nwords}", "Hello.\n\n"+r"\par\endgroup"):
-            p,_ = self.turn(left,"```passage\n"+broken+"\n```",text="分成两段")
-            self.assertNotIn("revisions",p)
-        p,prompt = self.turn(left,reply,text="帮我拆成两段")
-        self.assertIn("one blank line between paragraphs",prompt)
-        self.room.paper("book-decision",dict(left,**self.cursor(),proposal=p["id"],accept=True))
-        joined = self.room.paper("book-join",dict(right,**self.cursor()))
-        self.room.paper("book-decision",dict(right,**self.cursor(),at=joined["joined"],proposal=joined["id"],accept=True))
-        handoff = self.room.paper("book-copy",self.cursor())["text"]
-        self.assertIn("Brief.\n\nAnother sentence.\n\n[Replacement]\nFirst.\n\nSecond.\nAnother sentence.",handoff)
-        self.assertEqual(handoff.count("[Original]"),1)
-
     def test_comma_delimited_deletion(self):
-        self.assertEqual(r.manuscript.join_wording("These, , work.","These, including A, work."),"These work.")
-        self.assertEqual(r.manuscript.join_wording("These, , work.","These once worked."),"These, , work.")
         for text,part,result in [("These, including A, work.","including A","These work."),
                                  ("A, B, C","B","A, C")]:
             start=text.index(part)
             self.assertEqual(r.passage.suggestion("```passage\n```",text,[start,start+len(part)]),result)
 
-    def test_range_can_be_read_revised_and_joined(self):
+    def test_a_section_can_be_read_and_an_old_range_decided(self):
         start, end = self.at(0,3), self.at(0,4)
         def between(left, right):
             return dict(left,at=f"range:{left['at']}:{right['at']}")
         pair = between(start,end)
         for invalid in [between(end,start),between(start,self.at(1,1)),between(start,start)]:
             with self.assertRaises(r.UserError):
-                self.turn(invalid,"No")
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-join",dict(between(self.first,end),**self.cursor()))
-        _,prompt = self.turn(pair,"Feedback.","readback")
+                self.first_read(invalid)
+        read,prompt = self.first_read(pair)
         self.assertIn("Brief.\n\nAnother sentence.",prompt)
         self.assertNotIn("Next section.",prompt)
-        p,_ = self.turn(pair,"```passage\n[P2]\nAnother point.\n```")
-        self.assertEqual(p["book"]["label"], "First · ¶2–¶3")
-        self.assertEqual(p["revisions"], {end["at"]:"Another point."})
-        reply,_ = self.turn(start,"```passage\nCannot overlap\n```")
-        self.assertNotIn("revisions",reply)
-        with self.assertRaises(r.UserError):
-            self.turn(start,"Cannot overlap",feedback=reply["id"])
-        self.room.paper("book-decision",dict(pair,**self.cursor(),proposal=p["id"],accept=True))
-        p = self.room.paper("book-turn",dict(pair,**self.cursor(),stage="rewrite",agent="gpt",text="合为一段"))
-        self.assertEqual(self.room.message(p["id"])["revisions"][p["joined"]],"Brief.\nAnother point.")
+        self.assertEqual(read["book"]["label"],"First · ¶2–¶3")
+        self.settle(pair,self.revise(pair,None,"Another point."))
+        self.assertIn("Brief.\n\nAnother point.",self.first_read(pair)[1])
 
-    def test_range_count_excludes_repeated_text_and_retries_keep_source_order(self):
-        a,b = self.at(0,3),self.at(0,4)
-        region = dict(a,at=f"range:{a['at']}:{b['at']}")
-        p,_ = self.turn(region,"```passage\n[P1-P2]\nBrief.\n\nRewrite the second.\n```")
-        self.assertEqual(p["revisions"],{b["at"]:"Rewrite the second."})
-        p,_ = self.turn(region,"```passage\n[P1]\nRewrite the first.\n```",proposal=p["id"])
-        self.assertEqual(list(p["revisions"]),[a["at"],b["at"]])
-        self.assertEqual(list(p["revisions"].values()),["Rewrite the first.","Rewrite the second."])
-
-    def test_restructure_multiple_runs_as_one_decision(self):
+    def test_an_old_restructured_range_is_one_decision(self):
         source = self.intro.read_text()
         start, end = self.at(0,3), self.at(0,7)
         region = dict(start,at=f"range:{start['at']}:{end['at']}")
         other = self.app.rooms[self.app.new_room(str(self.p))]
-        self.turn(start,"```passage\nAccepted sentence.\n```")
-        self.room.paper("book-decision",dict(start,**self.cursor(),proposal=self.cursor()["draft"],accept=True))
-        plan,_ = self.turn(start,"Move the example after the figure.","guidance")
+        self.settle(start,self.revise(start,"Accepted sentence."))
         before = self.room.paper("book-copy",self.cursor())["text"]
-        response = "Reason.\n```passage\n[P1-P2]\nA concise opening.\n[P3-P3]\nA moved example.\n\nConclusion.\n```"
-        p,prompt = self.turn(region,response,feedback=plan["id"])
-        self.assertIn("Accepted sentence.",prompt)
-        self.assertIn('["P1-P2", "P3"]',prompt)
-        self.assertEqual(prompt.count(plan["text"]),1)
+        p = self.revise(region,"Final opening.","","A moved example.\n\nConclusion.")
         self.assertEqual(self.room.paper("book-copy",self.cursor())["text"],before)
-        self.assertEqual(len(p["revisions"]),3)
         self.assertEqual(other.paper("book",{})["drafts"]["pending"],{region["at"]:p["id"]})
-        _,check=self.turn(region,"Review only","guidance",proposal=p["id"])
-        self.assertIn('"P1-P2": "A concise opening."',check)
-        self.assertNotIn('"P2": ""',check)
-        self.room.paper("book-decision",dict(region,**self.cursor(),proposal=p["id"],accept=False))
-        self.assertEqual(self.room.paper("book-copy",self.cursor())["text"],before)
-        p,_=self.turn(region,response,feedback=plan["id"])
-        invalid,_=self.turn(region,"```passage\n[P2]\nLost.\n```",proposal=p["id"])
-        self.assertNotIn("revisions",invalid)
-        p,_=self.turn(region,"```passage\n[P1-P2]\nFinal opening.\n```",proposal=p["id"])
         other.paper("book-decision",dict(region,draft=p["id"],proposal=p["id"],accept=True))
         blocks=self.room.paper("book-drafts",{"draft":p["id"]})["chapters"][0]["blocks"]
         self.assertEqual([x["number"] for x in blocks if x["kind"]=="prose"],["1","2–3","4.1","4.2"])
@@ -1054,48 +861,27 @@ Fit \& more & $-0.21$ \\
         self.assertIn("Next section.\n\n[Replacement]\nA moved example.\n\nConclusion.",copy)
         self.assertNotIn("Hidden figure.",copy)
         self.assertEqual(self.intro.read_text(),source)
-        _,prompt=self.turn(dict(start,at=blocks[3]["key"]),"Check","guidance")
-        self.assertIn("Final opening.",prompt)
 
-    def test_range_rejects_crossing_and_partial_invalid_edits(self):
-        a,b = self.at(0,3),self.at(0,7)
-        where=dict(a,at=f"range:{a['at']}:{b['at']}")
-        for bad in ["[P1-P3]\nAcross a figure.", "[P1-P2]\nOK.\n[P2]\nRepeated.",
-                    "[P1]\nOK.\n[P3-P4]\nOutside.", "[P1-P2]\nOK.\n[P3]\n",
-                    "[P1-P2]\nOK.\n[P3]\n"+r"\section{Unexpected}",
-                    "[P1-P2]\nOK.\n[P3]\n"+r"\textbf{Unclosed"]:
-            m,_=self.turn(where,"```passage\n"+bad+"\n```")
-            self.assertNotIn("revisions",m)
-            self.assertIn("unchanged",m["text"])
-        self.assertFalse(self.room.drafts.records)
-        with self.assertRaises(r.UserError):
-            self.turn(where,"invalid",feedback="unknown")
-
-    def test_selection_bounds_and_stale_chapter(self):
+    def test_scope_bounds_and_stale_chapter(self):
         for scope in [dict(self.first,at="bogus"),dict(self.first,path="../outside.tex"),self.at(0,5)]:
             with self.assertRaises(r.UserError):
-                self.turn(scope,"invalid")
-        with self.assertRaises(r.UserError):
-            self.turn(self.first,"invalid",span=[5,999])
-        for malformed in ("[P3]\nOutside.","[P2]\nA\n[P2]\nB","[P1]\nUnfinished\n\nTwo."):
-            m,_=self.turn(self.mini,"```passage\n"+malformed+"\n```")
-            self.assertNotIn("revisions",m)
-        m,_=self.turn(self.first,"```passage\nRevised text.\n```")
+                self.first_read(scope)
+        change = self.revise(self.first,"Revised text.")
         self.intro.write_text("Other.")
         with self.assertRaisesRegex(r.UserError,"changed"):
-            self.room.paper("book-decision",dict(self.first,**self.cursor(),proposal=m["id"],accept=True))
+            self.settle(self.first,change)
         with self.assertRaisesRegex(r.UserError,"changed"):
-            self.turn(self.mini,"out of date")
+            self.first_read(self.mini)
 
-    def test_project_draft_cross_chat_review_revise_accept_and_handoff(self):
+    def test_project_draft_cross_chat_review_accept_and_handoff(self):
         first = self.room
         other = self.app.rooms[self.app.new_room(str(self.p))]
         events = other.subscribe()
         self.addCleanup(other.unsubscribe, events)
         self.assertIsNone(json.loads(events.get_nowait())["room"]["draft_version"])
-        self.turn(self.first, "Private review.", "guidance")
+        self.first_read(self.first,"Private review.")
         self.assertTrue(events.empty())
-        edit,_ = self.turn(self.first,"Private explanation.\n```passage\nRound one.\n```")
+        edit = self.revise(self.first,"Round one.")
         self.assertEqual(json.loads(events.get_nowait()), {"type":"draft", "version":edit["id"]})
         self.assertTrue(events.empty())
         self.assertFalse(other.data["messages"])
@@ -1105,26 +891,16 @@ Fit \& more & $-0.21$ \\
         self.assertNotIn("Private",json.dumps(state))
         stale = dict(self.first, **self.cursor(), proposal=edit["id"], accept=True)
         self.room = other
-        _,prompt = self.turn(self.first,"OK","guidance",proposal=edit["id"])
-        self.assertIn("Round one.",prompt)
-        self.assertNotIn("Private",prompt)
-        edit2,_ = self.turn(self.first,"```passage\nRound two.\n```",proposal=edit["id"])
-        self.assertEqual(edit2["previous"][self.first["at"]],"Round one.")
+        edit2 = self.revise(self.first,"Round two.",proposal=edit["id"])
         delta = first.paper("book-drafts",{"draft":edit["id"]})
         self.assertTrue(delta["append"])
         self.assertEqual([m["id"] for m in delta["history"]],[edit2["id"]])
         self.assertFalse(first.paper("book-drafts",{"draft":"unknown"})["append"])
-        _,review = self.turn(self.first,"OK","guidance",proposal=edit2["id"])
-        self.assertIn("Round one.",review)
-        self.assertIn("Round two.",review)
-        _,blind = self.turn(self.first,"OK","readback",proposal=edit2["id"])
-        self.assertNotIn("Round one.",blind)
         with self.assertRaisesRegex(r.UserError, "shared draft changed"):
             first.paper("book-decision",stale)
         first.paper("book-decision",dict(stale,draft=edit2["id"],proposal=edit2["id"]))
         last = self.at(1,1)
-        final,_ = self.turn(last,"```passage\nFinal chapter.\n```")
-        self.room.paper("book-decision",dict(last,**self.cursor(),proposal=final["id"],accept=True))
+        self.settle(last,self.revise(last,"Final chapter."))
         self.restart()
         shared = self.room.paper("book",{})["drafts"]
         self.assertEqual(shared,self.app.rooms[first.data["id"]].paper("book-drafts",{}))
@@ -1137,7 +913,7 @@ Fit \& more & $-0.21$ \\
 
     def test_simultaneous_decisions_have_one_winner(self):
         other = self.app.rooms[self.app.new_room(str(self.p))]
-        edit,_ = self.turn(self.first,"```passage\nNew text.\n```")
+        edit = self.revise(self.first,"New text.")
         rendezvous = threading.Barrier(2)
         def decide(room,accept):
             cursor = dict(self.first, draft=edit["id"], base=edit["id"] if accept else None,
@@ -1188,100 +964,311 @@ Fit \& more & $-0.21$ \\
         self.assertFalse(state["pending"])
         self.assertEqual(len(state["history"]),6)
 
-    def test_either_model_can_revise_or_just_answer(self):
-        for agent in ("claude","gpt"):
-            before = self.room.drafts.state()[1].get(self.first["at"])
-            answer,prompt = self.turn(self.first,"It reads well.",text="Is this too strong?",agent=agent,
-                                      proposal=before and before["id"])
-            self.assertEqual((answer["who"],answer["label"]),(agent,"Reply"))
-            self.assertNotIn("revisions",answer)
-            self.assertIn("Distinguish questions from requests to edit",prompt)
-            pending = self.room.drafts.state()[1].get(self.first["at"])
-            edit,_ = self.turn(self.first,"```passage\nBy "+agent+".\n```",agent=agent,
-                               proposal=pending and pending["id"])
-            self.assertEqual((edit["who"],edit["label"]),(agent,"Revision"))
-            self.assertEqual(self.room.drafts.state()[1][self.first["at"]]["id"],edit["id"])
-        self.assertEqual(edit["proposal"],pending["id"])
-
-    def test_paragraph_deletion_is_reviewed_restored_and_handed_off(self):
+    def test_an_accepted_deletion_is_restored_and_handed_off(self):
         original = self.intro.read_text()
-        left, right = self.at(0,3), self.at(0,4)
-        gone = dict(left)
+        gone = self.at(0,3)
         def delete():
-            p = self.room.paper("book-delete",dict(gone,**self.cursor()))["id"]
-            self.assertEqual(self.room.message(p)["revisions"],{gone["at"]:""})
-            return p
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-delete",dict(self.mini,**self.cursor()))
-        p = delete()
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-delete",dict(gone,**self.cursor(),proposal=p))
-        reply,prompt = self.turn(gone,"Keep it.",proposal=p)
-        self.assertIn("Brief.",prompt)
-        self.assertIn("Delete this paragraph. The author has not decided yet.",prompt)
-        self.room.paper("book-decision",dict(gone,**self.cursor(),proposal=p,accept=False))
-        p = delete()
-        before = self.room.drafts.version
-        self.room.paper("book-decision",dict(gone,**self.cursor(),proposal=p,accept=True))
+            self.settle(gone,self.revise(gone,""))
         def block():
             return next(b for b in self.room.paper("book",{})["chapters"][0]["blocks"] if b["key"]==gone["at"])
+        before = self.room.drafts.version
+        self.settle(gone,self.revise(gone,""),False)
+        self.assertNotIn("deleted",block())
+        delete()
         self.assertTrue(block()["deleted"])
         self.assertIn("chapters",self.room.paper("book-drafts",{"draft":before}))
-        section,prompt = self.turn(self.mini,"Fine.")
+        section,prompt = self.first_read(self.mini)
         self.assertNotIn(gone["at"],section["book"]["keys"])
-        self.assertNotIn("Brief.",prompt.split("Current author request")[0].split("Current draft")[1])
-        with self.assertRaises(r.UserError):
-            self.room.paper("book-join",dict(right,**self.cursor()))  # The deleted source still lies between.
+        self.assertNotIn("Brief.",prompt)
         copied = self.room.paper("book-copy",self.cursor())["text"]
         self.assertIn("[Original]\nBrief.\n\n[Replacement]\n(Delete this paragraph",copied)
         self.room.paper("book-restore",dict(gone,**self.cursor()))
         self.assertNotIn("deleted",block())
         with self.assertRaises(r.UserError):
             self.room.paper("book-restore",dict(gone,**self.cursor()))
-        p = delete()
-        self.room.paper("book-decision",dict(gone,**self.cursor(),proposal=p,accept=True))
+        delete()
         self.restart()
         self.assertTrue(block()["deleted"])
         self.intro.write_text(original.replace("Brief.\n\n","",1))
         self.assertNotIn(gone["at"],self.room.paper("book",{})["drafts"]["saved"])
 
-    def test_only_overlapping_writes_block_and_stop_releases(self):
-        first = self.room
-        other = self.app.rooms[self.app.new_room(str(self.p))]
-        entered, release = threading.Event(), threading.Event()
-        def wait_for_stop(*args):
-            entered.set()
-            release.wait(5)
-            raise r.Stopped()
-        with patch.object(first,"_call",side_effect=wait_for_stop):
-            first.paper("book-turn",dict(self.mini,agent="gpt",stage="rewrite",text="Edit section"))
-            try:
-                self.assertTrue(entered.wait(2))
-                self.room = other
-                # The question is answered. Only an explicit draft request is refused.
-                reply,prompt = self.turn(self.at(0,3),"```passage\nOverlap\n```")
-                self.assertEqual(reply["stage"],"guidance")
-                self.assertNotIn("revisions",reply)
-                self.assertIn("cannot be revised this turn",prompt)
-                with self.assertRaisesRegex(r.UserError, "Another chat"):
-                    self.turn(self.at(0,3),"Overlap",feedback=reply["id"])
-                self.turn(self.at(0,3),"Review only","guidance")
-                edit,_ = self.turn(self.first,"```passage\nIndependent.\n```")
-                self.assertTrue(first.busy)
-            finally:
-                first.stop()
-                release.set()
-                first.worker.join(5)
-        self.assertFalse(first.drafts.writers)
-        self.assertEqual(first.drafts.version,edit["id"])
-        self.turn(self.at(0,3),"```passage\nNow available.\n```")
-
     def test_changed_section_does_not_lock_remaining_paragraph(self):
-        self.turn(self.mini,"```passage\n[P1]\nShort.\n```")
+        self.revise(self.mini,"Short.",None)
         self.intro.write_text(self.intro.read_text().replace("Another sentence.","Other sentence."))
         self.chapters = self.room.paper("book",{})["chapters"]
-        self.turn(self.at(0,3),"```passage\nVery short.\n```")
-        self.assertEqual(len(self.room.drafts.records),2)
+        self.settle(self.at(0,3),self.revise(self.at(0,3),"Very short."))
+        self.assertEqual(len(self.room.drafts.records),3)
+
+class Comments(Base):
+    """Comments anywhere in the text, answered in one turn and decided one by one."""
+    INTRO, RESULTS = "latex/chapters/introduction.tex", "latex/chapters/results.tex"
+
+    def setUp(self):
+        super().setUp()
+        folder = self.p/"latex"/"chapters"
+        folder.mkdir(parents=True)
+        (self.p/"latex"/"main.tex").write_text("\\input{chapters/introduction}\n\\input{chapters/results}\n")
+        (self.p/self.INTRO).write_text("\\chapter{First}\nThe noise is large. The noise \\cite{a} hides the signal\nin every scan.\n\n"
+            "We also saw drift.\n\n\\begin{equation}\nE=mc^2\n\\end{equation}\n\nA last thought, which is long, ends here.\n")
+        (self.p/self.RESULTS).write_text("\\chapter{Second}\nThe noise fell by 5\\%.\n")
+        self.blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+
+    def part(self, n, words):
+        text = self.current().get(n) or self.blocks[n]["text"]
+        a = text.index(words)
+        return dict(key=self.blocks[n]["key"], span=[a, a+len(words)], text=words)
+
+    def current(self):
+        saved = self.room.drafts.state()[0]
+        return {n: saved[b["key"]]["revisions"][b["key"]] for n, b in enumerate(self.blocks) if b["key"] in saved}
+
+    def add(self, text, *parts, path=INTRO, **more):
+        return self.room.paper("book-comment", dict(path=path, parts=list(parts), text=text, **more))["id"]
+
+    def held(self):
+        return {c["id"]: c for c in self.room.view()["comments"]}
+
+    def drafts(self):
+        return self.room.paper("book-drafts", {})
+
+    def ask(self, reply, *ids, room=None, **more):
+        room, prompts = room or self.room, []
+        room._call = lambda agent, stage, upto, extra, turn: prompts.append(
+            r.comments.prompt(room.data["messages"][:upto], room.data["messages"][upto-1], extra, r.NAMES, agent)) or reply
+        room.paper("book-send", dict(comments=list(ids), agent="gpt", draft=room.drafts.version, **more))
+        room.worker.join(20)
+        self.assertIsNone(room.busy)
+        return room.data["messages"][-1], prompts[0]
+
+    def decide(self, accept, *changes, room=None):
+        room = room or self.room
+        return room.paper("book-review", dict(changes=list(changes), accept=accept, draft=room.drafts.version))
+
+    @staticmethod
+    def edit(who, place, old, new=""):
+        return f"[{who} P{place}]\n<<<<<<<\n{old}\n=======\n{new}{chr(10) if new else ''}>>>>>>>\n"
+
+    def test_a_message_without_comments_can_ask_or_change(self):
+        seen = [self.blocks[0]["key"], self.blocks[1]["key"]]
+        self.add("Later.", self.part(2, "which is long,"))
+        reply, prompt = self.ask("It is measured noise.", text="What is noise here?", seen=seen)
+        self.assertIn("## C1 · the message below\nOn the author's screen: P1–P2", prompt)
+        self.assertNotIn("Later.", prompt)
+        self.assertEqual((reply["answers"], reply.get("proposals"), reply["book"]["label"]), ([{}], None, "First · ¶1–¶2"))
+        self.assertEqual([c["state"] for c in self.held().values()], ["open"])
+        # A change can lie in several paragraphs. It is one decision, and a further wish replaces it.
+        first, _ = self.ask("Shorter.\n```edits\n" + self.edit("C1", 1, "The noise is large. ") + self.edit("C1", 2, "also ") + "```",
+                            text="Shorten ¶1 and ¶2.", seen=seen)
+        change = first["proposals"][0]
+        self.assertEqual((change["asked"], change["comments"], len(change["revisions"])), ("Shorten ¶1 and ¶2.", [], 2))
+        second, prompt = self.ask("Milder.\n```edits\n" + self.edit("C1", 1, "is large", "is high") + "```",
+                                  text="Not so short.", seen=seen, change=change["id"])
+        self.assertIn("Earlier suggestion, not accepted:\n- The noise is large. \n+ (deleted)", prompt)
+        waiting = [m["id"] for m in self.room.drafts.state()[1].values()]
+        self.assertEqual(waiting, [second["proposals"][0]["id"]])
+        self.assertEqual(self.decide(True, *waiting), {"done": 1})
+        self.assertEqual((self.current()[0][:18], len(self.held())), ("The noise is high.", 1))
+        # An earlier answer can be turned into a change.
+        _, prompt = self.ask("Done.", seen=seen, feedback=reply["id"])
+        self.assertIn("put into the text:\nIt is measured noise.", prompt)
+        self.assertTrue(prompt.endswith("Revise the text using this feedback."))
+        # Where one file ends and the next begins, both are on the screen.
+        reply, prompt = self.ask("Fine.", text="Does this follow?", seen=[self.blocks[3]["key"], self.blocks[2]["key"]])
+        self.assertIn("On the author's screen: P3–P4", prompt)
+        self.assertIn("===== latex/chapters/results.tex", prompt)
+        self.assertEqual(reply["book"]["label"], "First · ¶3 – Second · ¶1")
+        for wrong in (dict(text="Hello", seen=["nowhere", "nowhere"]), dict(text=" ", seen=seen), dict(text="Hello", seen=seen, feedback="x")):
+            with self.assertRaises(r.UserError):
+                self.ask("No.", **wrong)
+
+    def test_a_follow_up_without_a_new_change_keeps_the_earlier_one(self):
+        one = self.add("Too vague.", self.part(0, "large"))
+        first, _ = self.ask("**1.** Done.\n```edits\n" + self.edit("C1", 1, "The noise is large.", "The noise is 5\\%.") + "```", one)
+        change = first["proposals"][0]["id"]
+        self.assertEqual(self.held()[one]["state"], "changed")
+        for reply in ("**1.** It should stay.", "**1.** Done.\n```edits\n" + self.edit("C1", 1, "Not in the text.", "Other.") + "```"):
+            self.ask(reply, one, text="Are you sure?")
+            self.assertEqual((self.held()[one]["state"], self.held()[one]["change"]), ("changed", change))
+        self.decide(True, change)
+        self.assertEqual((self.held(), self.current()[0][:19]), ({}, "The noise is 5\\%. T"))
+        # Without a note the chat shows only the comments, and takes its name from the first one.
+        self.assertEqual((self.room.data["title"], self.room.data["messages"][0].get("bare")), ("Too vague.", True))
+
+    def test_comments_are_shared_kept_and_checked(self):
+        other = self.app.rooms[self.app.new_room(str(self.p))]
+        events = other.subscribe()
+        self.addCleanup(other.unsubscribe, events)
+        self.assertEqual(json.loads(events.get_nowait())["room"]["comments"], [])
+        one = self.add("Too vague.", self.part(0, "large"))
+        told = json.loads(events.get_nowait())
+        self.assertEqual((told["type"], [c["text"] for c in told["comments"]]), ("comments", ["Too vague."]))
+        two = self.add("One paragraph?", self.part(0, "in every scan."), self.part(1, "We also saw drift."))
+        self.add("Say how large.", self.part(0, "large"), id=one)
+        self.assertEqual([c["text"] for c in self.held().values()], ["Say how large.", "One paragraph?"])
+        self.restart()
+        self.assertEqual(set(self.held()), {one, two})
+        self.assertEqual(stat.S_IMODE((self.app.home/"comments.json").stat().st_mode), 0o600)
+        kept = self.held()[two]
+        self.room.paper("book-comment", {"id": two, "remove": True})
+        self.assertEqual(set(self.held()), {one})
+        self.add(kept["text"], *kept["parts"], id=two)  # Undo
+        self.assertEqual(self.held()[two]["parts"], kept["parts"])
+        good = self.part(0, "large")
+        for bad in (dict(text=" "), dict(text="x"*4001), dict(path="latex/main.tex"), dict(path="../secret.tex"), dict(parts=[]),
+                    dict(parts=[dict(good, span=[5, 5])]), dict(parts=[dict(good, text="")]), dict(parts="x"), dict(id="../x")):
+            with self.assertRaises(r.UserError):
+                self.room.paper("book-comment", dict(dict(path=self.INTRO, parts=[good], text="Fine"), **bad))
+        self.assertEqual(len(self.held()), 2)
+
+    def test_one_turn_answers_every_comment_and_each_change_is_decided_alone(self):
+        source = (self.p/self.INTRO).read_text()
+        term = self.add("Call it scatter everywhere.", self.part(0, "noise"))
+        size = self.add("Give a number.", self.part(0, "is large"))
+        why = self.add("Is this needed?", self.part(1, "We also saw drift."))
+        last = self.add("Shorter.", self.part(2, "which is long,"))
+        far = self.add("Exact?", self.part(3, "5\\%"), path=self.RESULTS)
+        reply, prompt = self.ask("**1.** Done.\n\n```edits\n" + self.edit("C1", 1, "The noise is", "The scatter is") +
+            self.edit("C1", 1, "The noise \\cite{a} hides the\nsignal in", "The scatter \\cite{a} hides the signal in") +
+            self.edit("C1", 4, "The noise fell", "The scatter fell") + self.edit("C2", 1, "large", "3\\%") +
+            self.edit("C4", 3, ", which is long,") + self.edit("C5", 4, "6\\%", "5.1\\%") + "```",
+            far, last, why, size, term, text="Keep it brief.")
+        self.assertIn("[P1] ¶1\nThe noise is large. The noise \\cite{a} hides the signal\nin every scan.", prompt)
+        self.assertIn("(Read-only)\n\\begin{equation}", prompt)
+        self.assertIn("## C1 · P1\nMarked text:\nnoise\nComment:\nCall it scatter everywhere.", prompt)
+        self.assertIn("## C5 · P4", prompt)
+        self.assertTrue(prompt.endswith("Keep it brief."))
+        self.assertEqual(reply["text"], "**1.** Done.")
+        self.assertNotIn("comments", reply)
+        self.assertEqual([c["id"] for c in self.room.data["messages"][-2]["comments"]], [term, size, why, last, far])
+        self.assertEqual([self.held()[i]["state"] for i in (term, size, why, last, far)], ["changed", "changed", "answered", "changed", "open"])
+        self.assertIn("did not fit", self.held()[far]["note"])
+        self.assertEqual(reply["proposals"][0]["book"]["label"], "First · ¶1 +1")
+        first, second, third = [p["id"] for p in reply["proposals"]]
+        waiting = self.drafts()
+        self.assertEqual(list(waiting["fitted"]), [first, second, third])
+        self.assertEqual(waiting["fitted"][second], {self.blocks[0]["key"]: self.blocks[0]["text"].replace("large", "3\\%")})
+        self.assertEqual([(w["kind"], w["count"]) for w in self.app.overview()["waiting"]], [("changes", 3)])
+        # Two changes touch the same paragraph. Either can go in without the other.
+        self.decide(True, second)
+        after = self.drafts()
+        self.assertEqual(list(after["fitted"]), [first, third])
+        self.assertEqual(after["fitted"][first][self.blocks[0]["key"]],
+            "The scatter is 3\\%. The scatter \\cite{a} hides the signal in every scan.")
+        self.assertNotIn(size, self.held())
+        self.decide(False, third)
+        self.assertEqual(self.held()[last]["state"], "open")
+        self.restart()
+        self.assertEqual(self.decide(True, first), {"done": 1})
+        self.assertEqual(self.current()[0], "The scatter is 3\\%. The scatter \\cite{a} hides the signal in every scan.")
+        self.assertEqual(self.current()[3], "The scatter fell by 5\\%.")
+        self.assertNotIn("fitted", self.drafts())
+        with self.assertRaises(r.UserError):
+            self.decide(True, first)
+        handoff = self.room.paper("book-copy", dict(draft=self.room.drafts.version, base=self.room.data["messages"][-1]["id"]))["text"]
+        self.assertEqual(handoff.count("[Original]"), 2)
+        self.assertIn("The scatter fell by", handoff)
+        self.assertEqual((self.p/self.INTRO).read_text(), source)
+        # Edited after the discard and sent again, the model sees what was turned down.
+        self.add("Drop the clause but keep the comma.", self.part(2, "which is long,"), id=last)
+        _, again = self.ask("**1.** No.", last)
+        self.assertIn("Earlier suggestion, not accepted:\n- , which is long,\n+ (deleted)", again)
+        self.assertIn("C2. “is large”: Give a number.", again)
+        self.assertIn("The scatter is 3", again)
+
+    def test_shared_split_deleted_and_broken_changes(self):
+        a = self.add("Two paragraphs.", self.part(0, "The noise \\cite{a}"))
+        b = self.add("Same place.", self.part(0, "hides"))
+        c = self.add("Remove it.", self.part(1, "We also saw drift."))
+        d = self.add("Move it up.", self.part(2, "A last thought"))
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1+C2", 1, "large. The noise \\cite{a} hides", "large.\n\nIt \\cite{a} covers") +
+            self.edit("C3", 2, "We also saw drift.") + self.edit("C4", 3, "A last", "The last") + self.edit("C4", 9, "x", "y") + "```", a, b, c, d)
+        both, gone = reply["proposals"]
+        self.assertEqual(both["comments"], [a, b])
+        self.assertEqual(both["asked"], "Two paragraphs.\nSame place.")
+        self.assertEqual([o.get("change") for o in reply["answers"]], [both["id"], both["id"], gone["id"], None])
+        self.assertEqual(gone["revisions"], {self.blocks[1]["key"]: ""})
+        self.assertEqual(self.decide(True, both["id"], gone["id"]), {"done": 2})
+        self.assertEqual(set(self.held()), {d})
+        chapter = self.room.paper("book-drafts", {"draft": reply["proposals"][0]["id"]})["chapters"][0]["blocks"]
+        self.assertEqual([(x["number"], bool(x.get("deleted"))) for x in chapter if x["kind"] == "prose"],
+            [("1.1", False), ("1.2", False), ("2", True), ("3", False)])
+        self.restart()
+        texts = [r.comments.Text(self.room.project, self.room.drafts).words(x["key"]) for x in chapter if x["kind"] == "prose" and not x.get("deleted")]
+        self.assertEqual(texts[:2], ["The noise is large.", "It \\cite{a} covers the signal\nin every scan."])
+        handoff = self.room.paper("book-copy", dict(draft=self.room.drafts.version, base=self.room.data["messages"][-1]["id"]))["text"]
+        self.assertIn("[Replacement]\nThe noise is large.\n\nIt \\cite{a} covers", handoff)
+        self.assertIn("Delete this paragraph", handoff)
+        # A paragraph that was split still holds the comment made before.
+        reply, prompt = self.ask("Done.\n```edits\n[C1 P3]\nno arrows\n```", d)
+        self.assertNotIn("proposals", reply)
+        self.assertEqual(self.held()[d]["state"], "open")
+        reply, _ = self.ask("Cut off\n```edits\n[C1 P3]\n<<<<<<<\nA last", d)
+        self.assertEqual((reply["text"], self.held()[d]["state"]), ("Cut off", "open"))
+        reply, _ = self.ask("Label\n```edits\n" + self.edit("C1", 3, "A last", "\\label{x}A last") + "```", d)
+        self.assertNotIn("proposals", reply)
+
+    def test_stop_failure_rewording_and_replacement(self):
+        one = self.add("Shorter.", self.part(0, "large"))
+        started, release = threading.Event(), threading.Event()
+        def wait(*args):
+            started.set()
+            release.wait(10)
+            raise r.Stopped()
+        self.room._call = wait
+        self.room.paper("book-send", dict(comments=[one], agent="gpt", draft=None))
+        self.assertTrue(started.wait(5))
+        self.assertEqual(self.held()[one]["state"], "sent")
+        for body in (dict(id=one, remove=True), dict(id=one, path=self.INTRO, parts=[self.part(0, "large")], text="New")):
+            with self.assertRaisesRegex(r.UserError, "being answered"):
+                self.room.paper("book-comment", body)
+        two = self.add("Meanwhile.", self.part(1, "drift"))
+        with self.assertRaises(r.UserError):
+            self.room.paper("book-send", dict(comments=[two], agent="gpt", draft=None))
+        self.room.stop()
+        release.set()
+        self.room.worker.join(10)
+        self.assertEqual({c["state"] for c in self.held().values()}, {"open"})
+        for wanted in ([], ["0"*12], [one, one], None):
+            with self.assertRaises(r.UserError):
+                self.room.paper("book-send", dict(comments=wanted, agent="gpt", draft=None))
+        # A newer answer replaces the older change. Rewording a comment keeps its waiting change until then.
+        old = self.ask("```edits\n" + self.edit("C1", 1, "large", "big") + "```", one)[0]
+        self.assertEqual(old["text"], "The changes are ready to review.")
+        self.add("Much shorter.", self.part(0, "large"), id=one)
+        self.assertEqual(list(self.drafts()["fitted"]), [old["proposals"][0]["id"]])
+        new = self.ask("```edits\n" + self.edit("C1", 1, "The noise is large. ") + "```", one)[0]["proposals"][0]
+        self.assertEqual(list(self.drafts()["fitted"]), [new["id"]])
+        self.add("Changed my mind.", self.part(0, "large"), id=one)
+        self.decide(True, new["id"])
+        self.assertEqual((self.held()[one]["state"], self.held()[one]["text"]), ("open", "Changed my mind."))
+        _, prompt = self.ask("Fine.", one)
+        self.assertIn("Marked text (it has changed since):\nlarge", prompt)
+
+    def test_changes_live_beside_paragraph_revisions_and_source_edits(self):
+        one = self.add("Shorter.", self.part(0, "large"))
+        change = self.ask("```edits\n" + self.edit("C1", 1, "large", "big") + "```", one)[0]["proposals"][0]
+        chapter = self.room.paper("book", {})["chapters"][0]
+        where = dict(path=self.INTRO, stamp=chapter["stamp"], at=self.blocks[0]["key"])
+        def cursor():
+            return dict(where, base=self.room.data["messages"][-1]["id"], draft=self.room.drafts.version)
+        key = where["at"]
+        whole = self.room.post("gpt", "Revised.", stage="rewrite", status="ok", revisions={key: "The noise is large, as we show."},
+                               book=dict(path=self.INTRO, stamp=chapter["stamp"], at=key, keys=[key], label="First · ¶1"))
+        waiting = self.drafts()
+        self.assertEqual((set(waiting["pending"].values()), list(waiting["fitted"])), ({whole["id"], change["id"]}, [change["id"]]))
+        self.room.paper("book-decision", dict(cursor(), proposal=whole["id"], accept=True))
+        self.assertEqual(self.drafts()["fitted"][change["id"]], {self.blocks[0]["key"]: "The noise is big, as we show."})
+        # The project moved on, and the paragraph has a new key. The change follows its words.
+        path = self.p/self.INTRO
+        path.write_text(path.read_text().replace(self.blocks[0]["text"], "The noise is large, as we show."))
+        self.assertEqual(list(self.drafts()["fitted"][change["id"]].values()), ["The noise is big, as we show."])
+        path.write_text(path.read_text().replace("large", "small"))
+        self.assertEqual(self.drafts()["fitted"], {})
+        self.assertFalse(self.app.overview()["waiting"])
+        with self.assertRaisesRegex(r.UserError, "different now"):
+            self.decide(True, change["id"])
+        self.decide(False, change["id"])
+        self.assertEqual(self.held()[one]["state"], "open")
 
 
 class Passage(Base):
@@ -2720,7 +2707,7 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
     def test_single_icon_uses_same_art_in_both_themes(self):
         with tempfile.TemporaryDirectory() as folder:
             web = Path(folder)
-            for filename in ("app.js", "reader.js", "math.js", "katex-0.16.47.min.js", "katex-LICENSE.txt",
+            for filename in ("app.js", "reader.js", "comments.js", "math.js", "katex-0.16.47.min.js", "katex-LICENSE.txt",
                              "style.css", "index.html", "apple-touch-icon.png"):
                 shutil.copy(r.WEB / filename, web)
             with patch.object(r, "WEB", web):

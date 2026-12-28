@@ -9,6 +9,7 @@ import argparse
 import base64
 import journal
 import passage
+import comments
 import floats
 import manuscript
 import local_process
@@ -57,10 +58,6 @@ def other(agent, seats=AGENTS):
 
 class UserError(Exception):
     """A message suitable for display to the user."""
-
-
-class JoinSelectionRequired(UserError):
-    """Keep the unsent note until the reader chooses the paragraphs."""
 
 
 class AgentError(Exception):
@@ -701,7 +698,7 @@ class Room:
             self.drafts = app.drafts.setdefault(data["project"], manuscript.Drafts())
             self.drafts.landed.update(app.landed.get(data["project"], {}))
         for m in data["messages"]:
-            if m.get("book") and "revisions" in m:
+            if m.get("book") and ("revisions" in m or m.get("proposals")):
                 self.drafts.index(data, m)
         self.lock = threading.RLock()
         self.clients = set()
@@ -731,13 +728,13 @@ class Room:
                     m = dict(m, question=None, earlier_question=m["question"])
                 elif manuscript.failed_deletion(m):
                     reason = m["text"].rsplit("```passage", 1)[0].strip()
-                    m = dict(m, retry_deletion=True, text=reason + "\n\nDeletion was not applied.")
+                    m = dict(m, text=reason + "\n\nDeletion was not applied.")
                 messages.append(m)
             return {
                 "id": self.data["id"], "title": self.data["title"], "project": self.data["project"],
                 "messages": messages, "changes": dict(self.data["changes"]),
                 "has_book": bool(manuscript.mains(self.project)),
-                "draft_version": self.drafts.version,
+                "draft_version": self.drafts.version, "comments": self.app.comments.get(self.data["project"], []),
                 "plans": dict(self.data.get("plans", {})), "tasks": dict(self.data.get("tasks", {})),
                 "choices": dict(self.data.get("choices", {})),
                 "deferred": self.data.get("deferred", []),
@@ -857,7 +854,7 @@ class Room:
         return {"id": uuid.uuid4().hex[:12], "who": who, "text": text, "ts": time.time(), **extra}
 
     def post(self, who, text, **extra):
-        shared = bool(extra.get("book")) and "revisions" in extra
+        shared = bool(extra.get("book")) and ("revisions" in extra or bool(extra.get("proposals")))
         # Always room -> drafts. Never lock a sibling room or wait for a model here.
         with self.lock, self.drafts.lock if shared else nullcontext():
             if shared:
@@ -871,7 +868,7 @@ class Room:
             self.data.update(data)
             if shared:
                 self.drafts.index(self.data, message)
-                self.broadcast(self.drafts.clients, {"type":"draft", "version":message["id"]})
+                self.broadcast(self.drafts.clients, {"type":"draft", "version":self.drafts.version})
             self.emit_message(message)
             return message
 
@@ -917,9 +914,11 @@ class Room:
                         raise UserError("Wait for the current revision to finish.")
                     self.app.choose_manuscript(self.project, body.get("paths"))
                 return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
-            if action in ("book", "book-drafts", "book-turn", "book-join", "book-split", "book-delete", "book-restore",
-                          "book-decision", "book-recover", "book-copy"):
+            if action in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
+                          "book-send", "book-review"):
                 self.registered()
+                if action == "book-comment":
+                    return self.comment(body)
                 self.app.settle(self.project, self.drafts)
                 if action in ("book", "book-drafts"):
                     with self.drafts.lock:
@@ -929,6 +928,8 @@ class Room:
                             for field, group in zip(("saved", "pending"), edits):
                                 snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items()}
                             snapshot["only"] = manuscript.contents(self.project)
+                        if any(m.get("edits") for m in self.drafts.state()[1].values()):
+                            snapshot["fitted"] = comments.Text(self.project, self.drafts).fitted()
                         if action == "book":
                             return {"chapters": floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts)),
                                     **manuscript.preview(self.project), "drafts": snapshot}
@@ -947,53 +948,20 @@ class Room:
                         return {"text": manuscript.handoff(self.project, messages, body.get("base"), self.drafts)}
                     if self.busy:
                         raise UserError("Wait for this turn to finish.")
-                    if action == "book-recover":
-                        reply = self.message(body.get("message"))
-                        meta = manuscript.recover_deletion(self.project, messages, body, self.drafts, reply)
-                        return {"id": self.post(reply["who"], "Recovered deletion. Review before accepting.",
-                                                stage="rewrite", label="Recovered revision", status="ok", **meta)["id"]}
+                    if action == "book-send":
+                        return self.send_comments(body)
+                    if action == "book-review":
+                        return self.review_comments(body)
                     if action == "book-decision":
                         decision = manuscript.decide(self.project, messages, body, self.drafts)
                         return {"id": self.post("system", **decision)["id"]}
-                    if action == "book-join":
-                        ranged = str(body.get("at")).startswith("range:")
-                        return self.join_paragraphs(body, "Join selected paragraphs" if ranged else "Join with previous paragraph")
-                    if action == "book-delete":
-                        change = manuscript.delete_paragraph(self.project, messages, body, self.drafts)
-                        return {"id": self.post("user", "Delete paragraph", **change)["id"]}
                     if action == "book-restore":
                         change = manuscript.restore_paragraph(self.project, messages, body, self.drafts)
                         return {"id": self.post("system", **change)["id"]}
-                    if action == "book-split":
-                        return self.split_paragraph(body, body.get("side"))
-                    stage, agent = body.get("stage"), body.get("agent")
-                    if not isinstance(stage, str) or stage not in passage.STAGES or agent not in self.app.seats:
-                        raise UserError("Choose an editor or reader.")
-                    text = passage.FIRST_READ if stage == "readback" else passage.check_text(body.get("text"))
-                    if stage == "rewrite":
-                        ranged = str(body.get("at")).startswith("range:")
-                        direct = manuscript.join_request(text, True)
-                        if direct and not ranged:
-                            raise JoinSelectionRequired("Select the paragraphs to join before sending.")
-                        if direct or (not ranged and manuscript.join_request(text)):
-                            return self.join_paragraphs(body, text)
-                    if stage == "rewrite" and (side := manuscript.split_request(text)):
-                        return self.split_paragraph(body, side, text)
-                    try:
-                        meta = manuscript.prepare(self.project, messages, body, self.drafts)
-                    except manuscript.EditBlocked as reason:
-                        if body.get("feedback"):
-                            raise  # An explicit draft request must not turn into a discussion.
-                        stage = "guidance"
-                        meta = manuscript.prepare(self.project, messages, dict(body, stage=stage), self.drafts)
-                        meta["extra"]["blocked"] = str(reason)
-                    if stage == "rewrite":
-                        self.drafts.writers[self.data["id"]] = set(meta["book"]["keys"])
-                    try:
-                        return self.send(text, "ask", [agent], 1, reply=meta)
-                    except Exception:
-                        self.drafts.writers.pop(self.data["id"], None)
-                        raise
+                    if body.get("agent") not in self.app.seats:
+                        raise UserError("Choose a reader.")
+                    meta = manuscript.first_read(self.project, messages, body, self.drafts)
+                    return self.send(passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta)
             if action == "chapter":
                 self.registered()
                 if not body.get("path"):
@@ -1070,20 +1038,79 @@ class Room:
                 if self.data["title"] == "New chat" and not self.data.get("named"):
                     self.rename(label if src else one_line(text, 24))
                 return {"id": mid}
-        except manuscript.JoinSelectionRequired as exc:
-            raise JoinSelectionRequired(str(exc)) from exc
         except ValueError as exc:
             raise UserError(str(exc)) from exc
 
-    def join_paragraphs(self, body, text):
-        change = manuscript.join_previous(self.project, self.data["messages"], body, self.drafts)
-        proposal = self.post("user", text, **change)
-        return {"id": proposal["id"], "joined": proposal["book"]["at"]}
+    # -- Comments belong to the manuscript. Every chat and device sees the same ones.
+    def comment(self, body):
+        """Add, change or remove one comment. Undo brings a removed one back under its old name."""
+        ident = body.get("id") or uuid.uuid4().hex[:12]
+        if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{12}", ident):
+            raise UserError("Unknown comment.")
+        with self.drafts.lock:
+            items = self.app.comments.get(self.data["project"], [])
+            old = next((c for c in items if c["id"] == ident), None)
+            if old and old["state"] == "sent":
+                raise UserError("This comment is being answered. Change it after the reply.")
+            if body.get("remove"):
+                self.app.keep_comments(self, [c for c in items if c is not old])
+                return {"id": ident}
+            if not old and len(items) >= comments.MOST:
+                raise UserError("Remove some comments first. A manuscript holds up to %d." % comments.MOST)
+            new = dict(old or {}, id=ident, ts=time.time(), state="open", **comments.checked(self.project, body))
+            new.pop("note", None)
+            self.app.keep_comments(self, [new if c is old else c for c in items] if old else [*items, new])
+            return {"id": ident}
 
-    def split_paragraph(self, body, side, text=None):
-        change = manuscript.split_selection(self.project, self.data["messages"], body, self.drafts, side)
-        proposal = self.post("user", text or f"Split {side} selection", **change)
-        return {"id": proposal["id"], "split": True}
+    def mark_comments(self, changes):
+        """Change the state of comments, or remove those mapped to None."""
+        with self.drafts.lock:
+            items = self.app.comments.get(self.data["project"], [])
+            kept = [dict(c, **changes[c["id"]]) if changes.get(c["id"]) else c for c in items if changes.get(c["id"], c) is not None]
+            if kept != items:
+                self.app.keep_comments(self, kept)
+
+    def send_comments(self, body):
+        agent, wanted = body.get("agent"), body.get("comments")
+        chosen = [c for c in self.app.comments.get(self.data["project"], []) if isinstance(wanted, list) and c["id"] in wanted]
+        if agent not in self.app.seats:
+            raise UserError("Choose an editor.")
+        if not isinstance(wanted, list) or len(chosen) != len(wanted) or any(c["state"] == "sent" for c in chosen):
+            raise UserError("The comments changed. Check them before sending.")
+        note = str(body.get("text") or "").strip()
+        message = {k: body.get(k) for k in ("seen", "change")}
+        if body.get("feedback"):  # Put an earlier reply into the text.
+            source = self.message(body["feedback"])
+            if source["who"] not in self.app.seats or not source.get("book") or source.get("status") != "ok":
+                raise UserError("Choose a reply in this chat.")
+            message["feedback"], note = source["text"], note or "Revise the text using this feedback."
+        if not chosen and not note:
+            raise UserError("Write something first")
+        reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note))
+        if not note:
+            reply["bare"] = True  # The chat shows only the comments.
+        self.send(passage.check_text(note or "Please address these comments."), "ask", [agent], 1, reply=reply)
+        self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="") for c in chosen})
+
+    def review_comments(self, body):
+        """Decide on the change for one comment, or on several in a row."""
+        ids, accept, done = body.get("changes"), body.get("accept"), 0
+        if not isinstance(ids, list) or not 0 < len(ids) <= comments.MOST:
+            raise UserError("Choose a change.")
+        for ident in ids:
+            try:
+                change, records = comments.decide(self.project, ident, accept, self.drafts)
+            except ValueError as exc:
+                if not done:
+                    raise
+                return {"done": done, "note": str(exc)}
+            for record in records:
+                self.post("system", **record)
+            # A comment rewritten since then still waits for its answer.
+            current = {c["id"] for c in self.app.comments.get(self.data["project"], []) if c.get("change") == ident and c["state"] == "changed"}
+            self.mark_comments({i: None if accept else dict(state="open", change=None) for i in current})
+            done += 1
+        return {"done": done}
 
     # -- Entry points
     def send(self, text, mode, targets, rounds, *, reply=None, quote=None):
@@ -1103,9 +1130,6 @@ class Room:
                 raise UserError("Wait for the current discussion to finish.")
             fields = dict(reply or {})
             extra = fields.pop("extra", None)  # Book source snapshot belongs only to the in-flight turn.
-            if fields.get("book") and fields.get("span"):  # The chat shows the selected words with this message.
-                a, b = fields["span"]
-                fields["book_quote"] = extra["texts"][0][a:b]
             if quote is not None:
                 origin = self.message(quote)
                 if (origin.get("review_of") or origin.get("task_id") or origin.get("change")
@@ -1120,7 +1144,7 @@ class Room:
                 return
             rename = self.data["title"] == "New chat" and not self.data.get("named")
             if rename:
-                self.data["title"] = one_line(text, 24)
+                self.data["title"] = one_line(fields["comments"][0]["text"] if fields.get("bare") else text, 24)
             self.post("user", text, **fields)
             if rename:
                 self.emit({"type": "title", "title": self.data["title"]})
@@ -1252,7 +1276,9 @@ class Room:
     def _finish(self):
         if self.writing:
             with self.drafts.lock:
-                self.drafts.writers.pop(self.data["id"], None)
+                # Stopped or failed: these comments can be sent again.
+                self.mark_comments({c["id"]: dict(state=comments.back(c)) for c in self.app.comments.get(self.data["project"], [])
+                                    if c["state"] == "sent" and c.get("chat") == self.data["id"]})
         self.live.clear()
         self.writing = False
         self.set_busy(None)
@@ -1301,9 +1327,6 @@ class Room:
             if stage == "summary":
                 meta["summary_upto"] = upto
             # Keep only the selected source on the reply, even if the draft changes mid-turn.
-            if meta.get("book") and meta.get("span"):
-                a, b = meta["span"]
-                meta["book_quote"] = extra["texts"][0][a:b]
             group = uuid.uuid4().hex[:8]
             names = " and ".join(NAMES[a] for a in agents)
             label = {"answer": "Answer", "paired_answer": "Independent answers", "independent": "Independent answers",
@@ -1581,21 +1604,19 @@ class Room:
                 self.data["failed"][agent] = status == "error"
                 if status == "ok":
                     self.data["seen"][agent] = upto
-            elif status == "ok" and stage == "rewrite" and meta.get("book"):
-                edits = manuscript.revision(text, meta, extra)
-                if not edits:
-                    label = "Reply"
-                if edits:
-                    meta["previous"] = {k:t for k,t in zip(meta["book"]["keys"],extra["texts"]) if k in edits}
-                    combined = {**extra["prior"], **edits}
-                    meta["revisions"] = {k:combined[k] for k in meta["book"]["keys"] if k in combined}
-                    text = text.rsplit("```passage", 1)[0].strip() or "The revision is ready to compare."
-                elif "```passage" in text:
-                    value = passage.replacement(text)
-                    if value is not None and not value.strip():
-                        text = text.rsplit("```passage", 1)[0].strip()
-                    text += "\n\n" + extra.get("invalid", "No new suggestion.") + " " + ("Accept still refers to the previous suggestion."
-                                                           if meta.get("proposal") else "The draft is unchanged.")
+            elif status == "ok" and comments.ours(meta):
+                text, changes, outcome = comments.revision(text, extra)
+                text = text or "The changes are ready to review."
+                meta = dict(meta, answers=outcome)
+                if changes:
+                    meta["proposals"] = changes
+                    meta["book"] = dict(meta["book"], keys=list(dict.fromkeys(k for c in changes for k in c["book"]["keys"])))
+                # A follow-up without a new change leaves the earlier one to decide on.
+                waiting = {c["id"] for c in self.app.comments.get(self.data["project"], []) if comments.back(c) == "changed"}
+                self.mark_comments({o["id"]: dict(state="changed", change=o["change"]) if o.get("change") else
+                                    dict(state="changed") if o["id"] in waiting else
+                                    dict(state="open", note=o["note"]) if o.get("note") else dict(state="answered")
+                                    for o in outcome if "id" in o})
             elif status == "ok" and stage == "rewrite":
                 current = self.paper_target(self.message(meta["passage_id"]), meta.get("proposal"))
                 replacement = passage.suggestion(text, current["text"], meta.get("span"))
@@ -1610,7 +1631,7 @@ class Room:
                 message = self.post(agent, text, group=group, label=label, stage=stage, status=status, steps=turn.steps,
                                     **({"question": question} if question else {}),
                                     model=turn.model, effort=turn.effort,
-                                    secs=round(time.time() - started), **meta)
+                                    secs=round(time.time() - started), **{k: v for k, v in meta.items() if k != "comments"})
                 if status == "ok":
                     results[agent] = message
             self.emit({"type": "live", "all": self.live})
@@ -1681,8 +1702,10 @@ class Room:
                 if not request.get("book"):
                     current = self.paper_target(self.message(request["passage_id"]), request.get("proposal"))
             source = request.get("book")
-            if source:
-                prompt = manuscript.prompt(messages, request, extra, NAMES, agent)
+            if comments.ours(request):
+                prompt = comments.prompt(messages, request, extra, NAMES, agent)
+            elif source:
+                prompt = passage.prompt([], extra, request, NAMES[agent])
             else:
                 source = current.get("source") or {}
                 prompt = passage.prompt(messages, current, request, NAMES[agent])
@@ -1694,7 +1717,7 @@ class Room:
                 if source.get("path"):
                     context["Current chapter file"] = source["path"]
                 prompt = ("You can read project files to review this manuscript. Follow the project's AGENTS.md, CLAUDE.md "
-                          "and writing conventions. The selection limits edits only. Check other paragraphs, chapters, references, "
+                          "and writing conventions. Edits stay in the text given below. Check other paragraphs, chapters, references, "
                           "terminology and related projects when useful. Look up accessible material before asking the author to paste it. "
                           "Use the current Roundtable draft as the baseline. The disk copy may be older. Do not modify files or execute "
                           "project tasks. Use this turn's tools and access list even if older messages report access failures."
@@ -1785,7 +1808,12 @@ class Room:
                 if message.get("quote"):
                     origin = self.message(message["quote"])
                     lines += ["> " + one_line(self.reference_text(origin, 240), 260), ""]
+                if message["who"] == "user":
+                    for n, c in enumerate(message.get("comments", []), 1):
+                        lines += ["> %s" % one_line(c["quote"], 260), "", "%d. %s" % (n, c["text"]), ""]
                 lines += [message["text"], ""]
+                for change in message.get("proposals", []):
+                    lines += ["### " + change["book"]["label"], "", *change["revisions"].values(), ""]
                 if message.get("suggestion"):
                     lines += ["### Suggested revision", "", message["suggestion"], ""]
                 if message.get("revisions"):
@@ -1883,6 +1911,13 @@ class App:
         self.landed = {}
         if (self.home / "landed.json").exists():
             self.landed = json.loads((self.home / "landed.json").read_text("utf-8"))
+        self.comments = {}
+        if (self.home / "comments.json").exists():
+            self.comments = json.loads((self.home / "comments.json").read_text("utf-8"))
+            for items in self.comments.values():
+                for c in items:
+                    if c["state"] == "sent":  # The service stopped before the answer came.
+                        c["state"] = comments.back(c)
         code_file = self.home / "access-code"
         if not code_file.exists():
             write_text(code_file, secrets.token_urlsafe(18), 0o600)
@@ -1929,6 +1964,14 @@ class App:
         with self.landed_lock:
             self.landed[str(project)] = landed
             write_json(self.home / "landed.json", self.landed)
+
+    def keep_comments(self, room, items):
+        """Save the comments of one manuscript project and show them on every device. The caller holds the draft lock."""
+        with self.landed_lock:
+            kept = dict(self.comments, **{room.data["project"]: items})
+            write_json(self.home / "comments.json", {project: found for project, found in kept.items() if found})
+            self.comments = kept
+        room.broadcast(room.drafts.clients, {"type": "comments", "comments": items})
 
     def sync_index(self, board):
         # Caller holds the project lock or is starting up. No cross-room lock nesting.
@@ -2163,7 +2206,7 @@ class App:
         waiting = [item for t in threads for item in t.pop("waiting") if not (t["busy"] and item["kind"] == "plan")]
         for project in projects:
             with (drafts := shared.get(project) or manuscript.Drafts()).lock:
-                changes = manuscript.reviewable(Path(project), drafts)
+                changes = comments.reviewable(Path(project), drafts)
             if changes:
                 latest = max(changes, key=lambda m: m["ts"])
                 waiting.append(dict(kind="changes", chat=latest["chat"], count=len(changes), ts=latest["ts"]))
@@ -2277,8 +2320,6 @@ class Handler(BaseHTTPRequestHandler):
                 with self.app.request():
                     result = self.act(url.path, body)
                 self.reply(200, result or {"ok": True})
-        except JoinSelectionRequired as exc:
-            self.reply(400, {"error": str(exc), "reason": "join_selection"})
         except UserError as exc:
             self.reply(400, {"error": str(exc)})
         except (BrokenPipeError, ConnectionResetError):
@@ -2345,8 +2386,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "threads"]:
             room, action = self.room(parts[2]), parts[3]
             if action in ("chapter", "new-passage", "save-passage", "revise", "copy-passage", "book-files", "book-source",
-                          "book", "book-drafts", "book-turn", "book-join", "book-split", "book-delete", "book-restore",
-                          "book-decision", "book-recover", "book-copy"):
+                          "book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
+                          "book-send", "book-review"):
                 return room.paper(action, body)
             if action == "send":
                 mode = body.get("mode")
@@ -2484,6 +2525,7 @@ TEXT_ASSETS = {
     "/style.css": ("text/css; charset=utf-8", "style.css"),
     "/app.js": ("text/javascript; charset=utf-8", "app.js"),
     "/reader.js": ("text/javascript; charset=utf-8", "reader.js"),
+    "/comments.js": ("text/javascript; charset=utf-8", "comments.js"),
     "/math.js": ("text/javascript; charset=utf-8", "math.js"),
 }
 

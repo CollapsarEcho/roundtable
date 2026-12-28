@@ -1,24 +1,21 @@
 "use strict";
 
-// One continuous document. The paragraph at the reading line and the target
-// of an editorial turn deliberately have separate lifetimes.
+// One continuous document. Words are marked with comments, and a message in the chat can be about anything in
+// view. Only a change under review has the focus.
 function makeReader() {
   const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room"), header = shell.querySelector(".top");
   const input = $("text"), partner = "__partner__";
   const speakers = [[$("book-left"),partner],[$("book-right"),"gpt"]];
-  // The round buttons float over the page, on a phone the header too, so they can slide away without
-  // moving the text. Match --head and --row in style.css.
+  // On a phone the header floats over the page, so it can slide away without moving the text. Match --head in style.css.
   const tablet = matchMedia("(min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse)");
-  const rowHeight = () => tablet.matches ? 62 : 45;
-  const bars = () => rowHeight() + (narrow.matches && !beside() ? tablet.matches ? 68 : 55 : 0);
+  const bars = () => narrow.matches && !beside() ? tablet.matches ? 68 : 55 : 0;
   const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape), " + handheld);
   // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
     "(min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover)");
   const beside = () => !!agent && split.matches;
-  // The chat is the ordinary one, with its own header and message box. The passage a note is about sits
-  // above the message box like a reply. The reader has its own bar. A wide screen shows both, a phone one
-  // at a time.
+  // The chat is the ordinary one, with its own header and message box. The reader has its own bar. A wide
+  // screen shows both, a phone one at a time.
   function arrange() {
     const apart = beside();
     shell.classList.toggle("apart",apart);
@@ -27,12 +24,10 @@ function makeReader() {
     // Two panes on one screen open and close. Two pages follow each other, so arrows lead there and back.
     for (const [id,arrow] of [["chat-show","back"],["chat-hide","forward"]])
       $(id).querySelector("use").setAttribute("href","#i-" + (split.matches ? "panel" : arrow));
-    // The cross closes a pane. With one page at a time the reader leads to the chat, and the quote there lets go of the text.
+    // The cross closes a pane. With one page at a time the chat's title has the way out.
     $("book-exit").hidden = !split.matches;
     // An ordinary chat keeps the arrow once its manuscript has been read.
     shell.classList.toggle("has-text",!active() && !split.matches && !!room?.has_book && wasRead());
-    if (agent) { if ($("book-context").nextElementSibling !== $("book-excerpt")) $("book-context").after($("book-excerpt")); }
-    else if ($("book-excerpt").parentElement !== $("book-selection")) $("book-selection").append($("book-excerpt"));
     if (apart) { if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions")); }
     else if ($("book-pill").nextElementSibling !== $("book-actions")) $("book-pill").after($("book-actions"));
   }
@@ -40,7 +35,7 @@ function makeReader() {
     try { if (localStorage.getItem("reading-" + room.id)) return true; } catch {}
     return room.messages.some(m => m.book);
   }
-  split.addEventListener("change",() => { arrange(); if (active() && focus) { context(); locationBar(); } });
+  split.addEventListener("change",() => { arrange(); if (active() && following) { context(); locationBar(); } });
   // Drag the line between text and chat. Each layout remembers its own share for the chat.
   const divider = $("book-split"), tall = matchMedia("(orientation: portrait)");
   const shares = {wide:39, tall:44};
@@ -54,7 +49,7 @@ function makeReader() {
     return usual ? null : percent;
   }
   function resize(value, save = true) {
-    const line = following || focus, top = line?.node.getBoundingClientRect().top;
+    const line = following, top = line?.node.getBoundingClientRect().top;
     const kept = share(value);
     const key = "split-" + (tall.matches ? "tall" : "wide");
     // Keep the same paragraph in place while the lines rewrap.
@@ -71,7 +66,7 @@ function makeReader() {
   function shareAt(e) {
     const text = panel.getBoundingClientRect(), chat = $("scroll").getBoundingClientRect(), room = shell.getBoundingClientRect();
     const header = shell.querySelector(".top").offsetHeight; // On a portrait monitor it lies between text and chat.
-    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top-rowHeight()) : (e.clientX-room.left)/room.width);
+    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top) : (e.clientX-room.left)/room.width);
   }
   const shareNow = () => {
     const chat = $("scroll").getBoundingClientRect();
@@ -99,14 +94,14 @@ function makeReader() {
   };
   tall.addEventListener("change",savedShare);
   savedShare();
-  let discussionOffset, lastAgent, chatHidden, swipe, motion, advance, lastY = 0, travel = 0;
-  const changedNote = "This text changed. Tap the paragraph or select words again before sending.";
+  let discussionOffset, lastAgent, chatHidden, swipe, motion, advance, stop = 0, lastY = 0, travel = 0;
   const blocks = new Map(), aliases = new Map(), paragraphs = [], headings = [];
-  const locate = key => blocks.get(key) || aliases.get(key) || restoreRange(key);
+  const shortLabel = item => item.label.split(" · ").at(-1); // "¶2" without its section.
+  const locate = key => blocks.get(key) || aliases.get(key) || sets.get(key) || restoreRange(key);
   const saved = new Map(), pending = new Map(), draftsByRoom = new Map();
-  let focus, pinned, span, agent, following, diff, generation = 0, scrollTimer, size;
-  let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching, reselect, rangeStart;
-  const feedbackNotes = new Map();
+  const sets = new Map(); // The change for one comment can lie in several paragraphs.
+  let focus = null, agent, following, diff = true, generation = 0, scrollTimer, size, arrived;
+  let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching;
   const active = () => currentMode === "book";
   // The review bar can wrap or move between the manuscript and the composer.
   new ResizeObserver(([entry]) => {
@@ -114,16 +109,15 @@ function makeReader() {
     placeFloats();
   }).observe($("book-actions"), {box:"border-box"});
   // Dragging the line or changing the message box moves the notice with its side.
-  for (const node of [panel,$("composer")]) new ResizeObserver(() => { if (!$("toast").hidden) placeFloats(); }).observe(node);
+  for (const node of [panel,$("composer")]) new ResizeObserver(() => {
+    $("toast").style.setProperty("--composer-height",$("composer").offsetHeight + "px");
+    if (!$("toast").hidden) placeFloats();
+  }).observe(node);
   arrange();
   const flat = s => s.replace(/\s+/g," ").trim();
   const base = () => room.messages.findLast(m => m.book)?.id;
   const current = b => saved.get(b.key)?.revisions[b.key] ?? b.baseline ?? b.text;
-  const candidate = () => pending.get(focus?.key);
-  const pendingIn = (target, except) => [...pending.values()].find(m =>
-    m !== except && m.book.keys.some(k => target.keys.has(k)));
-  const nextTap = "Tap the last paragraph";
-  const rangeHint = "Tap the last paragraph or cancel the range before sending.";
+  const candidate = () => focus && pending.get(focus.key); // The change under review.
   const targetText = b => candidate()?.revisions[b.key] ?? (pending.get(b.key)?.book.join
     ? pending.get(b.key).revisions[b.key] : current(b));
   const call = (path, data) => api("/api/threads/" + room.id + "/book" + path,
@@ -144,7 +138,7 @@ function makeReader() {
 
   // Reading on hides the bars. Turning back, or reaching the top, returns them.
   function slideBars() {
-    if ((agent && !split.matches) || rangeStart || span) return showBars();
+    if (agent && !split.matches) return showBars();
     const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
     const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
     $("book-strip").lastElementChild.style.transform = "scaleX(" + y / end + ")";
@@ -161,7 +155,8 @@ function makeReader() {
   }
 
   function visit(m) {
-    choose(locate(m.book.at),true);
+    uncover();
+    choose(locate(m.book.at));
     jumpChange();
   }
 
@@ -173,7 +168,6 @@ function makeReader() {
   async function review() {
     if (!active()) await open(false);
     if (!active()) return;
-    clearRange();
     await sync();
     if (!active()) return;
     const [first] = reviews();
@@ -182,10 +176,10 @@ function makeReader() {
   }
 
   function remember() {
-    if (!active() || !focus) return;
+    if (!active() || !following) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus.key, pin:pinned, seen:following?.key, size, lastAgent, chatHidden
+        at:focus?.key, seen:following.key, size, lastAgent, chatHidden
       }));
     } catch {}
   }
@@ -195,14 +189,15 @@ function makeReader() {
     if (!active()) return;
     if (motion) { motion.done = null; settle(); }
     clearTimeout(scrollTimer);
+    comments.finish(); // A comment still being written is kept.
     remember();
     if (!switching) localFlag("book-" + room.id, false);
-    if (input.value) draftsByRoom.set(room.id, {text:input.value, at:focus.key, span, agent, base:base(),
-      version:reselect ? undefined : shared.version});
+    if (input.value) draftsByRoom.set(room.id, {text:input.value, agent});
     else draftsByRoom.delete(room.id);
     input.value = drafts.get(room.id) || "";
     currentMode = "ask";
-    shell.classList.remove("book-view","discuss","bars-away","reviewing");
+    firstRead = false;
+    shell.classList.remove("book-view","discuss","bars-away");
     discussionOffset = swipe = advance = null;
     showModels(false);
     for (const id of ["book-switch","book-model"]) $(id)?.remove();
@@ -210,10 +205,10 @@ function makeReader() {
     $("send-error").textContent = "";
     article.replaceChildren();
     $("book-context").replaceChildren();
-    blocks.clear(); aliases.clear(); saved.clear(); pending.clear();
-    feedbackNotes.clear();
+    blocks.clear(); aliases.clear(); saved.clear(); pending.clear(); sets.clear();
+    comments.reset();
     paragraphs.length = headings.length = 0;
-    focus = following = span = agent = visibleHeading = shared = fetching = reselect = rangeStart = null;
+    focus = following = agent = visibleHeading = shared = fetching = null;
     arrange();
     if (!switching) {
       stick = true;
@@ -264,31 +259,20 @@ function makeReader() {
     article.style.setProperty("--adjust", size + "px");
     build(chapters);
     const draft = draftsByRoom.get(id);
-    const restore = draft && locate(draft.at)?.key === draft.at && draft.base === base() && draft.version === initial.version;
     const first = paragraphs.find(b => b.path.endsWith("/introduction.tex")) || paragraphs[0];
-    const dest = locate(restore ? draft.at : pos.at);
-    focus = dest?.keys?.size ? dest : first;
-    pinned = !!(dest && (restore || pos.pin));
-    if (restore) { input.value = draft.text; span = draft.span; }
+    following = first;
+    if (draft) input.value = draft.text;
     applyDraft(initial);
+    if (pending.has(pos.at)) choose(locate(pos.at)); // Reloading keeps the change under review.
     sync();
     drawRoom(); grow();
     // The reader opens next to the chat, unless the author hid it there last time.
     chatHidden = !!pos.chatHidden;
-    if (chat && !restore && !chatHidden && split.matches) {
-      const kept = pinned;
-      discuss(lastAgent,false);
-      if (!kept) choose(focus,false);
-    }
-    const where = locate(pos.seen) || focus;
-    const start = pos.seen ? where : headings.find(h => h.path === first.path);
+    if (chat && !draft && !chatHidden && split.matches) discuss(lastAgent,false);
+    const start = pos.seen ? locate(pos.seen) || first : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
-    if (restore && draft.agent && (chat || split.matches)) discuss(draft.agent,false);
-    if (draft && !restore) {
-      showPage("Unsent note");
-      pages.append(el("p", {}, "The draft or discussion changed. Check the selection before using this note."),el("p",{},draft.text));
-      controls.append(action("Copy note", () => copyText(draft.text, "Note")));
-    } else if (Object.keys(initial.saved).some(k => !locate(k)) || Object.keys(initial.pending).length !== pending.size) {
+    if (draft?.agent && (chat || split.matches)) discuss(draft.agent,false);
+    if (Object.keys(initial.saved).some(k => !locate(k)) || Object.keys(initial.pending).some(k => !k.startsWith("comment:") && !pending.has(k))) {
       toast("The source changed. Earlier versions are in Drafts.");
     }
     document.fonts.ready.then(() => {
@@ -429,12 +413,11 @@ function makeReader() {
           b.label = (b.tag ? "§ " + b.tag + " · " : "") + b.title;
           b.paper = ch.paper;
           headings.push(b);
-          b.node = el("h" + (1 + b.level),{},
-            el("button",{type:"button",class:"chapter-title"},b.tag && el("small",{},b.tag),...typeset(b.title)));
+          b.node = el("h" + (1 + b.level),{class:"chapter-title"},b.tag && el("small",{},b.tag),...typeset(b.title));
         } else {
           b.heading = stack.at(-1);
           b.mark = b.caption == null ? "¶" + b.number : b.number; // Figure 2.1
-          b.label = (b.heading?.tag ? "§ " + b.heading.tag : b.section || ch.title) + " · " + b.mark;
+          b.label = (b.section || ch.title) + " · " + b.mark; // The same name as in comments.py.
           for (const key of b.aliases || []) if (!aliases.has(key)) aliases.set(key,b);
           b.keys.add(b.key);
           b.node = el("p",{class:"book-para"});
@@ -444,10 +427,8 @@ function makeReader() {
         }
         b.node.dataset.block = b.key;
         if (b.kind === "prose") {
-          // Keep the number out of the paragraph's selectable text and TeX offsets.
-          const number = el("button",{type:"button",class:"book-number","data-number":b.mark,
-            "aria-label":"Select " + (b.caption == null ? "paragraph " : "") + b.number + " as a range endpoint",
-            title:"Select a range by tapping the first and last paragraph numbers"});
+          // The number names the place. It stays out of the paragraph's selectable text and TeX offsets.
+          const number = el("span",{class:"book-number","data-number":b.mark});
           // A caption works like any paragraph. It only looks different and stays with its figure.
           const place = b.caption == null ? el("div") : places[b.caption] || el("figcaption",{class:"book-float"});
           place.classList.add("book-line");
@@ -465,6 +446,7 @@ function makeReader() {
     const changed = candidate()?.revisions[b.key] != null && text !== proposed;
     b.node.hidden = changed && !diff && proposed === "";
     b.node.classList.toggle("show-diff",changed && diff);
+    b.node.dataset.by = candidate()?.who || "";
     if (changed && diff && /\n[ \t]*\n/.test(proposed))
       b.node.replaceChildren(changes(text, proposed, prose));
     else if (changed && diff && (candidate()?.book.join || flat(text) !== flat(proposed)))
@@ -472,8 +454,10 @@ function makeReader() {
     else if (changed && diff) b.node.replaceChildren(changes(text, proposed, typeset));
     else b.node.replaceChildren(...prose(proposed));
     b.node.classList.toggle("confirmed",saved.has(b.key));
+    comments.refresh();
   }
 
+  // Neighbouring paragraphs as one scope: a section for a first read, or an earlier suggestion.
   function rangeOf(a, b) {
     if (a?.kind !== "prose" || b?.kind !== "prose" || a.path !== b.path || a === b) return;
     let start = paragraphs.indexOf(a), end = paragraphs.indexOf(b);
@@ -482,7 +466,7 @@ function makeReader() {
     const key = "range:" + first.key + ":" + last.key;
     const label = first.label + "–" + last.mark;
     return {key, label, kind:"range", node:first.node, path:first.path, stamp:first.stamp, heading:first.heading,
-      keys:new Set(group.map(p=>p.key)), joinable:group.slice(1).every(p=>p.gap)};
+      keys:new Set(group.map(p=>p.key))};
   }
 
   function restoreRange(key) {
@@ -493,13 +477,27 @@ function makeReader() {
     }
   }
 
+  // What each waiting change does to today's text comes from the host. Keep a scope that stayed the same.
+  function placeSets(next, fresh) {
+    const texts = next.fitted || {}, notes = new Map([...(shared?.history || []),...next.history].map(m => [m.id,m]));
+    for (const [key,{keys}] of [...sets]) {
+      const now = texts[key.slice(8)];
+      if (fresh || !now || Object.keys(now).join() !== [...keys].join()) sets.delete(key);
+    }
+    for (const [id,text] of Object.entries(texts)) {
+      const key = "comment:" + id, keys = Object.keys(text), first = blocks.get(keys[0]), m = notes.get(id);
+      if (sets.has(key) || !m || !keys.every(k => blocks.has(k))) continue;
+      sets.set(key,{key,label:m.book.label,kind:"set",node:first.node,path:first.path,stamp:first.stamp,heading:first.heading,keys:new Set(keys)});
+    }
+  }
+
   function validScope({at,keys}) {
     const here = locate(at)?.keys;
     return here?.size === keys.length && [...here].every((k,i) => k === keys[i]);
   }
 
   function applyDraft(next) {
-    const previous = shared, oldProposal = candidate()?.id, oldFocus = focus;
+    const previous = shared, former = candidate(), oldProposal = former?.id, oldFocus = focus;
     const structural = next.chapters;
     let offset;
     if (structural) {
@@ -511,13 +509,11 @@ function makeReader() {
       const restore = b => b && near(locate(b.key) || locate(b.aliases?.[0]) ||
         (b.kind === "prose" && paragraphs.find(p => p.path === b.path && flat(p.text) === flat(current(b)))));
       build(structural);
-      rangeStart = null;
-      following = restore(following);
-      focus = restore(focus) || following || paragraphs[0];
-      following ||= focus;
+      following = restore(following) || paragraphs[0];
       visibleHeading = following.heading;
       delete next.chapters;
     }
+    placeSets(next,!!structural);
     if (previous) showDecisions(next.history);
     if (next.append) next.history = previous.history.concat(next.history);
     shared = next;
@@ -526,28 +522,24 @@ function makeReader() {
     for (const [k,id] of Object.entries(next.saved)) if (locate(k)) saved.set(k,versions.get(id));
     for (const [k,id] of Object.entries(next.pending)) {
       const m = versions.get(id);
-      if (validScope(m.book)) pending.set(k,m);
+      if (sets.has(k)) pending.set(k,{...m,revisions:next.fitted[id]});
+      else if (!m.edits && validScope(m.book)) pending.set(k,m);
     }
     $("book-count").hidden = !pending.size;
     $("book-count").textContent = String(pending.size);
     $("book-menu").setAttribute("aria-label","Drafts & handoff, " + pending.size + " pending");
-    refreshRecovery();
-    // Keep the reading position, selected words and preview for unrelated edits.
+    // The change under review may be decided by now, or lie in other paragraphs. A new version takes its place.
+    const heir = former && !pending.has(focus.key) && [...pending.values()].find(m =>
+      m.follows === former.id || m.comments?.some(id => former.comments?.includes(id)));
+    const scope = heir ? locate(heir.book.at) : focus && pending.has(focus.key) ? locate(focus.key) : null;
+    if (scope !== focus) { mark(focus,false); focus = scope; }
+    if (candidate()?.id !== oldProposal) diff = true;
+    // Keep the reading position and preview for unrelated edits.
     const changed = k => previous?.saved[k] !== next.saved[k];
-    const affected = oldFocus.key !== focus.key || oldProposal !== candidate()?.id ||
-      oldFocus.keys.size !== focus.keys.size || [...focus.keys].some(k=>!oldFocus.keys.has(k) || changed(k));
-    if (previous && affected) {
-      clearRange();
-      if (input.value.trim() && !sending.has(room.id)) {
-        reselect = true;
-        $("send-error").textContent = changedNote;
-      } else if (span) toast("This text changed. Check the selection before sending.");
-      span = null;
-      diff = true;
-    }
-    for (const b of paragraphs) {
-      if (!previous || structural || changed(b.key) || (affected && focus.keys.has(b.key))) render(b);
-    }
+    const reworded = b => previous?.fitted?.[oldProposal]?.[b.key] !== next.fitted?.[oldProposal]?.[b.key];
+    const touched = oldFocus !== focus || oldProposal !== candidate()?.id ? new Set([...(oldFocus?.keys || []),...(focus?.keys || [])]) : new Set();
+    for (const b of paragraphs)
+      if (!previous || structural || changed(b.key) || reworded(b) || touched.has(b.key)) render(b);
     if (offset != null) {
       panel.scrollTop += following.node.getBoundingClientRect().top - offset;
       lastY = panel.scrollTop;
@@ -567,10 +559,14 @@ function makeReader() {
     }
   }
 
+  // One request at a time. Whoever asks meanwhile waits for the same one.
   async function sync(force = false) {
-    if (!active() || fetching || (!force && room.draft_version === shared.version)) return;
+    if (active() && !fetching && (force || room.draft_version !== shared.version)) fetching = load();
+    return fetching;
+  }
+
+  async function load() {
     const token = generation;
-    fetching = true;
     try {
       // If another edit arrived in transit, fetch again instead of painting a stale version.
       let next;
@@ -585,54 +581,37 @@ function makeReader() {
     } catch (error) {
       if (token === generation) toast(error.message);
     } finally {
-      if (token === generation) fetching = false;
+      if (token === generation) fetching = null;
     }
   }
 
   function mark(b, on) {
-    b?.keys.forEach(k => {
-      const node = blocks.get(k).node;
-      node.classList.toggle("in-scope",on);
-      node.classList.toggle("fixed",on && (pinned || !!rangeStart));
-    });
+    b?.keys.forEach(k => blocks.get(k)?.node.classList.toggle("fixed",on));
   }
 
-  function choose(b, lock, range = null) {
-    if (!b?.keys?.size) return;
-    clearRange();
-    if (lock && reselect) {
-      reselect = false;
-      $("send-error").textContent = "";
-    }
-    if (focus !== b) {
-      const old = focus, preview = candidate();
+  // Put one change up for review, or none.
+  function choose(scope) {
+    if (focus !== scope) {
+      const old = focus;
       mark(old,false);
-      focus = b;
+      focus = scope;
       diff = true;
-      if (preview) old.keys.forEach(k => render(blocks.get(k)));
-      if (candidate()) b.keys.forEach(k => render(blocks.get(k)));
+      for (const b of [old,scope]) b?.keys.forEach(k => blocks.has(k) && render(blocks.get(k)));
     }
-    pinned = lock;
-    span = range;
     paint();
     remember();
   }
 
+  // While a change is under review, the next message is about it. The cross lets go of it.
   function context() {
     if (!agent) return;
-    // Keep older messages in place when the excerpt above the log changes height.
+    // Keep older messages in place when the line above the message box changes the height of the log.
     const scroll = $("scroll"), log = $("log");
     const offset = !stick ? scroll.scrollTop - log.offsetTop : 0;
-    const first = blocks.get(focus.keys.values().next().value);
-    const excerpt = flat(targetText(first));
-    const preview = notation.excerpt(excerpt,200);
-    const trial = action(NAMES[firstReader()] + " · First read", () => send("",true).catch(error=>toast(error.message)),"",true);
-    trial.title = "Read only this selection, without earlier discussion";
-    trial.classList.add("first-read");
-    $("book-context").replaceChildren(
-      action(el("span",{},el("strong",{},focus.label),...typeset(preview)),showText,"quote"), trial);
-    if (!split.matches) $("book-context").append(el("button",{type:"button",id:"book-leave",title:"Leave manuscript",
-      "aria-label":"Leave manuscript",onclick:() => close()},icon("close")));
+    const place = candidate() && action(el("strong",{},"Change in " + shortLabel(focus)),jumpChange,"quote");
+    if (place) place.title = "The next message is about this change. Tap to return to it";
+    $("book-context").replaceChildren(...(place ? [place,el("button",{type:"button",id:"book-release",title:"Write about something else",
+      "aria-label":"Write about something else",onclick:() => choose(null)},icon("close"))] : []));
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
     else follow();
   }
@@ -665,14 +644,34 @@ function makeReader() {
     return quote;
   }
 
+  // Above the user's own note. The number leads back to the passage, and so do the words unless they unfold.
+  function quoted(m) {
+    const quote = quotation(m), first = m.writing === "readback"; // A first read names its section.
+    if (!m.book || !quote && !first) return quote;
+    const link = action(first ? m.book.label : shortLabel(m.book),null,"place");
+    link.title = "Go to " + m.book.label;
+    return el("div",{class:"quoted",onclick:e => {
+      if (e.target.closest("summary") || !getSelection().isCollapsed) return;
+      const b = locate(m.book.at);
+      if (!b) return toast("This passage is no longer in the text.");
+      uncover();
+      go(blocks.get(b.keys.values().next().value));
+    }},link,quote);
+  }
+
   function composer() {
     if (!active()) return;
-    input.placeholder = agent ? "Ask or revise with " + NAMES[agent] + "…" : "";
-    const send = $("send"), hasText = !!input.value.trim();
-    send.hidden = !agent || !!room.busy || !hasText;
+    const sending = comments.attached().length;
+    input.placeholder = !agent ? "" : sending ? "Add a note (optional)" : candidate() ? "What should be different?" :
+      "Ask or revise with " + NAMES[agent] + "…";
+    const send = $("send"), hasText = firstRead || !!input.value.trim();
+    // Comments can go without a note. The logo stays next to the arrow then, to choose who gets them.
+    send.hidden = !agent || !!room.busy || !(hasText || sending);
+    input.form.classList.toggle("with-comments",!!sending);
     if (agent) {
-      send.dataset.agent = agent;
-      send.setAttribute("aria-label",send.title = "Send to " + NAMES[agent]);
+      const to = firstRead ? firstReader() : agent;
+      send.dataset.agent = to;
+      send.setAttribute("aria-label",send.title = (firstRead ? "First read by " : "Send to ") + NAMES[to]);
       $("book-model").hidden = !!room.busy || hasText;
       if ($("book-model").hidden) unfold(false);
     }
@@ -680,27 +679,19 @@ function makeReader() {
   }
 
   function paint() {
-    mark(rangeStart || focus,true);
-    const excerptBar = $("book-excerpt");
-    excerptBar.hidden = !!rangeStart || !span;
-    if (excerptBar.hidden) {
-      excerptBar.firstElementChild.replaceChildren();
-    } else {
-      const excerpt = flat([...targetText(focus)].slice(...span).join(""));
-      const preview = notation.excerpt(excerpt,160);
-      excerptBar.firstElementChild.replaceChildren("Only “",...typeset(preview),preview.length < excerpt.length ? "…”" : "”");
-    }
+    mark(focus,true);
     const proposal = candidate(), area = $("book-actions");
+    const several = proposal?.edits && focus.keys.size > 1; // Places a single request changed. Its line goes through them.
     area.replaceChildren();
-    area.hidden = !!rangeStart || !proposal || !!span;
+    area.hidden = !proposal;
     if (!area.hidden) {
       const list = reviews(), place = action(el("span",{},
-        (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + " · " : "") + focus.label.split(" · ").at(-1)),
+        (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + (several ? "" : " · ") : "") + (several && list.length > 1 ? "" : shortLabel(focus))),
         jumpChange,"review-place");
       place.title = "Return to this change";
       // Worth the space only when some selected paragraphs stay as they are, or their number changes.
       const edited = editCount(proposal), all = proposal.book.keys.length;
-      if (focus.keys.size > 1 && edited.textContent !== all + " of " + all + " edited") place.firstElementChild.append(" · ",edited);
+      if (!several && focus.keys.size > 1 && edited.textContent !== all + " of " + all + " edited") place.firstElementChild.append(" · ",edited);
       const go = (sign,by,name) => {
         const button = action(icon(sign),() => turn(by),"review-step");
         button.setAttribute("aria-label",button.title = name);
@@ -715,6 +706,14 @@ function makeReader() {
       };
       const discard = action("Discard", () => decide(false),"danger",true);
       discard.title = proposal.book.join ? "Keep the paragraphs separate" : "Keep the original text";
+      if (proposal.edits) {
+        if (proposal.comments.length) discard.title += ". The comment stays open";
+        const asked = action(el("span",{},proposal.asked),nextPlace,"review-asked");
+        asked.title = several ? "Go to the next place" : proposal.asked;
+        asked.prepend(icon("feedback"));
+        if (several) asked.append(el("small",{},count(focus.keys.size,"place")),icon("down"));
+        area.append(asked);
+      }
       area.append(...reviewBar(by, () => discuss(by), [place,
         // A deletion has nothing left to preview.
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
@@ -722,7 +721,7 @@ function makeReader() {
         list.length > 1 ? go("right",1,"Next change") : null],
         discard, action("Accept", () => decide(true),"primary",true)));
     }
-    context(); locationBar(); composer();
+    context(); locationBar(); comments.draw();
     if (agent) follow();
   }
 
@@ -759,52 +758,34 @@ function makeReader() {
 
   function locationBar() {
     pannable();
-    const area = readingArea(), pos = focus.node.getBoundingClientRect();
-    // A long selection is still on screen after its opening paragraph scrolls past.
-    const last = focus.keys.size > 1 && [...focus.keys].findLast(k => !blocks.get(k).node.hidden);
-    const bottom = last ? blocks.get(last).node.getBoundingClientRect().bottom : pos.bottom;
-    const away = (bottom < area.top || pos.top > area.bottom);
-    const prefix = !pinned ? "Reading" : away ?
-      (bottom < area.top ? "↑ Back to" : "↓ Back to") : candidate()?.book.join ? "Join" : "Pinned";
-    const jump = $("book-back");
-    jump.classList.toggle("returning", !rangeStart && pinned && away);
-    const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? rangeStart.mark : prefix);
-    const target = rangeStart ? "Tap last paragraph" : focus.label;
-    jump.replaceChildren(icon(bottom < area.top ? "above" : "below",false),position, " ", el("strong",{},target));
-    jump.title = rangeStart ? "Return to " + rangeStart.mark : "Return to " + focus.label;
-    if (!rangeStart && candidate() && focus.keys.size > 1) jump.append(" ",editCount(candidate()));
-    $("book-range").replaceChildren(icon(rangeStart ? "number" : "select",false),rangeStart ? "By number…" : "Selection");
-    $("book-pin").replaceChildren(icon(rangeStart ? "close" : "pin",false),rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin");
-    $("book-pin").setAttribute("aria-pressed", String(pinned));
-    // The review bar names the change. Keep the way back once the change scrolls off.
-    // At the very top the selection row stays, so that no empty strip is left under the header.
-    shell.classList.toggle("reviewing", !$("book-actions").hidden && !away && (!agent || split.matches) && panel.scrollTop >= rowHeight());
-    const title = (visibleHeading || focus.heading || focus).title;
+    const title = (visibleHeading || following.heading || following).title;
     const index = $("book-index").firstElementChild;
     if (index.dataset.title !== title) {
       index.dataset.title = title;
       index.replaceChildren(...typeset(title));
     }
-    const at = following || focus, name = at.section || title; // A paper counts through, so its section is enough.
+    const at = following, name = at.section || title; // A paper counts through, so its section is enough.
     const strip = $("book-strip").firstElementChild, here = name + (at.mark ? " · " + at.mark : "");
     if (strip.dataset.here !== here) {
       strip.dataset.here = here;
       strip.replaceChildren(...typeset(name),here.slice(name.length));
+      if (firstRead) { drawFirstRead(); composer(); } // It reads what is in view, also after scrolling beside the chat.
     }
   }
 
   function track() {
-    if (!active() || !panel.clientHeight) return;
-    const area = readingArea();
+    if (!active() || !panel.clientHeight || arrived === panel.scrollTop) return;
+    arrived = null;
+    const area = readingArea(), line = area.top + Math.min(area.line,panel.scrollTop + 60); // At the start the first lines count.
     const visible = !diff && candidate() ? paragraphs.filter(p=>!p.node.hidden) : paragraphs;
-    following = nearest(visible,area.top + area.line);
+    following = nearest(visible,line);
     visibleHeading = following.heading;
-    const here = document.elementFromPoint(area.left + area.width/2, area.top + area.line);
+    const here = document.elementFromPoint(area.left + area.width/2,line);
     const chapter = here?.closest(".book-chapter");
     if (chapter && !chapter.contains(following.node))
       visibleHeading = blocks.get(chapter.querySelector("[data-block]").dataset.block);
-    if (!pinned && !rangeStart && focus !== following) choose(following,false);
-    else { locationBar(); remember(); }
+    locationBar();
+    remember();
   }
 
   function go(b, top = false) {
@@ -814,9 +795,14 @@ function makeReader() {
     const area = readingArea();
     const lift = top || r.height > .8*area.height ? 14 : area.line - r.height/2;
     panel.scrollTop += r.top - area.top - lift;
-    if (!$("book-actions").hidden) panel.scrollTop = Math.max(panel.scrollTop,rowHeight());
     showBars();
-    track();
+    // The destination counts as the place being read until the text moves, also when it is a short section.
+    arrived = panel.scrollTop;
+    const heading = b.kind === "heading";
+    following = heading ? paragraphs.find(p => b.node.compareDocumentPosition(p.node) & Node.DOCUMENT_POSITION_FOLLOWING) || following : b;
+    visibleHeading = heading ? b : b.heading;
+    locationBar();
+    remember();
   }
 
   // The logo opens into a strip with both speakers. It is only there while the message box is empty.
@@ -837,14 +823,17 @@ function makeReader() {
   function discuss(who, animate = true) {
     if (!active()) return;
     unfold(false);
+    comments.finish();
+    comments.fold();
     settle();
+    if (!agent || split.matches) track(); // The text may have moved a moment ago.
     const from = agent, moving = animate && !!who !== !!from && !split.matches && !still() && $("composer").offsetWidth;
     const chat = moving && from && dock();
     if (chat) shell.classList.add("sliding");
-    if (who && !pinned) choose(focus,true);
-    // On a portrait monitor the text pane gets shorter. Keep the discussed paragraph in it.
-    const stacked = split.matches && tall.matches;
-    const anchor = span || (who && stacked) ? focus : following || focus;
+    // The text keeps its place while its pane changes size. On a portrait monitor the pane gets shorter, so a change
+    // under review moves back into view.
+    const anchor = focus && who && split.matches && tall.matches ? blocks.get(focus.keys.values().next().value) : following;
+    const place = () => anchor.node.getBoundingClientRect().top - panel.getBoundingClientRect().top, held = place();
     const review = $("book-actions").getBoundingClientRect();
     const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = who && !agent;
     // Keep the same line in the shared log when returning from the reader.
@@ -867,8 +856,11 @@ function makeReader() {
       $("stop").after(logo);
     }
     showBars();
-    context(); locationBar(); composer();
-    if (panel.clientWidth !== oldWidth || (!paged.matches && panel.clientHeight !== oldHeight)) go(anchor);
+    context(); locationBar(); comments.draw();
+    if (panel.clientWidth !== oldWidth || (!paged.matches && panel.clientHeight !== oldHeight)) {
+      if (anchor !== following || held > panel.clientHeight*.7) go(anchor);
+      else { panel.scrollTop += place() - held; lastY = panel.scrollTop; track(); }
+    }
     if (opening) {
       grow();
       stick = discussionOffset == null;
@@ -888,15 +880,43 @@ function makeReader() {
     if (agent && !split.matches) discuss(null);
   }
 
-  function showText() {
-    uncover();
-    go(rangeStart || focus,focus.kind==="heading");
-  }
-
   function jumpChange() {
     const k = Object.keys(candidate()?.revisions || {})[0];
+    stop = 0;
     uncover();
-    go(blocks.get(k) || focus);
+    if (focus) go(blocks.get(k) || focus);
+  }
+
+  function nextPlace() {
+    const keys = [...focus.keys];
+    stop = (stop+1) % keys.length;
+    uncover();
+    go(blocks.get(keys[stop]));
+  }
+
+  // What became of each comment, below the answer to all of them. A message without comments has one change at most.
+  function answers(m) {
+    const waiting = () => m.proposals.filter(p => pending.get(p.book.at)?.id === p.id).map(p => p.id);
+    const listed = !!m.answers[0]?.id, number = id => m.answers.findIndex(a => a.id === id) + 1;
+    const rows = (m.proposals || []).map(p => {
+      const link = action("View changes",() => view({...m,...p},link.dataset.outcome),"view-changes");
+      link.title = p.book.label;
+      return [number(p.comments[0]),el("li",{"data-change":p.id},listed ? el("b",{},p.comments.map(number).join(", ")) : null,
+        el("span",{},p.book.keys.length > 1 ? count(p.book.keys.length,"place") : shortLabel(p.book)),link)];
+    });
+    for (const a of m.answers) if (a.note) rows.push([number(a.id),el("li",{},listed ? el("b",{},number(a.id)) : null,el("span",{class:"bad"},a.note))]);
+    if (!rows.length) return null;
+    const every = m.proposals?.length > 1 && action("Accept all",async () => {
+      const left = waiting();
+      if (!left.length) return toast("These changes were already decided.");
+      every.disabled = true;
+      try {
+        const {done,note} = await call("-review",{changes:left,accept:true});
+        toast(note ? done + " accepted. " + note : count(done,"change") + " accepted.");
+      } catch (error) { toast(error.message); }
+      finally { every.disabled = !!room?.busy; }
+    },"accept-all",true);
+    return el("div",{class:"answers"},el("ol",{},...rows.sort((a,b) => a[0]-b[0]).map(r => r[1])),every || null);
   }
 
   function addRevision(row,message) {
@@ -913,29 +933,34 @@ function makeReader() {
   // Match the exact proposal, including decisions made in another chat.
   // Keep the original note if this log doesn't contain that proposal.
   function showDecisions(records = shared.history) {
+    let decided = false;
     for (const m of records) {
       if (m.who !== "system" || !m.proposal || !m.revisions) continue;
-      const link = $("message-" + m.proposal)?.querySelector(".book-response .view-changes");
+      const link = $("message-" + m.proposal)?.querySelector(".book-response .view-changes") ||
+        $("log").querySelector('[data-change="' + m.proposal + '"] .view-changes');
       if (!link) continue;
       $("message-" + m.id)?.remove();
       if (link.dataset.outcome) continue;
       const accepted = Object.keys(m.revisions).length > 0;
       const label = accepted ? "Accepted" : "Discarded";
+      decided = true;
       link.dataset.outcome = label + " · " + clock(m.ts);
       link.classList.add(accepted ? "accepted" : "kept");
       link.replaceChildren(icon(accepted ? "approved" : "history"),label);
       link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
       link.setAttribute("aria-label",label + " · View changes");
     }
+    if (decided) for (const list of $("log").querySelectorAll(".answers:has(.accept-all)")) // For two changes or more.
+      if (list.querySelectorAll(".view-changes:not([data-outcome])").length < 2) list.querySelector(".accept-all").remove();
   }
 
-  function view(message,outcome) {
+  async function view(message,outcome) {
+    // A reply can be on screen a moment before the draft knows of it.
+    if (!outcome && !shared?.history.some(h => h.id === message.id)) await sync(true);
     if (!outcome && pending.get(message.book.at)?.id === message.id) {
-      choose(locate(message.book.at),true);
-      jumpChange();
-      return;
+      return visit(message);
     }
-    if (split.matches) go(locate(message.book.at));
+    if (split.matches) go(message.book.keys.map(locate).find(Boolean));
     showPage(message.book.label);
     pages.append(el("p",{class:"hint"},outcome || "Earlier version"));
     showEdits(pages,message);
@@ -949,112 +974,30 @@ function makeReader() {
     return el("span",{class:"hint"},label + (count !== values.length ? " → " + count + " ¶" : ""));
   }
 
-  function reviseRange(message) {
-    if (!active()) return;
-    const writer = agent || lastAgent; // The chat that is open does the editing.
-    if (message && room.busy) return toast("Wait for this turn to finish.");
-    if (message && input.value.trim()) return toast("Finish your note before starting a range revision.");
-    const scope = message?.book || rangeStart || focus;
-    const keys = [...scope.keys];
-    const items = paragraphs.filter(b=>b.path === scope.path);
-    const first = locate(keys[0]), last = locate(keys.at(-1));
-    if (!items.includes(first) || !items.includes(last)) return toast("The source changed. Select the current text.");
-    const token = generation, version = shared.version, pageId = showPage(message ? "Use feedback" : "Selection");
-    const start = el("select",{"aria-label":"First paragraph"});
-    const end = el("select",{"aria-label":"Last paragraph"});
-    if (!message) end.add(new Option("Choose last paragraph…",""));
-    for (const b of items) {
-      const label = b.mark + "  " + flat(b.node.textContent).slice(0,68);
-      for (const box of [start,end]) box.add(new Option(label,b.key));
-    }
-    start.value = first.key;
-    end.value = message || first !== last ? last.key : "";
-    const summary = el("p",{class:"hint",role:"status"});
-    const chapter = headings.find(h=>h.path===scope.path)?.title || scope.label;
-    pages.append(el("strong",{class:"selection-title"},chapter));
-    if (message) {
-      const excerpt = message.text.trim().split(/\n\s*\n/)[0];
-      pages.append(el("blockquote",{class:"book-quote reply-excerpt"},markdown(excerpt.slice(0,160)+(excerpt.length>160?"…":""))));
-    }
-    pages.append(el("div",{class:"paragraphs"},el("label",{},"From",start),el("label",{},"Through",end)),summary);
-    const note = el("textarea",{class:"instructions",rows:"3","aria-label":"Revision instructions",
-      placeholder:"Optional instructions for " + NAMES[writer] + "…"});
-    if (message) {
-      note.value = feedbackNotes.get(message.id) || "";
-      pages.append(note,el("p",{class:"hint"},NAMES[writer] + " will use this reply and the latest draft. Review all changes before accepting."));
-    }
-    const currentTools = !message && !rangeStart && selectionTools(scope,version);
-    let target, proposal;
-    const draft = action(message ? "Draft with " + NAMES[writer] : "Select range",async()=>{
-      if (version !== shared.version || token !== generation)
-        return notice.textContent = "The draft changed. Reopen the range to check the latest text.";
-      if (!message) {
-        journal.close();
-        getSelection().removeAllRanges();
-        choose(target,true);
-        showText();
-        return;
-      }
-      const selected = target;
-      draft.disabled = true;
-      try {
-        const text = "Revise the selected text using this feedback. Reorganize paragraphs as needed and keep what already works." +
-          (note.value.trim() ? "\nAdditional instructions take priority\n" + note.value.trim() : "");
-        await call("-turn",{path:target.path,stamp:target.stamp,at:target.key,proposal:proposal?.id,
-          draft:version,agent:writer,stage:"rewrite",text,feedback:message.id});
-        if (token !== generation || page !== pageId || !journal.open) return;
-        feedbackNotes.delete(message.id);
-        journal.close();
-        choose(selected,true);
-        discuss(writer);
-        stick = true;
-        follow();
-      } catch (error) { notice.textContent = error.message; draft.disabled = false; }
-    },"primary");
-    function update() {
-      const a = items[start.selectedIndex], b = items.find(item=>item.key === end.value);
-      target = !b ? null : a === b ? a : rangeOf(a,b);
-      proposal = pending.get(target?.key);
-      const overlap = message && target && pendingIn(target,proposal);
-      const reversed = b && items.indexOf(a) > items.indexOf(b);
-      summary.textContent = reversed ? "" : !target ? "Or tap the first and last ¶ numbers in the text." : target.label + " · " + count(target.keys.size,"paragraph");
-      if (currentTools) {
-        // Keep the controls in place while the native phone picker closes.
-        // The tools still apply to the original selection until the range is confirmed.
-        currentTools.inert = a !== first || (b || a) !== last;
-        draft.hidden = !b;
-      }
-      notice.textContent = reversed ? "Choose an end after the start." :
-        overlap ? "Review the pending change in " + overlap.book.label + " first, or adjust the range." : "";
-      draft.disabled = !target || !!notice.textContent;
-      if (message) {
-        const review = action("Review pending", () => {
-          if (version !== shared.version || token !== generation)
-            return notice.textContent = "The draft changed. Reopen Use feedback to check the latest text.";
-          feedbackNotes.set(message.id,note.value);
-          journal.close();
-          view(overlap);
-        });
-        controls.replaceChildren(action("Cancel",()=>journal.close()),overlap && !reversed ? review : draft);
-      }
-    }
-    start.onchange = end.onchange = update;
-    update();
-    if (currentTools) {
-      pages.append(el("div",{class:"acts range-options"},draft),currentTools);
-    }
+  // Turn a reply with advice into a change. What is typed already goes along.
+  async function useFeedback(message) {
+    if (room.busy) return toast("Wait for this turn to finish.");
+    const text = input.value.trim(), chat = room.id;
+    try {
+      await call("-send",{comments:[],agent:agent || lastAgent,feedback:message.id,text,seen:seen(message.book.keys)});
+      if (!active() || room.id !== chat) return;
+      if (text && input.value.trim() === text) { input.value = ""; grow(); }
+      stick = true;
+      follow();
+    } catch (error) { toast(error.message); }
   }
 
   function showEdits(container,m,scope = m.book) {
     // Older suggestions only recorded their parent proposal. Follow the actual
     // chain, not the most recent text in a different chat.
     const parent = m.proposal && shared.history.find(p => p.id === m.proposal);
+    const by = m.who === "system" ? parent?.who : m.who;
     for (const [k,text] of Object.entries(m.revisions || {})) {
       if (m.book.at !== scope.at && !scope.keys.includes(k)) continue;
       const prior = m.previous?.[k] ?? parent?.revisions[k] ??
         shared.history.findLast(p => p.who === "system" && p.chat === (m.chat || room.id) &&
           p.ts < m.ts && k in p.revisions)?.revisions[k] ?? blocks.get(k)?.text;
-      const line = el("p",{class:"history-prose"});
+      const line = el("p",{class:"history-prose","data-by":by || ""});
       if (/\n[ \t]*\n/.test(text)) line.append(...prose(text));
       else if (!prior || prior === text) line.append(...typeset(flat(text)));
       else if (!m.book.join && flat(prior) === flat(text)) line.append(changes(prior,text,typeset));
@@ -1069,119 +1012,48 @@ function makeReader() {
 
   async function decide(accept) {
     const m = candidate();
-    // An unsent note belongs to this paragraph, so stay here until it is sent or cleared.
+    // An unsent note is about this change, so stay here until it is sent or cleared.
     advance = input.value.trim() ? null : {id:m.id, index:reviews().indexOf(m)};
     for (const button of $("book-actions").querySelectorAll(".review-main button")) button.disabled = true;
-    try { await call("-decision",{...fields(), accept}); }
+    try {
+      if (m.edits) await call("-review",{changes:[m.id],accept});
+      else await call("-decision",{...fields(), accept});
+      if (m.comments?.length && !accept) toast("Discarded. The comment is open again.");
+    }
     catch (error) { advance = null; toast(error.message); paint(); }
   }
 
-  function canRecover(message) {
-    const current = pending.get(message.book.at);
-    if (current?.id === message.proposal) return true;
-    if (current?.proposal !== message.proposal) return false;
-    const prior = room.messages.find(m => m.id === current.id);
-    if (!prior?.recovered_from) return false;
-    const [a,b] = message.span, [i,j] = prior.span;
-    return a <= i && j <= b && j-i < b-a;
+  // What is on screen, or the paragraphs given, if they are still there. "Here" in a message means these.
+  function seen(keys) {
+    const given = (keys || []).map(k => blocks.get(k) || aliases.get(k)).filter(b => b?.kind === "prose");
+    if (given.length) return [given[0].key,given.at(-1).key];
+    const {top,bottom} = readingArea(), foot = $("book-actions").hidden ? bottom : Math.min(bottom,$("book-actions").getBoundingClientRect().top);
+    const visible = paragraphs.filter(b => {
+      const box = b.node.getBoundingClientRect();
+      return !b.node.hidden && box.bottom > top+8 && box.top < foot-8;
+    });
+    return [(visible[0] || following).key,(visible.at(-1) || following).key];
   }
 
-  function refreshRecovery() {
-    for (const button of $("log").querySelectorAll("[data-recover]")) {
-      const message = room.messages.find(m => m.id === button.dataset.recover);
-      button.hidden = !message || !canRecover(message);
-    }
-  }
-
-  function recoveryButton(message) {
-    const at = message.book.at;
-    const button = action("Preview deletion", async () => {
-      if (input.value.trim() || span) return toast("Finish your note or clear the selection first.");
-      const token = generation;
-      button.disabled = true;
-      try {
-        await call("-recover",{message:message.id,proposal:pending.get(at)?.id});
-        if (token !== generation) return;
-        await sync(true);
-        if (token !== generation || input.value.trim() || span) return;
-        choose(blocks.get(at),true);
-        jumpChange();
-      } catch (error) { toast(error.message); }
-      finally { button.disabled = !!room?.busy; }
-    },"",true);
-    button.dataset.recover = message.id;
-    button.hidden = !canRecover(message);
-    return button;
-  }
-
-  function chooseJoin(scope, version) {
-    showPage("Choose paragraphs to join");
-    const list = el("div",{class:"book-list"});
-    const i = paragraphs.indexOf(scope);
-    const reviews = new Set();
-    const currentReview = pendingIn(scope);
-    if (currentReview) reviews.add(currentReview);
-    function checked(run) {
-      return () => {
-        if (version !== shared.version || scope !== focus || rangeStart)
-          return notice.textContent = "The draft or selection changed. Check the text and try again.";
-        journal.close();
-        getSelection().removeAllRanges();
-        run();
-      };
-    }
-    if (i >= 0 && !currentReview) for (const step of [-1,1]) {
-      const other = paragraphs[i+step], pair = rangeOf(scope,other);
-      if (!pair?.joinable) continue;
-      const overlap = pendingIn(pair);
-      if (overlap) {
-        reviews.add(overlap);
-        continue;
-      }
-      const button = action(el("strong",{},step < 0 ? "Include previous" : "Include next"," · "+other.mark),
-        checked(() => { choose(pair,true); go(pair); }));
-      button.append(el("small",{},...typeset(notation.excerpt(flat(current(other)),85))));
-      list.append(el("div",{class:"book-row"},button));
-    }
-    pages.append(el("strong",{class:"selection-title"},scope.label),
-      el("p",{class:"hint"},list.childElementCount ?
-        "Pick the other paragraph, then send your note again." :
-        reviews.size ? "Review the pending change before joining these paragraphs." :
-        "Select two adjacent paragraphs in the text, then send your note again."),list);
-    for (const m of reviews)
-      list.append(el("div",{class:"book-row"},action("Review pending · "+m.book.label, checked(()=>view(m)))));
-    controls.append(action("Back to text",checked(showText)));
+  // A first read takes the section in view, up to the next heading.
+  function section() {
+    const own = paragraphs.filter(b => b.path === following.path && b.heading === following.heading);
+    return own.length > 1 && rangeOf(own[0],own.at(-1)) || following;
   }
 
   async function send(text, first = false) {
-    if (room.busy || !focus) return;
-    if (rangeStart) throw Error(rangeHint);
-    if (reselect && !first) throw Error(changedNote);
-    if (!agent && !first) return false;
-    const recipient = first ? firstReader() : agent;
-    const stage = first ? "readback" : "rewrite"; // A question is answered without a draft.
-    if (!pinned) choose(focus,true);
-    if (!agent) discuss(recipient);
-    const selected = first ? null : span;
-    // Textarea focus and layout changes can re-emit the browser's old selection.
-    // The pinned range remains available for a retry until the request succeeds.
-    if (selected && article.contains(getSelection().anchorNode)) getSelection().removeAllRanges();
-    const scope = focus, version = shared.version, token = generation;
-    let result;
-    try {
-      result = await call("-turn",{...fields(),agent:recipient,stage,text,span:selected});
-    } catch (error) {
-      if (error.reason !== "join_selection") throw error;
-      if (token === generation && scope === focus && version === shared.version && !journal.open)
-        chooseJoin(scope,version);
-      return false;
+    if (room.busy || !following) return;
+    if (first) {
+      const scope = section(), reader = firstReader();
+      if (!agent) discuss(reader);
+      return call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent:reader});
     }
-    if ((result?.joined || result?.split) && active()) showText();
-    // Consume this selection once. Keep a failed send or a newly selected range intact.
-    if (selected && span === selected) {
-      span = null;
-      paint();
-    }
+    if (!agent) return false;
+    // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
+    const change = candidate(), ids = change ? (change.comments || []).filter(id => room.comments.some(c => c.id === id)) :
+      comments.attached().map(c => c.id);
+    await call("-send",{comments:ids,agent,text,change:change?.id,seen:seen(change && [...focus.keys])});
+    comments.sentOff(ids);
   }
 
   function navigate(b, top = false) {
@@ -1264,7 +1136,7 @@ function makeReader() {
       size = Math.max(-2,Math.min(8,n));
       article.style.setProperty("--adjust",size+"px");
       sample.style.fontSize = getComputedStyle(article).fontSize;
-      go(following || focus);
+      go(following);
       remember();
     };
     sample.style.fontSize = getComputedStyle(article).fontSize;
@@ -1274,7 +1146,8 @@ function makeReader() {
 
   function timeline() {
     // Keep this chat's commentary, plus just the edits and decisions from other chats.
-    return [...room.messages.filter(m => m.book), ...shared.history.filter(m => m.chat !== room.id)]
+    return [...room.messages.filter(m => m.book).flatMap(m => [m,...(m.proposals || []).map(p => ({...m,text:"",proposals:null,...p}))]),
+      ...shared.history.filter(m => m.chat !== room.id)]
       .filter(m => !shared.only || shared.only.includes(m.book.path)) // Another manuscript keeps its own drafts.
       .sort((a,b) => b.ts - a.ts);
   }
@@ -1287,54 +1160,12 @@ function makeReader() {
 
   // Someone who did not write the current wording reads it first.
   function firstReader() {
-    const by = author(candidate() || [...focus.keys].map(k => saved.get(k)).find(Boolean));
+    const by = author([...section().keys].map(k => saved.get(k)).find(Boolean));
     return by ? speakers.find(([,seat]) => seat !== by)[1] : agent || partner;
   }
 
   function origin(m) {
     return m.chat ? overview.threads.find(t => t.id === m.chat)?.title || m.title : room.title;
-  }
-
-  async function restructure(path, options) {
-    const token = generation;
-    try {
-      await call(path,{...fields(), ...options});
-      if (token === generation) {
-        getSelection().removeAllRanges();
-        span = null;
-        journal.close();
-        showText();
-      }
-    } catch (error) {
-      if (token !== generation) return;
-      if (error.reason === "join_selection") chooseJoin(focus,shared.version);
-      else toast(error.message);
-    }
-  }
-
-  function selectionTools(scope, version) {
-    const group = el("div",{class:"selection-tools"});
-    function tool(label, run) {
-      const button = action(label, () => {
-        if (shared.version !== version || focus !== scope || rangeStart)
-          return notice.textContent = "The selection changed. Reopen Selection to check the latest text.";
-        run();
-      },"",true);
-      group.append(button);
-      return button;
-    }
-    if (focus.caption != null) return group; // It stays one paragraph under its figure.
-    if (span && !candidate()?.book.join) {
-      for (const side of ["before","after"])
-        tool("Split " + side + " selection", () => restructure("-split",{span,side}));
-    } else if (!span && !candidate() && focus.kind === "prose") {
-      if (focus.gap) tool("Join with previous paragraph", () => restructure("-join"));
-    } else if (focus.joinable && !candidate()) {
-      tool("Join selected paragraphs", () => restructure("-join"));
-    }
-    if (!span && !candidate() && focus.kind === "prose") tool("Delete paragraph", () => restructure("-delete"));
-    if (group.childElementCount) group.prepend(el("h3",{},"Current · " + scope.label));
-    return group;
   }
 
   function menu() {
@@ -1350,7 +1181,8 @@ function makeReader() {
     controls.append(copy);
     const groups = new Map(["Pending","Accepted","Discussion","Source changed","Earlier"].map(tag=>[tag,[]]));
     const seen = new Set();
-    const destinations = m => m.book.layout ? Object.keys(m.revisions) : m.book.split || [m.book.at];
+    const destinations = m => m.book.at === "comments" || m.edits && !pending.has(m.book.at) ? [] :
+      m.book.layout ? Object.keys(m.revisions) : m.book.split || [m.book.at];
     for (const m of timeline()) for (const key of destinations(m)) {
       // List the new paragraphs instead of marking their superseded range as stale.
       if (m.book.layout) seen.add(m.book.at);
@@ -1371,10 +1203,9 @@ function makeReader() {
         by && by !== room.title ? el("span",{},by) : null, stamp(source.ts));
       const link = action(heading,() => {
         if (!valid || b.deleted) return historyFor(m.book);
+        if (!proposal) return navigate(b);
         journal.close();
-        choose(b,true);
-        if (proposal) jumpChange();
-        else showText();
+        visit(proposal);
       });
       link.title = [label,by,clock(source.ts)].join(" · ");
       // Reflowed paragraphs share one decision. Preview each paragraph's own text.
@@ -1401,7 +1232,8 @@ function makeReader() {
     }
     if (!list.childElementCount) list.append(el("p",{class:"hint"},"Your revisions and discussions will appear here."));
     pages.append(list,el("div",{class:"more-drafts"},
-      action("Change manuscript",() => manuscriptForm(true)), action("Edit a passage",()=>{ journal.close(); openPassage(); })));
+      action("Change manuscript",() => manuscriptForm(true)), action("Edit a passage",()=>{ journal.close(); openPassage(); }),
+      split.matches ? null : action("Leave manuscript",() => { journal.close(); close(); })));
   }
 
   function historyFor(scope) {
@@ -1433,63 +1265,6 @@ function makeReader() {
       pages.append(entry);
     }
     controls.append(action("Back to drafts", () => { menu(); pages.scrollTop = menuScroll; }));
-  }
-
-  function selection() {
-    if (!active()) return;
-    const sel = getSelection();
-    if (sel.isCollapsed || !sel.rangeCount) return;
-    cancelSwipe();
-    const range = sel.getRangeAt(0);
-    const start = range.startContainer;
-    const node = (start.nodeType === 1 ? start : start.parentElement)?.closest(".book-para");
-    if (!node) return;
-    if (lockedRange()) return toast("Range pinned. Use Unpin before selecting words.");
-    if (!node.contains(range.endContainer) || node.classList.contains("show-diff")) {
-      if (span) { span = null; paint(); }
-      toast(node.classList.contains("show-diff") ? "Choose Preview before selecting text." : "Tap the first and last paragraph numbers to select whole paragraphs.");
-      return;
-    }
-    const b = blocks.get(node.dataset.block);
-    const selection = b && notation.selection(node,targetText(b),range);
-    if (selection) {
-      const opening = $("book-excerpt").hidden;
-      const top = opening && range.getBoundingClientRect().top;
-      choose(b,true,selection.span);
-      showBars();
-      // The buttons don't push the text. Move it only if they would cover the words.
-      const covered = opening && $("book-selection").getBoundingClientRect().bottom + 8 - top;
-      if (covered > 0) panel.scrollTop -= covered;
-    }
-  }
-
-  function startRange(b) {
-    // Keep the original selection, preview and unsent note until both endpoints are known.
-    getSelection().removeAllRanges();
-    uncover();
-    mark(focus,false);
-    rangeStart = b;
-    showBars();
-    paint();
-    toast(nextTap);
-  }
-
-  function clearRange() {
-    if (!rangeStart) return;
-    mark(rangeStart,false);
-    rangeStart = null;
-    if ($("send-error").textContent === rangeHint) $("send-error").textContent = "";
-    if ($("toast").textContent === nextTap) $("toast").hidden = true;
-  }
-
-  function cancelRange() {
-    clearRange();
-    paint();
-    track();
-  }
-
-  function lockedRange() {
-    return pinned && !rangeStart && focus.keys.size > 1;
   }
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1527,7 +1302,7 @@ function makeReader() {
       [input,...arriving],
       [$("stop").parentElement,...(agent ? arriving : leaving)],
     ];
-    if (agent) for (const quote of [$("book-context"),$("book-excerpt")]) steps.push([quote,...arriving]);
+    if (agent) steps.push([$("first-read"),...arriving],[$("book-line"),...arriving]);
     if (paged.matches) {
       const move = (node, from, to) => steps.push([node,{transform:"translateX(" + from + "px)"},{transform:"translateX(" + to + "px)"}]);
       for (const node of [header,$("scroll")]) move(node,width,0);
@@ -1586,7 +1361,6 @@ function makeReader() {
     if (!swipe.moving) {
       swipe.moving = true;
       if (swipe.opening) {
-        swipe.pinned = pinned;
         discuss(lastAgent,false);
       }
       morph(dock(),agent,swipe.opening ? 0 : 1);
@@ -1598,10 +1372,6 @@ function makeReader() {
     const chat = start.opening === commit;
     glide(chat ? 1 : 0, () => {
       if (!chat) discuss(null,false);
-      if (start.opening && !commit && !start.pinned) {
-        choose(focus,false);
-        track();
-      }
     });
   }
 
@@ -1615,7 +1385,7 @@ function makeReader() {
     pane.addEventListener("touchstart", e => {
       if (swipe) return cancelSwipe();
       if (motion || !active() || pane !== (agent ? $("scroll") : panel) || e.touches.length !== 1 ||
-          rangeStart || !$("model-panel").hidden || journal.open ||
+          !$("model-panel").hidden || journal.open ||
           e.target.closest("button:not(.book-image),a,summary,input,textarea,select,pre,.table,.tex-preview,.book-wide.pan")) return;
       const {clientX:x,clientY:y,identifier} = e.touches[0];
       if (x < 24 || x > innerWidth-24) return;
@@ -1652,23 +1422,29 @@ function makeReader() {
   }
 
   article.addEventListener("click", e => {
-    const number = e.target.closest(".book-number");
-    const node = number ? number.nextElementSibling : e.target.closest("[data-block]");
-    if (!node || (!number && !getSelection().isCollapsed)) return;
-    const b = blocks.get(node.dataset.block);
-    if (!b.keys.size) return toast("This section has no editable text.");
-    if (rangeStart || (e.shiftKey && pinned && focus.kind === "prose")) {
-      if (b === rangeStart) return cancelRange();
-      const group = rangeOf(rangeStart || focus,b);
-      if (!group) return toast("Tap a different paragraph in the same chapter.");
-      return choose(group,true);
+    if (!getSelection().isCollapsed) return;
+    const node = e.target.closest(".book-para"), comment = node && comments.at(e.clientX,e.clientY,node);
+    if (comment) {
+      const change = pending.get("comment:" + comment.change);
+      return comment.state === "changed" && change ? visit(change) : comments.open(comment);
     }
-    if (number) return startRange(b);
-    if (lockedRange()) return toast("Range pinned. Use Unpin or tap a paragraph number to select a new range.");
-    choose(b,true);
-    showBars();
+    // A tap elsewhere in the text puts the review away. The change keeps waiting.
+    if (focus && !focus.keys.has(node?.dataset.block)) choose(null);
   });
-  document.addEventListener("selectionchange",selection);
+  const comments = makeComments({active,locate,paragraphs,visit,split,still,call,
+    inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
+    change:id => pending.get("comment:" + id),
+    // The message is about something else for now: a first read, or a change under review.
+    aside:() => firstRead || !!candidate(),
+    release() { firstRead = false; drawFirstRead(); choose(null); },
+    show(b, spot) {
+      uncover();
+      if (!spot) return go(b);
+      const area = readingArea();
+      if (spot.top < area.top+20 || spot.bottom > area.bottom-90) panel.scrollTop += spot.top - area.top - Math.min(area.line,area.height*.3);
+    },
+    redraw() { context(); composer(); }});
+  document.addEventListener("selectionchange",() => { if (active() && !getSelection().isCollapsed) cancelSwipe(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(true); });
   $("book-strip").onclick = showBars;
   panel.addEventListener("scroll", () => {
@@ -1690,24 +1466,8 @@ function makeReader() {
       if (input.value) grow();
     }
   }).observe(input);
-  input.addEventListener("focus", () => { if (active() && !pinned && !rangeStart) choose(focus,true); });
-  $("book-pin").onclick = () => {
-    if (rangeStart) return cancelRange();
-    if (pinned) {
-      uncover();
-      getSelection().removeAllRanges();
-      choose(following || focus,false);
-      track();
-    } else choose(focus,true);
-  };
-  $("book-back").onclick = showText;
   $("chat-hide").onclick = () => active() ? discuss(null) : open(false);
-  $("chat-show").onclick = () => rangeStart ? toast(rangeHint) : discuss(lastAgent);
-  $("book-clear-span").onclick = () => {
-    getSelection().removeAllRanges();
-    span = null;
-    paint();
-  };
+  $("chat-show").onclick = () => discuss(lastAgent);
   document.addEventListener("pointerdown",event => {
     if ($("book-switch") && !event.target.closest("#book-switch, #book-model")) unfold(false);
   });
@@ -1716,7 +1476,6 @@ function makeReader() {
   document.querySelector(".buttons").addEventListener("mousedown",event => {
     if (event.target.closest("#book-switch, #book-model")) event.preventDefault();
   });
-  $("book-range").onclick = () => reviseRange();
   $("book-index").onclick = index;
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;
@@ -1724,7 +1483,8 @@ function makeReader() {
   $("book-exit").onclick = () => close();
   for (const [button,seat] of speakers) {
     button.append(face(seat));
-    button.onclick = () => rangeStart ? toast(rangeHint) : discuss(seat);
+    button.onclick = () => discuss(seat);
   }
-  return {open,close,arrange,sync,review,composer,send,addRevision,showDecisions,reviseRange,quotation,recoveryButton,refreshRecovery};
+  return {open,close,arrange,sync,review,composer,send,addRevision,answers,showDecisions,useFeedback,quoted,firstReader,comments,
+    section:() => typeset((following.heading || following).title || shortLabel(following)), ready:() => active() && !!agent && comments.attached().length > 0};
 }

@@ -36,11 +36,14 @@
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-6.5 6.5M10 20H4v-6m0 6 6.5-6.5"/></symbol>
   <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 5 3 12l7 7M3 12h10a8 8 0 0 1 8 8"/></symbol>
   <symbol id="i-feedback" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6V3.5h5V6M6.5 6.5 7.5 20.5h9l1-14M10.3 10.5v6M13.7 10.5v6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.7 4.7L19 7.5"/></symbol>
   <symbol id="i-summary" viewBox="0 0 24 24"><path d="M15 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0ZM21.5 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0Z"/></symbol>
   <symbol id="i-plan" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 12h8M8 16h5"/></symbol>
   <symbol id="i-report" viewBox="0 0 24 24"><path d="M4 3v16a1 1 0 0 0 1 1h16M9 15v-4m5 4V5m5 10V8"/></symbol>
   <symbol id="i-approved" viewBox="0 0 24 24"><path d="M21.25 12a9.25 9.25 0 1 1-18.5 0 9.25 9.25 0 1 1 18.5 0Zm-13.25 0 2.7 2.7 5.5-5.5"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"/></symbol>
+  <symbol id="i-read" viewBox="0 0 24 24"><path d="M12 6.5c-2-1.5-5-2-8.5-2V18c3.5 0 6.5.5 8.5 2 2-1.5 5-2 8.5-2V4.5c-3.5 0-6.5.5-8.5 2ZM12 6.5V20"/></symbol>
   <symbol id="i-models" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h13m4 0h1M3 18h9m4 0h5M8 4v4M16 10v4M12 16v4"/></symbol>
   <symbol id="i-debate" viewBox="0 0 24 24"><path d="M3 4h13v10H9l-4.5 3.5V14H3ZM19.5 8H21v10h-2v2.5L15.5 18H12"/></symbol>
   <symbol id="i-delegate" viewBox="0 0 24 24"><path d="M5 19 19 5M8 5h11v11"/></symbol>
@@ -73,26 +76,14 @@
       <button type="button" id="menu" class="menu" aria-label="Projects and chats" title="Show or hide the sidebar" aria-expanded="true" aria-controls="side-content">
         <svg class="table-art" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
           <defs>
-            <!-- The solid arcs and their illuminated edges share the app-icon.svg path. -->
+            <!-- The three arcs share the app-icon.svg path. -->
             <path id="table-arc" d="M50 9.5 A40.5 40.5 0 0 1 88.2752 63.2386
                                     A11.65 11.65 0 0 0 70.7682 55.5615
                                     A21.5 21.5 0 0 0 50 28.5 A9.5 9.5 0 0 1 50 9.5Z"/>
-            <filter id="rim-blue" x="-40%" y="-40%" width="180%" height="180%">
-              <feDropShadow dx="0" dy="0" stdDeviation="1.25" flood-color="#0083fd" flood-opacity=".5"/>
-            </filter>
-            <filter id="rim-orange" x="-40%" y="-40%" width="180%" height="180%">
-              <feDropShadow dx="0" dy="0" stdDeviation="1.25" flood-color="#ff710b" flood-opacity=".5"/>
-            </filter>
           </defs>
-          <g class="blue" data-seat="gpt">
-            <use href="#table-arc"/>
-            <use href="#table-arc" class="rim" filter="url(#rim-blue)"/>
-          </g>
+          <use href="#table-arc" class="blue"/>
           <use href="#table-arc" class="violet" transform="rotate(120 50 50)"/>
-          <g class="orange" data-seat="__partner__" transform="rotate(240 50 50)">
-            <use href="#table-arc"/>
-            <use href="#table-arc" class="rim" filter="url(#rim-orange)"/>
-          </g>
+          <use href="#table-arc" class="orange" transform="rotate(240 50 50)"/>
         </svg>
       </button>
     </header>
@@ -133,6 +124,7 @@
         <div id="chat-menu" role="menu" aria-label="Chat" hidden>
           <button type="button" role="menuitem" id="chat-rename">Rename</button>
           <button type="button" role="menuitem" id="chat-save">Save as Markdown</button>
+          <button type="button" role="menuitem" id="chat-leave" hidden>Leave manuscript</button>
         </div>
       </div>
       <button id="plans" class="top-icon" type="button" aria-haspopup="dialog" hidden>
@@ -155,18 +147,6 @@
       <button id="book-exit" type="button" aria-label="Close manuscript" title="Close manuscript"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
 
-    <div id="book-selection" role="group" aria-label="Reading position and selection">
-      <button type="button" id="book-back"></button>
-      <div class="book-options">
-        <button type="button" id="book-range" aria-haspopup="dialog" title="Choose a range or work with this selection">Selection</button>
-        <button type="button" id="book-pin"></button>
-      </div>
-      <div id="book-excerpt" hidden>
-        <span></span>
-        <svg class="icon" aria-hidden="true"><use href="#i-quote"/></svg>
-        <button type="button" id="book-clear-span" aria-label="Clear selected words" title="Clear selected words"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
-    </div>
     <button type="button" id="book-strip" aria-label="Show reading controls"><span></span><i></i></button>
     <article id="book" tabindex="0" aria-label="Manuscript reader"><div id="book-pages"></div></article>
     <aside id="paper" aria-label="Manuscript" hidden>
@@ -188,6 +168,7 @@
       <div id="empty" class="empty"></div>
       <div id="log" class="log" role="log" aria-live="off"></div>
     </div>
+    <div id="comment-box" role="group" aria-label="Comment" hidden></div>
     <div id="book-split" role="separator" tabindex="0" aria-label="Resize text and chat" title="Drag to resize. Double-click to reset"></div>
 
     <form id="composer" class="composer" hidden>
@@ -208,7 +189,15 @@
         <div id="model-fields"></div>
       </section>
       <div id="reply-preview" aria-live="polite" hidden></div>
-      <div id="book-context"></div>
+      <section id="comment-list" class="model-panel" aria-label="Comments" hidden></section>
+      <div id="first-read" role="group" hidden>
+        <span></span><strong>First read</strong><span id="first-note"></span>
+        <button type="button" id="first-drop" aria-label="Cancel first read" title="Cancel first read"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="book-line">
+        <button type="button" id="book-notes" aria-controls="comment-list" aria-expanded="false" hidden></button>
+        <div id="book-context"></div>
+      </div>
       <div id="paper-options" hidden>
         <select id="paper-role" aria-label="Writing role">
           <option value="rewrite:gpt">GPT · Revise</option>
@@ -216,13 +205,13 @@
           <option value="rewrite:__partner__">__Partner__ · Revise</option>
           <option value="guidance:gpt">GPT · Review</option>
         </select>
-        <button type="button" id="first-read" title="Only the current text, without your notes or chat history"></button>
         <button type="button" id="paper-scope" title="Clear selection" hidden></button>
       </div>
       <div class="compose-line">
         <button type="button" class="book-agent __partner__" id="book-left" aria-label="Chat with __Partner__" title="Chat with __Partner__"></button>
         <div class="entry">
           <ul id="mention" role="listbox" aria-label="Suggestions" hidden></ul>
+          <span id="first-hint" hidden>Text only, no notes</span>
           <textarea id="text" rows="1" aria-label="Message" placeholder="Message · / for commands" aria-controls="mention" aria-autocomplete="list"></textarea>
           <div class="buttons">
             <button id="stop" type="button" aria-label="Stop" title="Stop" hidden>
@@ -286,13 +275,13 @@
       <button type="button" class="link" id="photo-choose">Choose photo</button>
       <button type="button" class="link" id="photo-remove" hidden>Remove</button>
     </div>
-    <label class="pulse-option"><input id="logo-pulse" type="checkbox"> Pulse logo on this device</label>
     <p id="profile-error" class="problem" role="alert"></p>
     <div class="profile-actions"><button type="button" id="profile-cancel">Cancel</button><button class="primary">Save</button></div>
   </form>
 </dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="/math.js"></script>
+<script src="/comments.js"></script>
 <script src="/reader.js"></script>
 <script src="/app.js"></script>
 </body>

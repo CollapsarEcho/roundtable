@@ -1,0 +1,408 @@
+"""Comments on a manuscript. The author marks any words and says what is wrong with them.
+A model reads all comments at once, finds the places to change, and names the comment behind each change."""
+import json
+import re
+import uuid
+
+import manuscript
+import passage
+
+TEXT, QUOTE, PARTS, MOST, MATERIAL = 4000, 60_000, 80, 200, 400_000
+AT = "comment:"  # A change answers a comment, not a paragraph, so this is what it is filed under.
+UNFIT = "The change did not fit the text. The comment is open again."
+
+
+def checked(project, body):
+    """A comment from the reader, with one part for each paragraph it touches."""
+    text, path, parts = body.get("text"), body.get("path"), body.get("parts")
+    if not isinstance(text, str) or not text.strip() or len(text) > TEXT or "\0" in text:
+        raise ValueError(f"Write 1–{TEXT:,} characters.")
+    if path not in manuscript.contents(project):
+        raise ValueError("Choose text in the open manuscript.")
+    good = isinstance(parts, list) and 0 < len(parts) <= PARTS and all(
+        isinstance(p, dict) and isinstance(p.get("key"), str) and len(p["key"]) <= 80
+        and isinstance(p.get("text"), str) and p["text"].strip()
+        and isinstance(p.get("span"), list) and len(p["span"]) == 2 and all(type(n) is int for n in p["span"])
+        and 0 <= p["span"][0] < p["span"][1] for p in parts)
+    if not good or sum(len(p["text"]) for p in parts) > QUOTE:
+        raise ValueError("Select a shorter piece of text.")
+    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text")} for p in parts])
+
+
+def nearest(text, words, at):
+    """Where these words stand now. Several equal places: the one closest to where they were."""
+    spots = [m.start() for m in re.finditer("(?=" + re.escape(words) + ")", text)] if words else []
+    return min(spots, key=lambda n: abs(n - at)) if spots else None
+
+
+class Text:
+    """The manuscript as the reader shows it, with accepted edits and without suggestions."""
+    def __init__(self, project, drafts, chapters=None):
+        self.saved, pending = drafts.state()
+        self.chapters = chapters or manuscript.reader_chapters(project, drafts)
+        self.pending = {m["id"]: m for m in manuscript.in_view(project, pending).values() if m.get("edits")}
+        self.blocks, self.aliases = {}, {}
+        for ch in self.chapters:
+            for b in ch["blocks"]:
+                # A suggested join shows one paragraph where there are still two.
+                if b["kind"] != "prose" or b.get("deleted") or "baseline" in b:
+                    continue
+                self.blocks[b["key"]] = (ch, b)
+                for key in b.get("aliases", []):
+                    self.aliases.setdefault(key, b["key"])
+
+    def words(self, key):
+        return self.saved[key]["revisions"][key] if key in self.saved else self.blocks[key][1]["text"]
+
+    def order(self, key):
+        return list(self.blocks).index(key)
+
+    def find(self, path, key, wanted):
+        """The paragraph with this key, or the only one in the file that has all these words."""
+        key = key if key in self.blocks else self.aliases.get(key)
+        if key and all(w in self.words(key) for w in wanted):
+            return key
+        others = [k for k, (ch, _) in self.blocks.items() if ch["path"] == path and all(w in self.words(k) for w in wanted)]
+        return others[0] if len(others) == 1 else None
+
+    def fit(self, change):
+        """The changed paragraphs on today's text, or None once the words to change are gone."""
+        groups, result = {}, {}
+        for edit in change["edits"]:
+            groups.setdefault((edit["path"], edit["key"]), []).append(edit)
+        for (path, key), edits in groups.items():
+            here = self.find(path, key, [e["old"] for e in edits])
+            text = here and replaced(self.words(here), edits)
+            if text is None or here in result:
+                return None
+            result[here] = text
+        return {k: result[k] for k in sorted(result, key=self.order)}
+
+    def fitted(self):
+        """Waiting changes that still fit, in reading order."""
+        found = {i: fit for i, m in self.pending.items() if (fit := self.fit(m))}
+        return dict(sorted(found.items(), key=lambda item: self.order(next(iter(item[1])))))
+
+
+def replaced(text, edits):
+    spots = []
+    for e in edits:
+        a = nearest(text, e["old"], e["at"])
+        if a is None:
+            return None
+        spots.append((a, a + len(e["old"]), e["new"]))
+    spots.sort()
+    if any(b > c for (_, b, _), (c, _, _) in zip(spots, spots[1:])):
+        return None
+    for a, b, new in reversed(spots):
+        text = text[:a] + new + text[b:] if new.strip() else passage._delete_selection(text, a, b)
+    return text if text.strip() else ""
+
+
+def back(comment):
+    """What a sent comment returns to when nothing new came of it: an earlier change may still wait."""
+    return "changed" if comment.get("back") == "changed" else "open"
+
+
+def reviewable(project, drafts):
+    """All suggestions the author can still decide on."""
+    found = manuscript.reviewable(project, drafts)
+    if any(m.get("edits") for m in drafts.state()[1].values()):
+        try:
+            text = Text(project, drafts)
+            found += [text.pending[i] for i in text.fitted()]
+        except (OSError, ValueError):
+            pass
+    return found
+
+
+def place(text, comment):
+    """The paragraphs of a comment today, and whether its words are still there."""
+    keys, intact = [], True
+    for part in comment["parts"]:
+        key = text.find(comment["path"], part["key"], [part["text"]])
+        if not key:
+            intact = False
+            key = part["key"] if part["key"] in text.blocks else text.aliases.get(part["key"])
+        if key and key not in keys:
+            keys.append(key)
+    return keys, intact
+
+
+def label(text, keys, path):
+    if not keys:
+        return path
+    (ch, b), (end, last) = text.blocks[keys[0]], text.blocks[keys[-1]]
+    name = lambda ch, b: b.get("section", ch["title"]) + " · " + manuscript.mark(b)
+    return name(ch, b) + ("" if last is b else "–" + manuscript.mark(last) if end is ch else " – " + name(end, last))
+
+
+def ours(message):
+    """Comments, or a message about the text without any, and the answers to both."""
+    return (message.get("book") or {}).get("at") == "comments"
+
+
+def on_screen(text, seen):
+    """The first and last paragraph the author sees while writing a message, and their files. They stand for "here"."""
+    keys = [k if k in text.blocks else text.aliases.get(k) for k in seen] if isinstance(seen, list) and len(seen) == 2 else []
+    keys = [k for k in keys if k]
+    if not keys:
+        raise ValueError("The text changed. Open the manuscript again.")
+    keys = sorted(set(keys), key=text.order)
+    first, last = (text.chapters.index(text.blocks[k][0]) for k in (keys[0], keys[-1]))
+    return keys, {ch["path"] for ch in text.chapters[first:last+1]}
+
+
+def prepare(project, chosen, drafts, message=None):
+    """Everything one turn needs: numbered comments, and the open text of every file that has one.
+    A message without comments counts as one comment on the files in view."""
+    text = Text(project, drafts)
+    files = {ch["path"] for ch in text.chapters}
+    if any(c["path"] not in files for c in chosen):
+        raise ValueError("Open the manuscript these comments belong to.")
+    placed, open_files = [(c, *place(text, c)) for c in chosen], {c["path"] for c in chosen}
+    if not chosen:
+        seen, open_files = on_screen(text, message.get("seen"))
+        placed = [(dict(id=None, text=message["text"], path=text.blocks[seen[0]][0]["path"], parts=[]), seen, True)]
+    paths = [ch["path"] for ch in text.chapters]
+    placed.sort(key=lambda item: (paths.index(item[0]["path"]), text.order(item[1][0]) if item[1] else -1,
+                                  item[0]["parts"][0]["span"][0] if item[0]["parts"] else 0))
+    listed, notes = [], []
+    # One line of numbers runs through all files, so a place never needs its file name.
+    numbers, pages = {}, []
+    for ch in text.chapters:
+        if ch["path"] not in open_files:
+            continue
+        page = ["===== " + ch["path"]]
+        for b in ch["blocks"]:
+            if b["key"] in text.blocks:
+                numbers[b["key"]] = len(numbers) + 1
+                page.append(f"[P{len(numbers)}] " + (f"Caption of {b['number']}" if "caption" in b else manuscript.mark(b)) + "\n" + text.words(b["key"]))
+            elif b["kind"] == "heading":
+                page.append("# " + b["title"])
+            elif b["kind"] == "tex" and len(b["text"]) <= 1500:
+                page.append("(Read-only)\n" + b["text"])
+        pages.append("\n\n".join(page))
+    if sum(map(len, pages)) > MATERIAL:
+        raise ValueError("This is too much text for one turn. Send the comments of one chapter at a time.")
+    # What the author already turned down, or has not decided, tells the model what was missing.
+    earlier = {i: m for m in drafts.records if m.get("edits") for i in m["comments"]}
+    follows = message and next((m for m in drafts.state()[1].values() if m["id"] == message.get("change")), None)
+    if follows:
+        earlier[None] = follows
+    for n, (c, keys, intact) in enumerate(placed, 1):
+        places = [numbers[k] for k in keys]
+        if not c["id"]:
+            note = [f"## C{n} · the message below", "On the author's screen: P" + "–P".join(map(str, places))]
+            if message.get("feedback"):
+                note += ["The author wants this earlier reply put into the text:", message["feedback"]]
+            notes.append("\n".join(note + tried(earlier.get(None))))
+            continue
+        quote = "\n\n".join(p["text"] for p in c["parts"])
+        listed.append(dict(id=c["id"], text=c["text"], quote=quote[:600], label=label(text, keys, c["path"]),
+                           at=keys[0] if keys else None))
+        shown = quote if len(quote) <= 1600 else quote[:900] + "\n[…]\n" + quote[-600:]
+        note = [f"## C{n} · " + ("P" + str(places[0]) + (f"–P{places[-1]}" if len(places) > 1 else "") if places else c["path"]),
+                "Marked text" + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", c["text"]]
+        notes.append("\n".join(note + tried(earlier.get(c["id"]))))
+    count = len(listed)
+    keys = list(dict.fromkeys(k for _, found, _ in placed for k in found))
+    book = dict(path=placed[0][0]["path"], stamp=next(ch["stamp"] for ch in text.chapters if ch["path"] == placed[0][0]["path"]),
+                at="comments", keys=keys, label=f"{count} comment" + "s" * (count > 1) if count else label(text, keys, ""))
+    extra = dict(asked=[{k: c[k] for k in ("id", "text")} for c, _, _ in placed], notes="\n\n".join(notes), pages="\n\n".join(pages), places={n: k for k, n in numbers.items()},
+                 paths={k: text.blocks[k][0]["path"] for k in numbers}, words={k: text.words(k) for k in numbers},
+                 stamps={ch["path"]: ch["stamp"] for ch in text.chapters},
+                 marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
+                 labels={k: label(text, [k], "") for k in numbers},
+                 captions=[k for k in numbers if "caption" in text.blocks[k][1]])
+    return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
+                **({"follows": follows["id"]} if follows else {}))
+
+
+def tried(change):
+    """An earlier suggestion for the same request."""
+    if not change:
+        return []
+    edits = [f"- {e['old']}\n+ {e['new'] or '(deleted)'}" for e in change["edits"]] if change.get("edits") else [
+        "+ " + (t or "(deleted)") for t in change["revisions"].values()]
+    return ["Earlier suggestion, not accepted:", *edits]
+
+
+FORMAT = """If anything changes, end your reply with exactly one ```edits block. It lists every replacement like this:
+```edits
+[C1 P12]
+<<<<<<<
+the exact words now in P12
+=======
+the words that replace them
+>>>>>>>
+[C2+C3 P4]
+<<<<<<<
+...
+=======
+...
+>>>>>>>
+```
+Each header names the comment and the paragraph. One comment may have any number of replacements in any listed paragraph. \
+Copy the original words character by character, including TeX, long enough to occur only once in that paragraph, and otherwise \
+short. Replacements never overlap. When two comments need the same words changed, use one replacement and name both, as in \
+[C2+C3 P4]. The author accepts or rejects all replacements of a comment together, so each comment must work on its own. \
+To insert, repeat the neighbouring words. To delete, leave the lower half empty. To delete a paragraph, copy all of it. \
+To split one, put a blank line in the lower half. To move text, delete it in one place and insert it in the other. \
+Headings, read-only parts and layout commands stay as they are."""
+
+
+def said(m):
+    """A message with its comments, for the history a model reads."""
+    notes = [f"C{n}. {one(c['quote'], 160)}: {c['text'][:600]}" for n, c in enumerate(m.get("comments", []), 1)]
+    return "\n".join([m["text"][:2500], *notes])
+
+
+def one(text, limit):
+    text = " ".join(text.split())
+    return "“" + (text if len(text) <= limit else text[:limit] + "…") + "”"
+
+
+def prompt(messages, request, reading, names, agent):
+    history = [[names.get(m["who"], "Author" if m["who"] == "user" else "Roundtable"), m["book"]["label"], said(m)]
+               for m in messages[:-1] if m.get("book") and m["who"] != "system" and m.get("status", "ok") == "ok"][-8:]
+    listed = bool(request.get("comments"))
+    task = (" The author marked words in the text and wrote a comment about each. Read all comments first, then work through "
+            "them. Decide how far each one reaches: a word, a sentence, or several places, such as a term used throughout. "
+            "Make every change it needs and no other change. When a comment only asks something, answer it and change nothing. "
+            "Reply with one short line for each comment that starts with its number in bold, such as **1.**, and says what you "
+            "changed or answers the question.") if listed else (
+            " The author writes to you while reading. Decide how far the message reaches: a sentence, a paragraph, a section "
+            "or everything given. If another file needs the same change, name it. “Here” and “this” mean what is on the author's screen. Questions, critiques, checks and "
+            "comparisons get a direct answer and no edits. Change the text only on explicit request, including requests to "
+            "shorten, rephrase or change tone. If unclear, discuss the issue and end with one sentence that suggests a change. "
+            "Make every change the request needs and no other change, all under C1. Say briefly what you changed.")
+    return "\n\n".join([
+        f"You are {names[agent]}, revising a manuscript in Roundtable." + passage.REVIEW_RULES + task +
+        " Preserve citation keys, LaTeX commands, numbers, conditions and strength of evidence unless the author asks about them.",
+        FORMAT,
+        "Shared discussion (chronological)\n" + json.dumps(history, ensure_ascii=False),
+        "The text. P numbers are only for your replacements. When you mention a place, use its ¶ number and its section, "
+        "which the author sees too.\n\n" + reading["pages"],
+        ("The comments\n\n" if listed else "The request\n\n") + reading["notes"],
+        "Current author request\n" + request["text"]])
+
+
+HEADER = re.compile(r"(?m)^\[C(\d+(?:[ ]*[+,][ ]*C?\d+)*)[ ]+P(\d+)\][ \t]*\n")
+PAIR = re.compile(r"(?ms)^<{5,}[^\n]*\n(.*?)^={5,}[ \t]*\n(.*?)^>{5,}[^\n]*(?:\n|\Z)")
+KEPT = r"\\(?:par\s*\\endgroup|noindent|label\{[^{}]*\}|textbf\{Part\s)"
+
+
+def exact(text, words, near):
+    """Find the original words. A model may rewrap lines, so any run of white space matches any other."""
+    if words in text:
+        spots = [m.start() for m in re.finditer("(?=" + re.escape(words) + ")", text)]
+        found = [(a, words) for a in spots]
+    else:
+        found = [(m.start(), m[0]) for m in re.finditer(r"\s+".join(map(re.escape, words.split())), text)] if words.split() else []
+    if len(found) > 1 and near:  # The marked place decides between equal ones.
+        found = [f for f in found if f[0] < near[1] and f[0] + len(f[1]) > near[0]]
+    return found[0] if len(found) == 1 else None
+
+
+def allowed(before, after, caption):
+    parts = manuscript.fragments(after)
+    if re.findall(KEPT, before) != re.findall(KEPT, after):
+        return False
+    if not after:
+        return not caption and not manuscript.RECORD.match(before) and not re.search(
+            r"\\(?:begingroup\b|(?:par|endgroup|end\{[^{}]*\}|\\)\s*\Z)", before)
+    return max(map(len, parts)) <= passage.LIMIT and (
+        len(parts) == len(manuscript.fragments(before)) or not caption and manuscript.safe_fragments(parts))
+
+
+def revision(reply, reading):
+    """Split a reply into its text, one change per comment, and what became of each comment."""
+    asked = reading["asked"]
+    numbers = range(1, len(asked) + 1)
+    result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **found.get(n, {})} for n, c in enumerate(asked, 1)]
+    text, mark, block = reply.replace("\r\n", "\n").partition("```edits")
+    if not mark:
+        return reply.strip(), [], result({})
+    body = re.fullmatch(r"(?s)[ \t]*\n(.*?)\n?```\s*", block)
+    head, *entries = HEADER.split(body[1]) if body else [block]
+    if not entries:
+        return text.strip(), [], result({n: dict(note=UNFIT) for n in numbers} if head.strip() else {})
+    # Comments that share a replacement are decided together.
+    owner = {n: n for n in numbers}
+    edits, bad = [], set()
+    for names, number, content in zip(entries[::3], entries[1::3], entries[2::3]):
+        who = [int(n) for n in re.findall(r"\d+", names) if int(n) in owner]
+        if not who:
+            continue
+        for n in who[1:]:
+            old, new = owner[n], owner[who[0]]
+            owner = {k: new if v == old else v for k, v in owner.items()}
+        key = reading["places"].get(int(number))
+        pairs = PAIR.findall(content)
+        if not key or not pairs or PAIR.sub("", content).strip():
+            bad.add(who[0])
+            continue
+        for old, new in pairs:
+            old, new = old.strip("\n"), new.strip("\n")
+            near = next((reading["marked"][n][key] for n in who if key in reading["marked"][n]), None)
+            spot = exact(reading["words"][key], old, near)
+            if not spot:
+                bad.add(who[0])
+            elif spot[1] != new:
+                edits.append((who[0], dict(path=reading["paths"][key], key=key, at=spot[0], old=spot[1], new=new)))
+    changes, outcome = [], {}
+    for group in dict.fromkeys(owner.values()):
+        members = [n for n in numbers if owner[n] == group]
+        mine = [e for n, e in edits if owner[n] == group]
+        failed = any(owner[n] == group for n in bad)
+        after = {}
+        for key in dict.fromkeys(e["key"] for e in mine):
+            before = reading["words"][key]
+            after[key] = replaced(before, [e for e in mine if e["key"] == key])
+            if after[key] is None or not allowed(before, after[key], key in reading["captions"]):
+                failed = True
+        if failed or not mine:
+            outcome.update({n: dict(note=UNFIT) if failed else {} for n in members})
+            continue
+        keys = sorted(after, key=list(reading["words"]).index)
+        ident = uuid.uuid4().hex[:12]
+        name = reading["labels"][keys[0]] + (f" +{len(keys)-1}" if len(keys) > 1 else "")
+        path = reading["paths"][keys[0]]
+        changes.append(dict(id=ident, comments=[i for n in members if (i := asked[n-1]["id"])], edits=mine,
+                            asked="\n".join(asked[n-1]["text"] for n in members),
+                            book=dict(path=path, stamp=reading["stamps"][path], at=AT + ident, keys=keys, label=name),
+                            previous={k: reading["words"][k] for k in keys}, revisions={k: after[k] for k in keys}))
+        outcome.update({n: dict(change=ident) for n in members})
+    return text.strip(), changes, result(outcome)
+
+
+def decide(project, ident, accept, drafts):
+    """One decision on everything a comment changed. Each file gets its own record."""
+    change = drafts.state()[1].get(AT + str(ident))
+    if not change or type(accept) is not bool:
+        raise ValueError("This change was already decided.")
+    name = change["book"]["label"]
+    if not accept:
+        return change, [dict(book=dict(change["book"], keys=[], layout=[]), writing="decision", proposal=change["id"],
+                             revisions={}, previous={}, text=name + " · Kept current text")]
+    text = Text(project, drafts)
+    fit = text.fit(change)
+    if not fit:
+        raise ValueError("The text of this change is different now. Discard it and send the comment again.")
+    records = {}
+    for key, after in fit.items():
+        ch = text.blocks[key][0]
+        record = records.setdefault(ch["path"], dict(
+            book=dict(path=ch["path"], stamp=ch["stamp"], at=AT + change["id"], keys=[], layout=[], label=name),
+            writing="decision", proposal=change["id"], revisions={}, previous={}, text=name + " · Revision accepted"))
+        record["book"]["keys"].append(key)
+        record["previous"][key] = text.words(key)
+        parts = manuscript.fragments(after)
+        if len(parts) == 1:
+            record["revisions"][key] = after
+            continue
+        split = [manuscript.digest(f"{key}\0{change['id']}\0{n}") for n in range(len(parts))]
+        record["book"]["layout"].append(dict(path=ch["path"], at=key, split=split))
+        record["revisions"].update(zip(split, parts))
+    return change, list(records.values())

@@ -325,5 +325,32 @@ const notation = (() => {
     const start = [...rawText(prefix.cloneContents())].length;
     return {span:[start,start+[...text].length],text};
   }
-  return {load,configure,reference,formula,styled,inline,parts,sourceSummary,excerpt,words,styleDiff,render,selection};
+
+  // The way back: from a place in the TeX source to the same words on the page. Formulae count as a whole.
+  function range(container, source, [from,to]) {
+    if (rawText(container.cloneNode(true)) !== source) return null;
+    const found = document.createRange();
+    let at = 0, started = false, done = false;
+    (function visit(parent) {
+      for (const node of parent.childNodes) {
+        if (done) return;
+        const tex = node.nodeType === 1 ? node.getAttribute("data-tex") : null;
+        if (node.nodeType === 1 && tex == null) { visit(node); continue; }
+        const size = tex == null ? node.length : tex.length;
+        if (!started && at+size > from) {
+          started = true;
+          if (tex == null) found.setStart(node,from-at);
+          else found.setStartBefore(node);
+        }
+        if (started && at+size >= to) {
+          done = true;
+          if (tex == null) found.setEnd(node,to-at);
+          else found.setEndAfter(node);
+        }
+        at += size;
+      }
+    })(container);
+    return done ? found : null;
+  }
+  return {load,configure,reference,formula,styled,inline,parts,sourceSummary,excerpt,words,styleDiff,render,selection,range};
 })();

@@ -526,7 +526,6 @@ function openThread(id, pending = false) {
   $("paper-expand").setAttribute("aria-pressed","false");
   $("paper-expand").setAttribute("aria-label","Expand passage");
   $("paper").hidden = true;
-  drawSeats();
   $("log").replaceChildren();
   $("composer").hidden = $("plans").hidden = $("empty").hidden = true;
   $("send").disabled = true;
@@ -618,6 +617,9 @@ function receive(event, landing = false) {
       if (room.has_book && localFlag("book-" + room.id)) book.open();
       else $("text").focus();
     }
+  } else if (event.type === "comments") {
+    room.comments = event.comments;
+    if (currentMode === "book") book.comments.draw();
   } else if (event.type === "draft") {
     room.draft_version = event.version;
     if (currentMode === "book") book.sync();
@@ -706,6 +708,7 @@ function receive(event, landing = false) {
 /* Rename in place. Enter or blur saves the title. Escape cancels. */
 function chatMenu(open) {
   $("chat-menu").hidden = !open;
+  $("chat-leave").hidden = currentMode !== "book";
   $("title").setAttribute("aria-expanded",String(!!open));
 }
 
@@ -1340,14 +1343,6 @@ function updateFavicon() {
 lightTheme.addEventListener("change", updateFavicon);
 updateFavicon();
 
-function drawSeats() {
-  const menu = $("menu");
-  menu.querySelectorAll("[data-seat]").forEach((arc) => {
-    arc.classList.toggle("on", !!room?.live[arc.dataset.seat]);
-  });
-  menu.classList.toggle("thinking", !!menu.querySelector(".on"));
-}
-
 // Use the stage to label older records in English.
 function labelOf({ stage, label, version, proposal }) {
   if (["rewrite","readback","guidance"].includes(stage))
@@ -1449,12 +1444,11 @@ function turnCard(message) {
   const foot = card.querySelector(".foot");
   if (message.status === "error") card.classList.add("error");
   if (message.book && message.status === "ok") {
-    if (message.revisions) {
-      book.addRevision(foot,message);
-      if (message.recovered_from) book.refreshRecovery();
-    } else if (message.retry_deletion) foot.append(book.recoveryButton(message));
-    else if (message.text && ["guidance","rewrite"].includes(message.stage))
-      foot.append(action("Use feedback", () => book.reviseRange(message)));
+    const list = message.answers && book.answers(message);
+    if (list) foot.before(list);
+    else if (message.revisions) book.addRevision(foot,message);
+    else if (message.text && (message.answers ? !message.answers[0]?.id : ["guidance","rewrite"].includes(message.stage)))
+      foot.append(action("Use feedback", () => book.useFeedback(message),"",true));
     if (foot.querySelector(".steps, .now, button")) foot.classList.add("book-response");
   } else if (!message.book && message.writing && message.status === "ok") {
     const button = message.suggestion ? action("Compare", () => openProposal(message)) :
@@ -1482,7 +1476,7 @@ function fillLive(agent, state) {
   if (!nodes) return;
   if (nodes.text !== state.text) {
     nodes.text = state.text;
-    const text = state.text.split(/^[ \t]*```roundtable-decision/m, 1)[0];
+    const text = state.text.split(/^[ \t]*```(?:roundtable-decision|edits)/m, 1)[0];
     nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "typing" }, el("span", { class: "sr" }, "Typing"), el("i"), el("i"), el("i")));
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
@@ -1579,11 +1573,11 @@ function messageNode(m) {
     const source = m.quote && room.messages.find(x => x.id === m.quote);
     const about = m.aside ? "Interjection" : m.writing && !m.book ? version(m) : null;
     // The selected words stand above the note about them. Older notes left them to the answer.
-    const quote = m.book && m.span && book.quotation(m.book_quote ? m :
+    const quote = m.comments ? book.comments.sent(m) : m.book && (m.span || m.writing === "readback") && book.quoted(m.book_quote ? m :
       room.messages.slice(room.messages.indexOf(m) + 1).find(x => x.who !== "user") || m);
     card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",
       [about, chatStamp(m.ts), el("b", {}, NAMES.user)],
-      [quote || null, el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text))],
+      [quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text))],
       [about && el("span", {class:"about"}, about), chatStamp(m.ts)]);
     if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) {
       const foot = card.querySelector(".foot");
@@ -1687,7 +1681,6 @@ function drawLive() {
     else log.append(card);
   }
   for (const round of log.querySelectorAll(":scope > .round")) if (!round.querySelector(".msg")) round.remove();
-  drawSeats();
   follow();
 }
 
@@ -2081,6 +2074,8 @@ function drawPassage(proposal = null, diff = !!proposal) {
   tabs.hidden = !!proposal;
   tabs.replaceChildren(history, previous ? viewSwitch(diff,show,"Draft")
     : el("small",{class:"hint"},"Select text to limit edits"));
+  // A saved version came from a suggestion or was typed by the user.
+  body.dataset.by = (proposal || previous && room.messages.find(m => m.passage_id === previous.id && m.suggestion === shown))?.who || "user";
   body.replaceChildren(...(diff ? [changes(previous.text,shown)] : prose(shown)));
   body.scrollTop = 0;
   body.classList.toggle("selectable", !diff);
@@ -2113,7 +2108,7 @@ function openProposal(m) {
   if (m.passage_id === passageBase().id) return openPassage(m);
   showPage("Earlier suggestion · " + version(m));
   const base = room.messages.find(x => x.id === m.passage_id);
-  pages.append(el("div",{class:"history-prose"},changes(base.text,m.suggestion)));
+  pages.append(el("div",{class:"history-prose","data-by":m.who},changes(base.text,m.suggestion)));
 }
 
 function useFeedback(m) {
@@ -2162,26 +2157,71 @@ $("paper-toggle").onclick = () => {
   $("paper-toggle").setAttribute("aria-expanded", String(!$("sheet").hidden));
   follow();
 };
-$("first-read").onclick = async e => {
-  const agent = reader(), chat = room.id, button = e.currentTarget;
-  button.disabled = true;
-  try {
-    await paperApi("revise",{stage:"readback",agent,proposal:activeProposal?.id});
-    if (room?.id === chat && currentMode === "revise") {
-      $("paper-role").value = "guidance:" + agent;
-      drawComposer(); stick = true; follow();
-    }
-  } catch (error) { toast(error.message); }
-  finally { button.disabled = false; }
-};
 
 /* ---------- Composer ---------- */
 
 let currentMode = "ask";
+// A first read takes the passage alone. Its capsule stands above the message box, and words already typed wait.
+let firstRead = false;
+const hasPassage = () => currentMode === "book" || currentMode === "revise";
 const book = makeReader();
+
+function setFirstRead(on) {
+  firstRead = on;
+  drawComposer();
+  grow();
+  setAside();
+  if (on) $("send").focus({preventScroll:true});
+  else if (matchMedia("(hover: hover)").matches) $("text").focus({preventScroll:true});
+}
+
+// Comments stay behind during a first read, and their capsule shows it.
+function setAside() {
+  if (currentMode === "book") book.comments.draw();
+  follow();
+}
+
+function drawFirstRead() {
+  firstRead &&= hasPassage();
+  $("first-read").hidden = $("first-hint").hidden = !firstRead;
+  $("text").hidden = firstRead;
+  if (!firstRead) return;
+  const who = currentMode === "book" ? book.firstReader() : reader();
+  $("first-read").className = who;
+  $("first-read").setAttribute("aria-label","First read by " + NAMES[who]);
+  $("first-read").firstElementChild.replaceWith(face(who));
+  // It reads the section in view.
+  $("first-note").replaceChildren(...(currentMode === "book" ? book.section() : []));
+}
+
+async function sendFirstRead() {
+  const chat = room.id, mode = currentMode;
+  if (room.busy || room.writing) return;
+  $("send-error").textContent = "";
+  $("send").disabled = true;
+  sending.add(chat);
+  try {
+    if (mode === "book") await book.send("",true);
+    else {
+      const agent = reader();
+      await paperApi("revise",{stage:"readback",agent,proposal:activeProposal?.id});
+      if (room?.id === chat && currentMode === mode) $("paper-role").value = "guidance:" + agent;
+    }
+    if (room?.id !== chat || currentMode !== mode) return;
+    firstRead = false;
+    drawComposer(); grow();
+    stick = true; setAside();
+  } catch (error) {
+    if (room?.id === chat) $("send-error").textContent = error.message;
+  } finally {
+    sending.delete(chat);
+    if (room?.id === chat) $("send").disabled = false;
+  }
+}
 
 function drawComposer() {
   drawQuote();
+  drawFirstRead();
   const busy = !!(room && room.busy);
   const current = currentMode;
   const writing = current === "revise";
@@ -2200,15 +2240,13 @@ function drawComposer() {
     const edit = stage === "rewrite";
     $("paper-role").className = agent;
     $("paper-scope").hidden = !edit || !paperSpan;
-    $("first-read").textContent = NAMES[reader()] + " · First read";
-    $("first-read").className = reader();
     $("text").placeholder = edit ? "What should change?" : "Explain your intent or ask a question";
   }
 }
 
 // One place for send and stop. Typing during a turn turns stop into an interjection.
 function drawButtons() {
-  const busy = !!room?.busy, typed = !!$("text").value.trim();
+  const busy = !!room?.busy, typed = !firstRead && !!$("text").value.trim();
   if (currentMode === "book") {
     $("stop").hidden = !busy;
     return book.composer();
@@ -2217,7 +2255,7 @@ function drawButtons() {
   $("stop").hidden = !busy || (typed && !quiet);
   $("send").hidden = busy && !$("stop").hidden;
   const label = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan",
-    revise: $("paper-role").value.startsWith("rewrite:") ? "Revise" : "Review" }[currentMode] || "Send";
+    revise: firstRead ? "First read" : $("paper-role").value.startsWith("rewrite:") ? "Revise" : "Review" }[currentMode] || "Send";
   $("send").title = label;
   $("send").setAttribute("aria-label", label);
 }
@@ -2236,6 +2274,7 @@ function targetsOf(text) {
 function grow() {
   const box = $("text");
   if (currentMode !== "book") drawButtons();
+  if (firstRead) return box.form.classList.remove("long-note");
   // Keep the wide writing area until the note is cleared. Measuring the
   // wrapped note again at its new width would switch layouts on every input.
   if (currentMode !== "book" || !box.value) box.form.classList.remove("long-note");
@@ -2253,6 +2292,7 @@ const commands = {
   debate: ["Compare views", "debate"],
   delegate: ["Copy an approved plan", "delegate"],
   revise: ["Revise manuscript", "edit"],
+  read: ["First read, no notes", "read"],
 };
 function hidePicker() {
   $("mention").hidden = true;
@@ -2265,6 +2305,12 @@ function activateCommand(command) {
   showModels(false);
   $("send-error").textContent = "";
   if (command === "revise") return room.has_book ? book.open() : manuscriptForm();
+  if (command === "read") {
+    if (hasPassage()) setFirstRead(true);
+    else $("send-error").textContent = "Open the text with /revise first.";
+    return;
+  }
+  firstRead = false;
   if (currentMode === "book") {
     if (command === "model") {
       book.composer();
@@ -2298,7 +2344,7 @@ function mentionAt() {
   if (slash) {
     const word = slash[1].toLowerCase();
     const who = Object.keys(commands).filter(key => key.startsWith(word) &&
-      (!room?.busy || key === "model" || key === "delegate"));
+      (!room?.busy || key === "model" || key === "delegate") && (key !== "read" || hasPassage()));
     return who.length ? { slash: true, who, from: box.selectionStart - word.length - 1, to: box.selectionStart } : null;
   }
   if (currentMode !== "ask") return null;
@@ -2368,15 +2414,16 @@ function mentionKey(event) {
 
 async function send(event) {
   event.preventDefault();
+  if (firstRead && room && !$("send").disabled) return sendFirstRead();
   const box = $("text");
   let text = box.value;
-  if (!room || !text.trim() || $("send").disabled) return;
+  if (!room || !(text.trim() || currentMode === "book" && book.ready()) || $("send").disabled) return;
   if (currentMode === "book" && !box.closest(".discuss")) return;
   if (/^\s*[/／]run(?:\s|$)/i.test(text)) {
     $("send-error").textContent = "Local Run has retired. Use /plan to discuss or /delegate to copy an approved plan.";
     return;
   }
-  const command = text.match(/^\s*[/／](model|plan|debate|delegate|revise)(?:\s+|$)/i);
+  const command = text.match(/^\s*[/／](model|plan|debate|delegate|revise|read)(?:\s+|$)/i);
   if (!command && /^\s*[/／][a-z]*$/i.test(text) && mentionAt()?.slash) {
     box.focus({ preventScroll: true });
     drawMention();
@@ -2467,7 +2514,6 @@ async function start() {
   refreshVisibleLimits();
 }
 
-$("menu").classList.toggle("allow-pulse", localFlag("logoPulse"));
 let pendingPhoto, profileSession = 0;
 const photoFile = $("photo-file"), profileSave = $("profile-form").querySelector(".primary");
 function previewProfile() {
@@ -2481,7 +2527,6 @@ $("profile").addEventListener("click", () => {
   pendingPhoto = undefined;
   photoFile.value = "";
   $("nickname").value = NAMES.user;
-  $("logo-pulse").checked = $("menu").classList.contains("allow-pulse");
   previewProfile();
   $("profile-error").textContent = "";
   $("profile-dialog").showModal();
@@ -2534,7 +2579,6 @@ $("profile-form").addEventListener("submit", async event => {
       overview = {...overview, ...saved};
       drawProfile();
     }
-    $("menu").classList.toggle("allow-pulse", localFlag("logoPulse", $("logo-pulse").checked));
     $("profile-dialog").close();
   } catch (error) { $("profile-error").textContent = error.message; }
   finally { profileSave.disabled = false; }
@@ -2560,7 +2604,14 @@ $("composer").addEventListener("change", drawComposer);
 $("title").onclick = event => { event.stopPropagation(); chatMenu(room && $("chat-menu").hidden); };
 $("chat-rename").onclick = editTitle;
 $("chat-save").onclick = saveChat;
+$("chat-leave").onclick = () => { chatMenu(false); book.close(); };
 $("clear-mode").onclick = () => activateCommand("chat");
+$("first-drop").onclick = () => setFirstRead(false);
+$("composer").addEventListener("keydown", event => {
+  if (!firstRead || !["Escape","Backspace"].includes(event.key)) return;
+  event.preventDefault();
+  setFirstRead(false);
+});
 // Safari on phones shows the pressed state only on pages that listen for touches.
 document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
@@ -2572,7 +2623,7 @@ $("text").addEventListener("click", () => drawMention());
 $("text").addEventListener("blur", hidePicker);
 $("text").addEventListener("keydown", (event) => {
   if (mentionKey(event)) return;
-  if (event.key === "Escape" && !event.isComposing) {
+  if (event.key === "Escape" && !event.isComposing && currentMode !== "book") { // The manuscript stays open.
     if (currentMode !== "ask") activateCommand("chat");
     else if (room && quotes.has(room.id)) setQuote(null);
   }

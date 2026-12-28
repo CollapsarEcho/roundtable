@@ -700,14 +700,16 @@ class Drafts:
         self.lock = threading.RLock()
         self.records = []
         self.landed = {}  # Paragraph key -> the accepted edit that is now in the source.
-        self.writers = {}
         self.clients = set()
 
     def index(self, room, message):
         # Share edits and attribution only. Discussion and agent traces stay in the chat.
-        fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition")
-        entry = {k: message[k] for k in fields if k in message}
-        self.records.append(dict(entry, chat=room["id"], title=room["title"]))
+        fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition",
+                  "comments", "edits", "asked", "follows")
+        # An answer to several comments holds one change for each. They are decided one by one.
+        for change in message.get("proposals") or [message]:
+            entry = {k: v for k, v in dict(message, **change).items() if k in fields}
+            self.records.append(dict(entry, chat=room["id"], title=room["title"]))
 
     def restore(self):
         # Pre-sharing logs have no edition. Replay them in time order without editing them.
@@ -735,26 +737,6 @@ class Drafts:
                         saved={k:m["id"] for k,m in saved.items()}, landed=digest(repr(sorted(self.landed.items()))),
                         pending={k:m["id"] for k,m in pending.items()})
 
-    def check_writer(self, keys):
-        if any(not keys.isdisjoint(writing) for writing in self.writers.values()):
-            raise EditBlocked("Another chat is revising this text. You can still discuss it or edit a different paragraph.")
-
-    def earlier(self, keys, texts):
-        """Bounded, relevant wording only. Never pass another chat's instructions."""
-        slots = {k:i for i,k in enumerate(keys)}
-        seen = set(zip(keys, texts))
-        history, budget = [], 6000
-        for m in reversed(self.records):
-            for k, text in m["revisions"].items():
-                if k not in slots or (k,text) in seen or len(text) > budget:
-                    continue
-                history.append([f"P{slots[k]+1}", "Accepted" if m["who"] == "system" else m["who"]+" suggestion", text])
-                budget -= len(text)
-                seen.add((k,text))
-                if len(history) == 4:
-                    return history[::-1]
-        return history[::-1]
-
 
 def state(messages):
     """Replay confirmed edits and pending suggestions. Superseded copies stay in History."""
@@ -774,7 +756,14 @@ def state(messages):
                         saved.pop(op["at"], None)
             for key in m.get("revisions", {}):
                 saved[key] = m
-            affected = set(m.get("revisions", {}))
+            affected = {*m.get("revisions", {}), *(op["at"] for op in m["book"].get("layout", []))}
+        elif m.get("edits"):
+            # Changes for comments replace single words, so they wait side by side on the same paragraph.
+            for old, change in list(pending.items()):
+                if change["id"] == m.get("follows") or change.get("edits") and set(change["comments"]) & set(m["comments"]):
+                    del pending[old]
+            pending[at] = m
+            continue
         elif m.get("revisions"):
             affected = set(m["book"]["keys"])
             # A legacy chat never saw other chats' accepted work. Do not silently
@@ -784,7 +773,7 @@ def state(messages):
         else:
             continue
         for old, proposal in list(pending.items()):
-            if not affected.isdisjoint(proposal["book"]["keys"]):
+            if not proposal.get("edits") and not affected.isdisjoint(proposal["book"]["keys"]):
                 del pending[old]
         if m["who"] != "system":
             pending[at] = m
@@ -816,101 +805,7 @@ def check(project, messages, body, drafts):
             valid = False
         if not valid:
             del pending[key]
-    proposal = pending.get(book["at"])
-    if (proposal and proposal["id"]) != body.get("proposal"):
-        raise ValueError("The suggestion changed. Check the latest version.")
-    if proposal and proposal["book"]["keys"] != book["keys"]:
-        raise ValueError(CHANGED)
-    if proposal and proposal["book"].get("join"):
-        book["join"] = proposal["book"]["join"]
     return book, paragraphs, first, saved, pending
-
-
-# Match a short request, not a discussion of whether a transition works.
-JOIN_VERB = r"(?:连起来|接起来|合并(?:一下|起来|[成为]一段)?|合[成为]一段|连成一段)"
-JOIN_PAIR = r"(?:(?:这|上面这|前后|选中的?)?(?:两|2)(?:段话?|个?段落))"
-
-
-def join_request(text, ranged=False):
-    """With a single target, only an explicit direction authorizes joining."""
-    if ranged:
-        return bool(re.fullmatch(
-            rf"(?:(?:请)?(?:把|将)?(?:{JOIN_PAIR}|(?:选中的?|这)?(?:几段|段落))?"
-            rf"(?:能不能|可不可以|可以|能否)?{JOIN_VERB}(?:吗|吧)?"
-            rf"|(?:请|可以|能不能|能否)?合并(?:一下)?{JOIN_PAIR}(?:吗)?"
-            r"|(?:can you |please )?(?:join|merge)(?: (?:the |these )?(?:selected |two |2 )?paragraphs)?)"
-            r"[。.!！?？]?", text.strip(), re.I))
-    return bool(re.fullmatch(
-        r"(?:(?:请)?(?:把|将)?(?:这里|这段|本段|这一段|当前段落)?(?:跟|和|与|同)?"
-        rf"(?:上|前面|前)一?段(?:落)?{JOIN_VERB}"
-        r"|(?:join|merge)(?: this paragraph)? with (?:the )?previous(?: paragraph)?)"
-        r"[。.!！]?", text.strip(), re.I))
-
-
-def join_wording(text, previous):
-    """Repair only a verifiable older deletion between two enclosing commas."""
-    for match in re.finditer(r"(?<=[A-Za-z]),[ \t]+,(?= [A-Za-z])", text):
-        a = match.end()-1
-        b = len(previous) - (len(text)-a)
-        if (previous.startswith(text[:a]) and previous.endswith(text[a:]) and
-                re.match(r"including\b", previous[a:b], re.I)):
-            return passage._delete_selection(previous, a, b)
-    return text
-
-
-class EditBlocked(ValueError):
-    """The text can be discussed, but not revised in this turn."""
-
-
-class JoinSelectionRequired(ValueError):
-    """The reader needs to confirm the range or review an overlapping change."""
-
-
-def check_join_scope(book, body):
-    """Also guard requests with follow-up instructions, which need the editor."""
-    if book["at"].startswith("range:") and len(book["keys"]) == 2:
-        return
-    first = re.split(r"[,，。;；\n]", str(body.get("text", "")), 1)[0].strip()
-    if re.search(rf"{JOIN_PAIR}|\b(?:two|2) paragraphs\b", first, re.I) and join_request(first, True):
-        raise JoinSelectionRequired("Select both paragraphs before joining them.")
-
-
-def join_previous(project, messages, body, drafts):
-    book, paragraphs, i, saved, pending = check(project, messages, body, drafts)
-    if body.get("stage") == "rewrite":
-        check_join_scope(book, body)
-    is_range = book["at"].startswith("range:")
-    if body.get("span") is not None or (not is_range and (not i or paragraphs[i]["key"] != book["at"])):
-        raise ValueError("Choose the second paragraph, with no words selected.")
-    start, stop = (i, i+len(book["keys"])) if is_range else (i-1, i+1)
-    group = paragraphs[start:stop]
-    merged = joined_block(group)
-    keys = [b["key"] for b in group]
-    drafts.check_writer(set(keys))
-    if any(not set(keys).isdisjoint(m["book"]["keys"]) for m in pending.values()):
-        if is_range:
-            raise JoinSelectionRequired("Review the pending changes in these paragraphs before joining them.")
-        raise ValueError("Open Drafts to review the pending changes before joining these paragraphs.")
-    texts = [saved[k]["revisions"][k] if k in saved else p["text"] for k,p in zip(keys,group)]
-    if any(PAR_END.search(a) for a in texts[:-1]) or any(RECORD.match(t) for t in texts):
-        raise ValueError("A TeX boundary prevents joining these paragraphs.")
-    text = "\n".join(join_wording(t, saved.get(k, {}).get("previous", {}).get(k, "")) for k,t in zip(keys,texts))
-    if len(text) > passage.LIMIT:
-        raise ValueError("The joined paragraph is too long to revise.")
-    key = merged["key"]
-    number_paragraphs(paragraphs[:start] + [merged] + paragraphs[stop:])
-    title = merged.get("section") or book["label"].rsplit(" · ¶",1)[0]
-    book.update(at=key, keys=[key], join=keys, label=title + " · ¶" + merged["number"])
-    return dict(book=book, writing="join", previous={key:"\n\n".join(texts)}, revisions={key:text})
-
-
-def split_request(text):
-    """Direct commands refer to the beginning or end of an explicit selection."""
-    if re.fullmatch(r"(?:请)?(?:从|在)?(?:这里|此处|选区前)(?:另起一段|分段|拆开)|split (?:here|before selection)", text.strip(" 。！.!"), re.I):
-        return "before"
-    if re.fullmatch(r"(?:请)?(?:在)?(?:这句|这里|选区|所选文字)(?:之)?后(?:另起一段|分段|拆开)|split after selection", text.strip(" 。！.!"), re.I):
-        return "after"
-    return None
 
 
 def fragments(text):
@@ -932,43 +827,6 @@ def safe_fragments(parts):
     return True
 
 
-def split_selection(project, messages, body, drafts, side):
-    meta = prepare(project, messages, dict(body, stage="rewrite"), drafts)
-    book, span = meta["book"], meta["span"]
-    if side not in ("before", "after") or not span or book["at"] != book["keys"][0]:
-        raise ValueError("Select the first or last words at the break in one paragraph.")
-    if book.get("join"):
-        raise ValueError("Review the join before splitting this paragraph.")
-    if "captions" in meta["extra"]:
-        raise ValueError("A caption stays in one paragraph.")
-    text = meta["extra"]["texts"][0]
-    i = span[0] if side == "before" else span[1]
-    left, right = text[:i].rstrip(), text[i:].lstrip()
-    if (not left or not right or (not text[i-1].isspace() and not text[i].isspace()
-            and left[-1] not in ".!?。！？”’" and not "\u4e00" <= right[0] <= "\u9fff")):
-        raise ValueError("Choose a break between words or sentences inside the paragraph.")
-    revised = left + "\n\n" + right
-    if (len(revised) > passage.LIMIT or len(fragments(revised)) != len(fragments(text))+1
-            or not safe_fragments(fragments(revised))):
-        raise ValueError("Choose a new paragraph break outside formulas and TeX commands.")
-    key = book["at"]
-    return dict(book=book, writing="split", previous={key:text}, revisions={key:revised}, proposal=meta["proposal"])
-
-
-def delete_paragraph(project, messages, body, drafts):
-    meta = prepare(project, messages, dict(body, stage="rewrite"), drafts)
-    book, key = meta["book"], meta["book"]["at"]
-    if book["keys"] != [key] or meta["span"] or meta["proposal"]:
-        raise ValueError("Choose one paragraph without a pending change.")
-    if "captions" in meta["extra"]:
-        raise ValueError("A caption belongs to its figure or table. Remove it in the project instead.")
-    text = meta["extra"]["texts"][0]
-    if (RECORD.match(text) or re.search(r"\\(?:label|noindent|begingroup)\b", text)
-            or re.search(r"\\(?:par|endgroup|end\{[^{}]*\}|\\)\s*\Z", text)):
-        raise ValueError("This paragraph contains a label or layout command. Remove it in the project instead.")
-    return dict(book=book, writing="delete", previous={key:text}, revisions={key:""}, proposal=None)
-
-
 def restore_paragraph(project, messages, body, drafts):
     """Undo an accepted deletion before its handoff. No approval needed to get text back."""
     latest = next((m["id"] for m in reversed(messages) if m.get("book")), None)
@@ -986,39 +844,6 @@ def restore_paragraph(project, messages, body, drafts):
                 previous={key:""}, revisions={key:edit["previous"][key]}, text=label + " · Paragraph restored")
 
 
-def chapter_context(paragraphs, first, stop, wording, pending, budget=60000):
-    """Provide the working chapter around the edit, never enlarge the writable scope."""
-    suggestions = {k:text for m in pending.values() for k,text in m["revisions"].items()}
-    # Keep whole paragraphs and identify omissions for chapters beyond the budget.
-    lo, hi = first, stop
-    entries = {}
-    left, right = lo > 0, hi < len(paragraphs)
-    while left or right:
-        for i in (lo-1 if left else None, hi if right else None):
-            if i is None:
-                continue
-            b = paragraphs[i]
-            key = b["key"]
-            text = suggestions[key] if key in suggestions else wording(b)
-            if len(text) > budget:
-                if i < first:
-                    left = False
-                else:
-                    right = False
-                continue
-            budget -= len(text)
-            label = mark(b) + (" caption" if "caption" in b else "") + (" (merge or deletion pending)" if not text else " (pending)" if key in suggestions else "")
-            entries[i] = [label, text]
-            if i < first:
-                lo = i
-                left = lo > 0
-            else:
-                hi = i+1
-                right = hi < len(paragraphs)
-    return {"Preceding text":[entries[i] for i in range(lo,first)], "Following text":[entries[i] for i in range(stop,hi)],
-            "Chapter start omitted":lo > 0, "Chapter end omitted":hi < len(paragraphs)}
-
-
 def slots(texts):
     """A replacement spanning several source slots is stored on the first.
     Empty tails are never independent deletions or sent back as source text.
@@ -1032,215 +857,18 @@ def slots(texts):
         i = j
 
 
-def slot_label(i, j):
-    return f"P{i+1}" if j == i+1 else f"P{i+1}-P{j}"
-
-
-def prepare(project, messages, body, drafts):
-    book, paragraphs, i, saved, pending = check(project, messages, body, drafts)
-    proposal = pending.get(book["at"])
-    keys = book["keys"]
-    if body["stage"] == "rewrite":
-        check_join_scope(book, body)
-        drafts.check_writer(set(keys))
-        for other in pending.values():
-            if other is not proposal and not set(keys).isdisjoint(other["book"]["keys"]):
-                raise EditBlocked("Review the pending revision inside this range first. Open Drafts to find it.")
-
-    def wording(b):
-        k = b["key"]
-        return saved[k]["revisions"][k] if k in saved else b.get("baseline", b["text"])
-
-    j = i + len(keys)
-    changes = proposal["revisions"] if proposal else {}
-    deleting = bool(changes) and not any(changes.values())
-    if deleting:
-        changes = {}  # Discuss or revise the paragraph itself, not an empty draft.
-    texts = [changes.get(b["key"], wording(b)) for b in paragraphs[i:j]]
+def first_read(project, messages, body, drafts):
+    """A reader who knows nothing yet gets the current words of one passage, and nothing about them."""
+    book, paragraphs, i, saved, _ = check(project, messages, body, drafts)
+    texts = [saved[k]["revisions"][k] if (k := b["key"]) in saved else b.get("baseline", b["text"])
+             for b in paragraphs[i:i+len(book["keys"])]]
     if sum(map(len, texts)) > 90000:
         raise ValueError("Choose a shorter section for this turn.")
-    span = body.get("span")
-    if span is not None and not (len(texts) == 1 and isinstance(span, list) and len(span) == 2
-            and all(type(n) is int for n in span) and 0 <= span[0] < span[1] <= len(texts[0])
-            and texts[0][span[0]:span[1]].strip()):
-        raise ValueError("Select text in one paragraph.")
-    # Only this in-memory snapshot goes to the worker. A chapter is never copied
-    # into the discussion log just because the user viewed or reviewed it.
-    extra = dict(texts=texts, prior=changes)
-    if deleting:
-        extra["deleting"] = True
-    if len(keys) > 1:
-        # A run can cross only plain whitespace, never a float, heading, TeX
-        # directive or skipped comment. Multiple runs may be edited together.
-        stops = [n for n,b in enumerate(paragraphs[i:j]) if not b.get("gap") or n == 0] + [len(keys)]
-        extra["runs"] = list(zip(stops, stops[1:]))
-        extra["numbers"] = [mark(p) + (" caption" if "caption" in p else "") for p in paragraphs[i:j]]
-    named = {n: b["number"] for n, b in enumerate(paragraphs[i:j]) if "caption" in b}
-    if named:
-        extra["captions"] = named
-    reference = body.get("feedback")
-    if reference and body["stage"] == "rewrite":
-        source = next((m for m in reversed(messages) if m["id"] == reference), None)
-        if (not source or source["who"] in ("system", "user") or source.get("status") != "ok"
-                or source.get("book", {}).get("path") != book["path"]):
-            raise ValueError("Choose feedback from this chapter in the same discussion.")
-        extra["feedback"] = source["text"]
-    if body["stage"] == "rewrite" and len(keys) == 1 and keys[0] == book["at"] and not book.get("join") and not named:
-        extra["allow_split"] = len(fragments(texts[0])) > 1 or (not span and bool(re.search(
-            r"(?:拆|分)(?:开|成|为|作)?[两二三四五几多\d]?段|另起一段|\bsplit\b|\bnew paragraph\b",
-            body.get("text", ""), re.I)))
-    if body["stage"] != "readback":
-        extra["chapter"] = chapter_context(paragraphs, i, j, wording, pending)
-        extra["earlier"] = drafts.earlier(keys,texts)
-        extra["aliases"] = [k for p in paragraphs[i:j] for k in p.get("aliases", [])]
-    meta = dict(book=book, writing=body["stage"], span=span, proposal=body.get("proposal"), extra=extra)
-    if "feedback" in extra:
-        meta["feedback"] = reference
-    return meta
-
-
-def prompt(messages, request, reading, names, agent):
-    texts = reading["texts"]
-    if request["writing"] == "readback":
-        return passage.prompt([], {"text": "\n\n".join(filter(None,texts))}, request, names[agent])
-    keys = set(request["book"]["keys"])
-    keys.update(reading.get("aliases", []))
-    history, recent = [], 0
-    for m in reversed(messages[:-1]):
-        if not m.get("book") or m.get("status", "ok") != "ok" or m["id"] == request.get("feedback"):
-            continue
-        # Carry the last few exchanges across a change of focus. Reserve space
-        # for older, directly relevant comments on the current text.
-        if keys.isdisjoint(m["book"]["keys"]):
-            if recent >= 6:
-                continue
-            recent += 1
-        speaker = names.get(m["who"], "Author" if m["who"] == "user" else "Roundtable")
-        history.append([speaker, m["book"]["label"], m["text"][:3500]])
-        if len(history) == 12:
-            break
-    material = {"Scope": request["book"]["label"], "Shared discussion (chronological)": history[::-1],
-                "Chapter context (read-only, original paragraph numbers)": reading["chapter"],
-                "Current draft" if not request.get("proposal") else "Current draft (pending approval)":
-                    {slot_label(i,j):texts[i] for i,j in slots(texts)}}
-    if "captions" in reading and len(texts) == 1:
-        material["Kind of text"] = "The caption of " + reading["captions"][0]
-    if reading.get("deleting"):
-        material["Pending proposal"] = "Delete this paragraph. The author has not decided yet."
-    if "feedback" in reading:
-        material["Selected feedback (defer to the current draft and request)"] = reading["feedback"]
-    if "runs" in reading:
-        material["Local labels mapped to original paragraphs"] = {f"P{i}":n for i,n in enumerate(reading["numbers"],1)}
-        material["Separate continuous regions"] = [slot_label(i,j) for i,j in reading["runs"]]
-    if reading.get("earlier"):
-        material["Earlier versions for comparison only"] = reading["earlier"]
-    intro = (f"You are {names[agent]}, reviewing a manuscript in Roundtable." + passage.REVIEW_RULES +
-             " Use the current draft. Pending edits still need approval. Prior suggestions are for context only. "
-             "¶ refers to the source paragraph and P1, P2, etc. refer to local positions in this selection. "
-             "Use surrounding text only to understand and verify the passage.\n")
-    task = ("Answer the author directly. Discuss structure, transitions, evidence or wording as needed. "
-            "You may give examples of possible revisions.")
-    if request.get("span"):
-        a, b = request["span"]
-        material["Selected text"] = texts[0][a:b]
-    if "blocked" in reading:
-        task += (" This passage cannot be revised this turn. If asked to edit, explain why and give advice. "
-                 "Never claim to have edited the text. Reason: " + reading["blocked"])
-    elif request["writing"] == "rewrite":
-        task = ("Distinguish questions from requests to edit. For questions, critiques, checks and comparisons, "
-                "answer directly with examples if useful, without a passage block. Revise only on explicit request, "
-                "including instructions to shorten, rephrase or change tone. If unclear, discuss the issue and end "
-                "with one sentence suggesting a change. Omit the block when no change is needed. "
-                "Follow the author's instructions. Preserve citation keys, LaTeX commands, numbers, conditions and "
-                "strength of evidence. Briefly explain edits and end with exactly one ```passage block containing "
-                "only replacement text. Close it with three backticks on their own line.")
-        if len(texts) > 1:
-            task += (" Edit within the selection. Omit unchanged paragraphs. For one edit, put [P2] on its own line "
-                     "and the full revised paragraph below. To restructure, merge, split, shorten or move text, give "
-                     "an inclusive range like [P2-P5] followed on the next line by its entire replacement. Separate "
-                     "paragraphs with one blank line. Use [P2-P2] to split one paragraph. Use ascending, nonoverlapping "
-                     "local labels. Replace any previously merged range in full. Keep each range within a continuous "
-                     "region. For moves across regions, include both nonempty revised regions in the same block. "
-                     "Preserve layout commands, Part headings and closing group markers. Omit standalone headings, "
-                     "figures, tables, display equations, placeholders and ellipses.")
-        elif reading.get("allow_split"):
-            task += " Change paragraph breaks only as requested. Use one blank line between paragraphs. Preserve the rest."
-        else:
-            task += " Preserve paragraph breaks."
-        if request.get("span"):
-            task += passage.SELECTION_RULE
-        elif len(texts) == 1:
-            task += (" Return the full text without a P1 label. The replacement must be nonempty. To delete a whole "
-                     "paragraph, direct the author to Selection → Delete paragraph.")
-    return (intro + task + "\n\nReference material\n" + json.dumps(material, ensure_ascii=False)
-            + "\n\nCurrent author request\n" + request["text"])
-
-
-def range_revision(raw, keys, reading):
-    """Validate all edits before returning any of them, including both ends of a move."""
-    texts = reading["texts"]
-    fields = re.split(r"(?m)^\[P([1-9]\d{0,3})(?:[ \t]*[-–][ \t]*P?([1-9]\d{0,3}))?\][ \t]*\n", raw)
-    if fields[0].strip() or len(fields) == 1:
-        raise ValueError("The reply needs numbered replacements for the selected range.")
-    boundaries = {i for i,_ in slots(texts)} | {len(keys)}
-    result = {}
-    last = 0
-    for label, end, content in zip(fields[1::3], fields[2::3], fields[3::3]):
-        i, j = int(label)-1, int(end or label)
-        if i < last or j <= i or i not in boundaries or j not in boundaries:
-            raise ValueError("The proposed ranges overlap, divide a pending change or fall outside the selection.")
-        if not any(a <= i and j <= b for a,b in reading["runs"]):
-            raise ValueError("A replacement crosses a layout boundary. Revise each side separately in one response.")
-        value = content.strip()
-        parts = fragments(value)
-        if len(parts) > 1 and i in reading.get("captions", ()):
-            raise ValueError("A caption stays in one paragraph.")
-        if (not value or re.search(r"(?m)^\s*\[P\d", value) or any(len(p)>passage.LIMIT for p in parts)
-                or (not end and len(parts) != 1)):
-            raise ValueError("A replacement is empty, too long or missing a range label.")
-        original = "\n\n".join(filter(None,texts[i:j]))
-        if original != value:
-            if not safe_fragments(parts):
-                raise ValueError("Check paragraph breaks and TeX commands in the proposed text.")
-            protected = r"\\(?:par\s*\\endgroup|noindent|label\{[^{}]*\}|textbf\{Part\s+[^{}]*\})"
-            if re.findall(protected,original) != re.findall(protected,value):
-                raise ValueError("The replacement changed a protected heading, label or layout command.")
-            # Keep stable paragraph identities when possible. A resized run is
-            # replayed as one replacement with independent children on acceptance.
-            if len(parts) == j-i:
-                result.update((keys[n], part) for n,part in enumerate(parts,i) if part != texts[n])
-            else:
-                result[keys[i]] = value
-                result.update(dict.fromkeys(keys[i+1:j],""))
-        last = j
-    return result
-
-
-def revision(text, meta, reading):
-    texts, keys = reading["texts"], meta["book"]["keys"]
-    if len(keys) == 1:
-        result = passage.suggestion(text, texts[0], meta.get("span"))
-        if not result or not re.sub(r"\\par\s*\\endgroup\s*\Z", "", result).strip():
-            return {}
-        parts = fragments(result)
-        if len(parts) > 1:
-            if reading.get("allow_split") and safe_fragments(parts):
-                return {keys[0]: result}
-        elif not re.match(r"\[P\d+\]", result):
-            return {keys[0]: result}
-        return {}
-    raw = passage.suggestion(text, "", None, limit=90000)
-    if not raw:
-        return {}
-    try:
-        return range_revision(raw, keys, reading)
-    except ValueError as exc:
-        reading["invalid"] = str(exc)
-        return {}
+    return dict(book=book, writing="readback", extra=dict(text="\n\n".join(filter(None, texts))))
 
 
 def failed_deletion(m):
-    """Only legacy failures with an identifiable parent draft can be replayed."""
+    """An old reply that wanted to delete words and did not change the draft."""
     if (m.get("book") and m.get("stage") == "rewrite" and m.get("status") == "ok"
             and m.get("proposal") and m.get("span") and m.get("book_quote") and not m.get("revisions")
             and m["text"].endswith(LEGACY_FAILURE)):
@@ -1249,45 +877,15 @@ def failed_deletion(m):
     return False
 
 
-def recover_deletion(project, messages, body, drafts, reply):
-    """Prepare a fresh suggestion from a failed reply, without accepting or editing history."""
-    if not failed_deletion(reply):
-        raise ValueError("This reply has no deletion to preview.")
-    key = reply["book"]["at"]
-    a, b = reply["span"]
-    quote = reply["book_quote"]
-    target = body.get("proposal", reply["proposal"])
-    if target != reply["proposal"]:
-        # A shorter retry may have removed just the last sentence. Only extend
-        # that exact deletion, never rebase across another edit or an acceptance.
-        prior = next((m for m in reversed(messages) if m["id"] == target), {})
-        if (not prior.get("recovered_from") or prior.get("proposal") != reply["proposal"]
-                or prior["book"]["at"] != key or not a <= prior["span"][0] < prior["span"][1] <= b):
-            raise ValueError(CHANGED)
-        old, new = prior["previous"][key], prior["revisions"][key]
-        end = b - (len(old) - len(new))
-        if (old[a:b] != quote or not a < end < b or old[:a] != new[:a] or old[b:] != new[end:]):
-            raise ValueError(CHANGED)
-        b, quote = end, new[a:end]
-    meta = prepare(project, messages, dict(reply["book"], base=body.get("base"), stage="rewrite",
-                   span=[a,b], proposal=target), drafts)
-    reading = meta.pop("extra")
-    current = reading["prior"].get(key)
-    if not current or current[a:b] != quote:
-        raise ValueError("The selected text changed. Select it again.")
-    edits = revision(reply["text"].removesuffix(LEGACY_FAILURE), meta, reading)
-    if not edits:
-        raise ValueError("This deletion would leave an empty or invalid paragraph.")
-    return dict(meta, previous={key:current}, revisions=edits, book_quote=quote,
-                recovered_from=reply["id"], model=reply.get("model"), effort=reply.get("effort"))
-
-
 def decide(project, messages, body, drafts):
     book, paragraphs, first, saved, pending = check(project, messages, body, drafts)
-    drafts.check_writer(set(book["keys"]))
     proposal = pending.get(book["at"])
     if not proposal or type(body.get("accept")) is not bool:
         raise ValueError("Choose a current suggestion.")
+    if proposal["id"] != body.get("proposal"):
+        raise ValueError("The suggestion changed. Check the latest version.")
+    if proposal["book"].get("join"):
+        book["join"] = proposal["book"]["join"]
     before, changes = {}, {}
     if body["accept"]:
         values = [proposal["revisions"].get(k) for k in book["keys"]]
@@ -1304,7 +902,7 @@ def decide(project, messages, body, drafts):
                 continue
             if not safe_fragments(parts):
                 raise ValueError("Check the paragraph breaks before accepting.")
-            # Use the same operations as manual join/split, in one decision.
+            # Several joins and splits can belong to one decision.
             if len(values) == 1:
                 op = book
             else:

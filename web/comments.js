@@ -1,0 +1,420 @@
+"use strict";
+
+// Comments on any words of the manuscript. They stay with the text on every device, and the author sends
+// them together. The reader hands over what is needed to find words on the page and to move around in it.
+function makeComments(reader) {
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, call, redraw, split, still} = reader;
+  const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
+  const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
+  const touch = matchMedia("(hover: none) and (pointer: coarse)");
+  const places = new Map(), choices = new Map(), removed = new Map();
+  let editing, field, timer, pending, waiting;
+
+  const all = () => active() ? (room.comments || []).filter(c => inScope(c.path)) : [];
+  // A change that no longer fits, or that somebody took back, leaves its comment open.
+  const state = c => c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
+  const unanswered = () => all().filter(c => ["open","answered"].includes(state(c)));
+  const wanted = c => choices.get(c.id) ?? state(c) === "open";
+  const attached = () => aside() ? [] : inOrder(unanswered().filter(wanted));
+
+  /* ---------- Where a comment stands ---------- */
+
+  const units = (text, points) => [...text].slice(0,points).join("").length;
+  function nearest(text, words, at) {
+    let best = -1;
+    for (let i = text.indexOf(words); i >= 0; i = text.indexOf(words,i+1))
+      if (best < 0 || Math.abs(i-at) < Math.abs(best-at)) best = i;
+    return best;
+  }
+  // The same rule as in comments.py: its own paragraph first, then the only other one with these words.
+  function find(c) {
+    return c.parts.map(({key,span,text}) => {
+      let b = locate(key), at = -1;
+      if (b?.kind !== "prose" || b.deleted) b = null;
+      if (b) at = nearest(wording(b),text,units(wording(b),span[0]));
+      if (at < 0) {
+        const others = paragraphs.filter(p => p.path === c.path && p !== b && wording(p).includes(text));
+        if (others.length === 1) { b = others[0]; at = wording(b).indexOf(text); }
+      }
+      return b && {b, words:at < 0 ? null : [at,at+text.length]};
+    }).filter(Boolean);
+  }
+  // Some of its words are gone from the text. The comment stays, and says so.
+  function outdated(c) {
+    const found = find(c);
+    return found.length < c.parts.length || found.some(p => !p.words);
+  }
+  const CHANGED = "The marked text has changed";
+  function inOrder(comments) {
+    const spot = new Map(comments.map(c => {
+      const [first] = find(c);
+      return [c, first ? paragraphs.indexOf(first.b) + (first.words ? first.words[0]/1e6 : 0) : 1e9];
+    }));
+    return comments.sort((a,b) => spot.get(a) - spot.get(b));
+  }
+
+  // The marks are painted over the text. Its nodes stay as they are, so selecting and comparing still work.
+  const paints = window.CSS?.highlights && window.Highlight ? {comment:new Highlight(), "comment-open":new Highlight()} : null;
+  if (paints) for (const [name,paint] of Object.entries(paints)) { paint.priority = name === "comment" ? 0 : 1; CSS.highlights.set(name,paint); }
+
+  function mark() {
+    pending = 0;
+    places.clear();
+    if (paints) for (const paint of Object.values(paints)) paint.clear();
+    for (const node of article.querySelectorAll(".noted")) node.classList.remove("noted","noted-open");
+    if (!active()) return;
+    const drawn = all().filter(c => c.id !== editing?.id);
+    if (editing) drawn.push(editing);
+    for (const c of drawn) {
+      const ranges = find(c).map(({b,words}) => words && !b.node.classList.contains("show-diff") &&
+        notation.range(b.node,wording(b),words)).filter(Boolean);
+      places.set(c.id,ranges);
+      if (paints) for (const range of ranges) paints[c === editing ? "comment-open" : "comment"].add(range);
+      // Safari does not paint such marks on formulas, so a formula carries its own.
+      for (const range of ranges) {
+        const around = range.commonAncestorContainer, near = around.nodeType === 1 ? around : around.parentElement;
+        for (const node of near.querySelectorAll(".tex-preview")) if (range.intersectsNode(node)) node.classList.add("noted",...(c === editing ? ["noted-open"] : []));
+      }
+    }
+  }
+  function refresh() { pending ||= requestAnimationFrame(mark); }
+
+  // The comment under a finger or the pointer. Where several overlap, the shortest one.
+  function at(x, y, node) {
+    const near = touch.matches ? 5 : 1, hits = [];
+    for (const c of all()) for (const range of places.get(c.id) || []) {
+      if (!node.contains(range.startContainer)) continue;
+      if ([...range.getClientRects()].some(r => x >= r.left-near && x <= r.right+near && y >= r.top-near && y <= r.bottom+near))
+        hits.push([range.toString().length,c]);
+    }
+    return hits.sort((a,b) => a[0]-b[0])[0]?.[1];
+  }
+
+  /* ---------- From selected words to a comment ---------- */
+
+  // One part for each paragraph the selection touches. Headings, figures and equations in between are left out.
+  function pick(range) {
+    const parts = [];
+    let path;
+    for (const b of paragraphs) {
+      if (b.node.hidden || !range.intersectsNode(b.node)) continue;
+      if (path && b.path !== path) break;
+      if (b.node.classList.contains("show-diff")) return null;
+      const part = document.createRange();
+      part.selectNodeContents(b.node);
+      if (part.compareBoundaryPoints(Range.START_TO_START,range) < 0) part.setStart(range.startContainer,range.startOffset);
+      if (part.compareBoundaryPoints(Range.END_TO_END,range) > 0) part.setEnd(range.endContainer,range.endOffset);
+      let found = !part.collapsed && notation.selection(b.node,wording(b),part);
+      if (!found) {
+        if (!part.toString().trim()) continue;
+        part.selectNodeContents(b.node); // A publication and the like count as a whole.
+        found = notation.selection(b.node,wording(b),part);
+        if (!found) continue;
+      }
+      parts.push({key:b.key,span:found.span,text:found.text});
+      path = b.path;
+    }
+    return parts.length ? {path,parts} : undefined;
+  }
+
+  function selected() {
+    const now = getSelection();
+    return active() && now.rangeCount && !now.isCollapsed && article.contains(now.getRangeAt(0).commonAncestorContainer) ? now.getRangeAt(0) : null;
+  }
+
+  // With a mouse the window opens when the button is let go. On a touch screen it waits until the handles rest,
+  // stays clear of the keyboard, and follows a selection that still grows.
+  function offer() {
+    clearTimeout(timer);
+    const range = selected(), picked = range && pick(range);
+    if (picked === null) toast("Choose Preview before selecting changed text.");
+    if (!picked || (editing && (editing.id || field.value.trim()))) return;
+    open({text:"",...picked},range.getBoundingClientRect());
+  }
+  document.addEventListener("selectionchange",() => {
+    if (!touch.matches || !selected() || document.activeElement === field) return;
+    clearTimeout(timer);
+    timer = setTimeout(offer,450);
+  });
+  article.addEventListener("pointerdown",() => clearTimeout(timer));
+  document.addEventListener("pointerup",event => {
+    if (event.pointerType !== "mouse" || touch.matches || !selected() || box.contains(event.target)) return;
+    clearTimeout(timer);
+    timer = setTimeout(offer,180); // A third click may still take the whole paragraph.
+  });
+
+  /* ---------- The comment window ---------- */
+
+  const quoteOf = c => c.parts.map(p => p.text.replace(/\s+/g," ").trim()).join(" ¶ ");
+  function excerpt(text, limit) {
+    const part = notation.excerpt(text,limit);
+    return ["“",...notation.parts(part),part.length < text.length ? "…”" : "”"];
+  }
+
+  // The same form stands next to the words, and in the list above the message box.
+  function form(c, place) {
+    const quote = quoteOf(c), old = c.text;
+    const input = el("textarea",{rows:2,maxLength:4000,placeholder:"Add a comment…","aria-label":"Comment",value:old});
+    const words = action(el("span",{},...excerpt(quote,140)),() => { finish(); go(c); },"comment-quote");
+    words.title = "Show in the text";
+    const trash = action(icon("trash",false),() => c.id ? remove(c) : shut(),"comment-delete");
+    trash.setAttribute("aria-label",trash.title = "Delete comment");
+    const save = action("Save",() => keep(),"primary");
+    const problem = el("p",{class:"problem",role:"alert"});
+    const grow = () => {
+      save.disabled = !input.value.trim();
+      input.style.height = "auto";
+      input.style.height = input.scrollHeight + 2 + "px";
+    };
+    input.oninput = grow;
+    input.onkeydown = event => {
+      if (event.isComposing || event.keyCode === 229) return; // Enter can confirm an IME candidate.
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(); }
+      else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (input.value.trim()) keep(); }
+    };
+    // Copying right after selecting still takes the selected words, although the cursor is already here.
+    input.oncopy = event => {
+      if (input.value || input.selectionStart !== input.selectionEnd) return;
+      event.clipboardData.setData("text/plain",quote);
+      event.preventDefault();
+    };
+    const hint = c.note || (c.id && outdated(c) ? CHANGED : "");
+    box.replaceChildren(words,hint ? el("p",{class:"hint"},hint) : "",input,problem,el("div",{class:"comment-acts"},trash,save));
+    box.hidden = false;
+    field = input;
+    if (place) place.append(box);
+    else (touch.matches ? shell : panel).append(box);
+    box.classList.toggle("in-list",!!place);
+    grow();
+  }
+
+  function open(c, near) {
+    if (editing) finish();
+    if (c.id && state(c) === "sent") return toast(NAMES[sender(c)] + " is working on this comment.");
+    if (!c.id && document.activeElement === $("text")) $("text").blur();
+    editing = c;
+    form(c);
+    shell.classList.toggle("commenting",touch.matches);
+    refresh();
+    near ||= places.get(c.id)?.[0]?.getBoundingClientRect();
+    if (touch.matches) dock(near);
+    else {
+      float(near);
+      field.focus({preventScroll:true});
+    }
+  }
+  const sender = c => Object.keys(room.live || {})[0] || "gpt";
+
+  // Next to the text with a mouse. It scrolls along with its words.
+  function float(near) {
+    const area = panel.getBoundingClientRect(), width = Math.min(360,area.width-32);
+    const left = near ? near.left + near.width/2 - width/2 : area.left + area.width/2 - width/2;
+    box.style.width = width + "px";
+    box.style.left = Math.max(16,Math.min(area.width-width-16,left-area.left)) + "px";
+    const under = near ? near.bottom+10 : area.top+area.height/3, room = area.bottom-16-under;
+    const over = near && box.offsetHeight > room && near.top-10-box.offsetHeight > area.top+60;
+    box.style.top = (over ? near.top-10-box.offsetHeight : under) - area.top + panel.scrollTop + "px";
+    if (!over && box.offsetHeight > room) panel.scrollBy({top:box.offsetHeight-room,behavior:still() ? "auto" : "smooth"});
+  }
+  // At the foot of the text on a touch screen, above the keyboard. The words stay in view.
+  function dock(near) {
+    const area = (!split.matches ? shell : box.classList.contains("over-chat") ? $("scroll") : panel).getBoundingClientRect();
+    const width = Math.min(560,area.width-16);
+    box.style.width = width + "px";
+    box.style.left = area.left + (area.width-width)/2 + "px";
+    box.style.top = "";
+    const covered = near && near.bottom + 14 - (panel.getBoundingClientRect().bottom - box.offsetHeight - 14);
+    if (covered > 0) panel.scrollBy({top:Math.min(covered,near.top - panel.getBoundingClientRect().top - 90),behavior:still() ? "auto" : "smooth"});
+  }
+
+  function shut() {
+    clearTimeout(timer);
+    if (!editing) return;
+    editing = field = null;
+    box.hidden = true;
+    box.classList.remove("in-list","over-chat");
+    shell.append(box); // Out of the list before that is drawn again.
+    box.replaceChildren();
+    for (const side of ["left","top","width"]) box.style[side] = "";
+    shell.classList.remove("commenting");
+    refresh();
+  }
+  // Leaving the window keeps what was typed. Only the bin throws it away.
+  function finish() {
+    if (!editing) return;
+    const text = field.value.trim();
+    if (text && text !== editing.text) keep();
+    else shut();
+  }
+
+  async function keep() {
+    const c = editing, text = field.value.trim(), fresh = !c.id;
+    if (!fresh && text === c.text) return shut();
+    const next = {...c,id:c.id || [...crypto.getRandomValues(new Uint8Array(6))].map(n => n.toString(16).padStart(2,"0")).join(""),
+      text,state:"open",note:""};
+    const before = room.comments, chat = room.id;
+    room.comments = fresh ? [...before,next] : before.map(x => x.id === c.id ? next : x);
+    choices.delete(next.id);
+    shut();
+    if (fresh) getSelection().removeAllRanges();
+    draw();
+    try { await call("-comment",{id:next.id,path:next.path,parts:next.parts,text}); }
+    catch (error) {
+      if (room?.id !== chat) return;
+      // Nothing typed is lost: the window opens again with it.
+      room.comments = before;
+      draw();
+      open(c);
+      field.value = text;
+      field.dispatchEvent(new Event("input"));
+      box.querySelector(".problem").textContent = error.message;
+    }
+  }
+
+  async function remove(c) {
+    const listed = !list.hidden;
+    shut();
+    const before = room.comments;
+    if (listed) removed.set(c.id,c);
+    room.comments = before.filter(x => x.id !== c.id);
+    draw();
+    try { await call("-comment",{id:c.id,remove:true}); }
+    catch (error) { removed.delete(c.id); room.comments = before; draw(); toast(error.message); }
+  }
+  async function restore(c) {
+    removed.delete(c.id);
+    room.comments = [...room.comments,{...c,state:"open"}];
+    draw();
+    try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text}); }
+    catch (error) { toast(error.message); }
+  }
+
+  function go(c) {
+    const [first] = find(c);
+    if (!first) return toast("This passage is no longer in the text.");
+    fold();
+    show(first.b);
+    mark();
+    const range = places.get(c.id)?.[0];
+    if (range) show(first.b,range.getBoundingClientRect());
+  }
+
+  /* ---------- In the chat ---------- */
+
+  function fold() {
+    if (list.hidden) return;
+    finish();
+    list.hidden = true;
+    removed.clear();
+    draw();
+  }
+
+  function row(c) {
+    if (removed.has(c.id)) return el("li",{class:"gone"},el("span",{},"Comment deleted"),action("Undo",() => restore(c)));
+    const now = state(c), waits = now === "open" || now === "answered", on = waits && !aside() && wanted(c);
+    const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? "Being answered" :
+      [now === "answered" ? "Answered" : c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
+    const tick = waits ? el("button",{type:"button",class:"tick",role:"checkbox","aria-checked":String(on),
+      "aria-label":on ? "Goes with the message" : "Left out of the message",title:on ? "Goes with the message" : "Left out of the message",
+      onclick:() => {
+        if (aside()) release();
+        choices.set(c.id,!on);
+        draw(); redraw();
+      }},icon("check")) : el("span",{class:"tick"},icon(now === "sent" ? "history" : "edit"));
+    const body = el("button",{type:"button",class:"comment-text",onclick:() => {
+      if (now === "changed") { fold(); return visit(change(c.change)); }
+      if (now === "sent") return toast(NAMES[sender(c)] + " is working on this comment.");
+      edit(c,line);
+    }},el("small",{},...excerpt(quoteOf(c),90)),el("span",{},c.text),
+      about ? el("em",{},about) : null);
+    const cross = now === "sent" ? null : el("button",{type:"button",class:"drop","aria-label":"Delete comment",title:"Delete comment",onclick:() => remove(c)},icon("close"));
+    const line = el("li",{"data-comment":c.id},tick,body,cross);
+    return line;
+  }
+
+  // On a computer the row itself becomes the form. On a touch screen it opens above the keyboard.
+  function edit(c, line) {
+    if (editing) finish();
+    editing = c;
+    if (!touch.matches && line) {
+      form(c,line);
+      line.classList.add("editing");
+    } else {
+      box.classList.add("over-chat");
+      form(c);
+      shell.classList.add("commenting");
+      dock();
+    }
+    refresh();
+    field.focus({preventScroll:true});
+    field.setSelectionRange(field.value.length,field.value.length);
+  }
+
+  function draw() {
+    waiting = false;
+    refresh();
+    const rows = unanswered(), sending = attached();
+    capsule.hidden = !rows.length && list.hidden;
+    capsule.classList.toggle("off",!sending.length);
+    const n = sending.length && sending.length < rows.length ? sending.length + " of " + rows.length : rows.length;
+    capsule.replaceChildren(icon("feedback"),el("strong",{},n + (rows.length === 1 ? " comment" : " comments")),icon("down"));
+    capsule.setAttribute("aria-expanded",String(!list.hidden));
+    capsule.title = sending.length ? "They go with the next message" : "They stay for later";
+    if (list.hidden) return redraw();
+    if (editing && list.contains(box)) { waiting = true; return redraw(); } // Not under the author's hands.
+    const shown = inOrder([...all(),...[...removed.values()].filter(c => !room.comments.some(x => x.id === c.id))]);
+    if (!shown.length) list.hidden = true;
+    const y = list.scrollTop;
+    list.replaceChildren(el("ol",{},...shown.map(row)));
+    list.scrollTop = y;
+    redraw();
+  }
+
+  capsule.onclick = () => {
+    if (!list.hidden) return fold();
+    showModels(false);
+    list.hidden = false;
+    draw();
+  };
+
+  // A tap outside keeps the comment and closes the window. A drag only scrolls.
+  document.addEventListener("click",event => {
+    const inside = node => event.composedPath().includes(node);
+    if (editing && !inside(box)) {
+      const listed = list.contains(box);
+      finish();
+      if (listed && waiting) draw();
+    }
+    if (!list.hidden && !inside(list) && !inside(capsule) && !inside(box) && !inside($("composer"))) fold();
+  },true);
+  document.addEventListener("keydown",event => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    if (editing) finish();
+    else fold();
+  });
+
+  // Above the author's own message: the comments that went with it. Those still waiting can be opened again.
+  function sent(m) {
+    return el("details",{class:"quoted sent-comments"},el("summary",{},icon("feedback"),el("strong",{class:"place"},count(m.comments.length,"comment")),icon("down")),
+      el("ol",{},...m.comments.map(c => el("li",{},action(el("span",{},el("small",{},...excerpt(c.quote.replace(/\s+/g," ").trim(),90)),c.text),() => {
+        const now = (room.comments || []).find(x => x.id === c.id);
+        if (now && ["open","answered"].includes(state(now))) {
+          list.hidden = false;
+          draw();
+          const line = list.querySelector('[data-comment="' + c.id + '"]');
+          line?.scrollIntoView({block:"nearest"});
+          return edit(now,line);
+        }
+        if (now && state(now) === "changed") return visit(change(now.change));
+        if (now) return toast(NAMES[sender(now)] + " is working on this comment.");
+        const b = locate(c.at);
+        if (b) show(b);
+        else toast("This passage is no longer in the text.");
+      })))));
+  }
+
+  return {all,attached,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
+    count:() => unanswered().length,
+    sentOff(ids) { for (const id of ids) choices.delete(id); fold(); },
+    reset() { shut(); list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
+}
