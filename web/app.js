@@ -612,6 +612,7 @@ function receive(event, landing = false) {
     const plan = event.plan;
     room.plans[plan.id] = plan;
     approved.set(plan.message, plan.id);
+    drawPlans();
     editing.delete(plan.message);
     refreshDecision(plan.message);
     if (plan.previous && room.plans[plan.previous]) {
@@ -662,6 +663,11 @@ function receive(event, landing = false) {
 }
 
 /* Rename in place. Enter or blur saves the title. Escape cancels. */
+function chatMenu(open) {
+  $("chat-menu").hidden = !open;
+  $("title").setAttribute("aria-expanded",String(!!open));
+}
+
 function editTitle() {
   if (!room) return;
   const box = $("rename"), shown = $("title").parentElement, { id, title } = room;
@@ -688,7 +694,7 @@ function editTitle() {
 function drawRoom() {
   $("title").textContent = room.title;
   document.title = room.title + " · Roundtable";
-  $("plans").hidden = false;
+  drawPlans();
   $("composer").hidden = false;
   drawLog();
   drawComposer();
@@ -1074,8 +1080,25 @@ async function copyText(text, label) {
   }
 }
 
+const currentPlans = () => Object.values(room.plans).filter(p => !superseded(p.id)).reverse();
+
+// The button only takes up room once there is an approved plan to open.
+function drawPlans() {
+  const n = currentPlans().length, button = $("plans"), label = n === 1 ? "Approved plan" : n + " approved plans";
+  button.hidden = !n;
+  button.title = label;
+  button.setAttribute("aria-label",label);
+  $("plan-count").hidden = n < 2;
+  $("plan-count").textContent = n;
+}
+
+async function saveChat() {
+  try { toast("Saved to " + (await api("/api/threads/" + room.id + "/export", {})).path); }
+  catch (error) { toast(error.message); }
+}
+
 function plansMenu(shortcut = false) {
-  const active = Object.values(room.plans).filter(p => !superseded(p.id)).reverse();
+  const active = currentPlans();
   if (shortcut && active.length === 1) return viewPlan(active[0]);
   showPage("Plans");
   if (!active.length) pages.append(el("p",{class:"hint"}, "Use /plan to draft a proposal, then approve it here in the chat."));
@@ -1087,15 +1110,6 @@ function plansMenu(shortcut = false) {
     item.append(el("small",{},line));
     pages.append(item);
   }
-  controls.append(action("Save chat as Markdown", async e => {
-    const request = page;
-    e.currentTarget.disabled = true;
-    try {
-      const result = await api("/api/threads/" + room.id + "/export", {});
-      if (request === page) notice.textContent = "Saved to " + result.path;
-    } catch (error) { if (request === page) notice.textContent = error.message; }
-    finally { if (page === request) controls.firstChild.disabled = false; }
-  }, "link"));
 }
 
 async function viewPlan(plan) {
@@ -1160,7 +1174,7 @@ function editEntry(plan, updating, report = null) {
   text.focus();
 }
 
-$("plans").onclick = () => plansMenu();
+$("plans").onclick = () => plansMenu(true);
 $("journal-close").onclick = () => journal.close();
 journal.onclose = () => { if (!journal.open) { page++; selectedPlan=null; } };
 
@@ -2392,7 +2406,9 @@ $("add-project").addEventListener("submit", async (event) => {
 });
 $("composer").addEventListener("submit", send);
 $("composer").addEventListener("change", drawComposer);
-$("title").addEventListener("click", editTitle);
+$("title").onclick = event => { event.stopPropagation(); chatMenu(room && $("chat-menu").hidden); };
+$("chat-rename").onclick = editTitle;
+$("chat-save").onclick = saveChat;
 $("clear-mode").onclick = () => activateCommand("chat");
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
@@ -2438,9 +2454,9 @@ $("menu").addEventListener("click", (event) => {
 narrow.addEventListener("change", resetSide);
 resetSide();
 document.addEventListener("click", (event) => { if (!$("side").contains(event.target)) closeDrawer();
-  if (event.target.isConnected && !event.target.closest('#model-panel,[aria-controls="model-panel"]')) showModels(false); });
+  if (event.target.isConnected && !event.target.closest('#model-panel,[aria-controls="model-panel"]')) showModels(false); chatMenu(false); });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { $("recent-hint").hidden = true; closeDrawer(); showModels(false); }
+  if (event.key === "Escape") { chatMenu(false); $("recent-hint").hidden = true; closeDrawer(); showModels(false); }
 });
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");

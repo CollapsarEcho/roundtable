@@ -107,10 +107,23 @@
   <section class="room">
     <header class="top">
       <div class="heading">
-        <h2><button id="title" type="button" title="Rename this chat"></button></h2>
+        <h2><button id="title" type="button" title="Rename or save this chat" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-menu"></button></h2>
         <input id="rename" aria-label="Chat title" maxlength="80" autocomplete="off" hidden>
+        <div id="chat-menu" role="menu" aria-label="Chat" hidden>
+          <button type="button" role="menuitem" id="chat-rename">Rename</button>
+          <button type="button" role="menuitem" id="chat-save">Save as Markdown</button>
+        </div>
       </div>
-      <button id="plans" aria-haspopup="dialog" hidden>Plans</button>
+      <button id="plans" class="top-icon" type="button" aria-haspopup="dialog" hidden>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 12h8M8 16h5"/>
+        </svg><span id="plan-count" hidden></span>
+      </button>
+      <button id="chat-hide" class="top-icon" type="button" aria-label="Hide chat" title="Hide chat">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M9.5 4.5v15"/>
+        </svg>
+      </button>
       <div id="book-tools">
         <button id="book-index" type="button" aria-label="Contents" aria-haspopup="dialog"><strong></strong><span>⌄</span></button>
         <button id="book-size" type="button" aria-label="Text size">Aa</button>

@@ -7,19 +7,42 @@ function makeReader() {
   const input = $("text"), partner = "__partner__";
   const speakers = [[$("book-left"),partner],[$("book-right"),"gpt"]];
   // On a phone the two bars float over the page, so they can slide away without moving the text.
-  const bars = () => narrow.matches ? 100 : 0;  // Matches --bars in style.css.
+  const bars = () => narrow.matches && !beside() ? 100 : 0;  // Matches --bars in style.css.
   const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape)");
   const joined = matchMedia("(max-width: 980px)"); // The review bar holds both logos.
   // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
     "(min-width: 600px) and (min-height: 900px) and (orientation: portrait)");
-  // The review bar belongs to the text, so it moves into that pane while the chat is open.
-  function placeReview() {
-    const bar = $("book-actions"), inText = agent && split.matches;
-    if (inText && bar.parentElement !== shell) $("composer").before(bar);
-    else if (!inText && bar.parentElement === shell) $("book-pill").after(bar);
+  const beside = () => !!agent && split.matches;
+  // Next to the text, the chat keeps its usual header and message box. The reader brings its own
+  // bar and the review bar, and the passage a note is about sits above the message box like a reply.
+  function arrange() {
+    const apart = beside(), header = shell.querySelector(".top"), tools = $("book-tools"), selection = $("book-selection");
+    const put = (node, after) => { if (after.nextElementSibling !== node) after.after(node); };
+    shell.classList.toggle("apart",apart);
+    if (apart) put(tools,header);
+    else if (tools.parentElement !== header) header.append(tools);
+    if (apart) {
+      put($("book-context"),$("reply-preview"));
+      put($("book-excerpt"),$("book-context"));
+      if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions"));
+    } else {
+      if ($("book-context").parentElement !== $("scroll")) $("scroll").prepend($("book-context"));
+      if ($("book-excerpt").parentElement !== selection) selection.append($("book-excerpt"));
+      put($("book-actions"),$("book-pill"));
+    }
+    fitPane();
   }
-  split.addEventListener("change",() => { placeReview(); if (active() && focus) locationBar(); });
+  // One row holds the chapter, the position and the tools when there is room. A narrow pane takes two,
+  // and so does its review bar.
+  function fitPane() {
+    const apart = beside(), tools = $("book-tools");
+    shell.classList.toggle("tight",panel.clientWidth < 560);
+    const after = (apart ? panel.clientWidth >= 560 : roomy.matches) ? $("book-index") : apart ? tools : tools.parentElement;
+    if (after.nextElementSibling !== $("book-selection")) after.after($("book-selection"));
+  }
+  const roomy = matchMedia("(min-width: 1000px)");
+  split.addEventListener("change",() => { arrange(); if (active() && focus) { context(); locationBar(); } });
   // Drag the line between text and chat. Each layout remembers its own share for the chat.
   const divider = $("book-split"), tall = matchMedia("(orientation: portrait)");
   const shares = {wide:39, tall:44};
@@ -35,7 +58,7 @@ function makeReader() {
   function resize(value, save = true) {
     const line = following || focus, top = line?.node.getBoundingClientRect().top;
     const kept = share(value);
-    fitReview();
+    fitPane();
     const key = "split-" + (tall.matches ? "tall" : "wide");
     // Keep the same paragraph in place while the lines rewrap.
     if (line) panel.scrollTop += line.node.getBoundingClientRect().top - top;
@@ -50,11 +73,12 @@ function makeReader() {
   // What the pointer means as a share, and the share now on screen after the limits.
   function shareAt(e) {
     const text = panel.getBoundingClientRect(), chat = $("scroll").getBoundingClientRect(), room = shell.getBoundingClientRect();
-    return 100*(tall.matches ? (chat.bottom-e.clientY)/(chat.bottom-text.top-bars()) : (e.clientX-room.left)/room.width);
+    const header = shell.querySelector(".top").offsetHeight; // On a portrait monitor it lies between text and chat.
+    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top) : (e.clientX-room.left)/room.width);
   }
   const shareNow = () => {
     const chat = $("scroll").getBoundingClientRect();
-    return shareAt({clientX:chat.right, clientY:chat.top});
+    return shareAt({clientX:chat.right, clientY:chat.top-shell.querySelector(".top").offsetHeight});
   };
   divider.onpointerdown = e => {
     if (e.button) return;
@@ -78,15 +102,7 @@ function makeReader() {
   };
   tall.addEventListener("change",savedShare);
   savedShare();
-  // A narrow text pane gives the review bar two rows.
-  const fitReview = () => shell.classList.toggle("tight",panel.clientWidth < 500);
-  new ResizeObserver(fitReview).observe(panel);
-  // A wide window has room for the position and selection next to the chapter name.
-  const roomy = matchMedia("(min-width: 1000px)");
-  const placeSelection = () => (roomy.matches ? $("book-index") : $("book-tools").parentElement).after($("book-selection"));
-  roomy.onchange = placeSelection;
-  placeSelection();
-  let discussionOffset, lastAgent, swipe, motion, advance, lastY = 0, travel = 0;
+  let discussionOffset, lastAgent, chatHidden, swipe, motion, advance, lastY = 0, travel = 0;
   const changedNote = "This text changed. Tap the paragraph or select words again before sending.";
   const blocks = new Map(), aliases = new Map(), paragraphs = [], headings = [];
   const locate = key => blocks.get(key) || aliases.get(key) || restoreRange(key);
@@ -94,6 +110,9 @@ function makeReader() {
   let focus, pinned, span, agent, following, diff, generation = 0, scrollTimer, size;
   let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching, reselect, rangeStart;
   const feedbackNotes = new Map();
+  new ResizeObserver(fitPane).observe(panel);
+  roomy.onchange = fitPane;
+  arrange();
   const active = () => currentMode === "book";
   const flat = s => s.replace(/\s+/g," ").trim();
   const base = () => room.messages.findLast(m => m.book)?.id;
@@ -163,7 +182,7 @@ function makeReader() {
     if (!active() || !focus) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus.key, pin:pinned, seen:following?.key, size, lastAgent, chat:!!agent
+        at:focus.key, pin:pinned, seen:following?.key, size, lastAgent, chatHidden
       }));
     } catch {}
   }
@@ -192,6 +211,7 @@ function makeReader() {
     feedbackNotes.clear();
     paragraphs.length = headings.length = 0;
     focus = following = span = agent = visibleHeading = shared = fetching = reselect = rangeStart = null;
+    arrange();
     if (!switching) {
       stick = true;
       drawRoom(); grow();
@@ -249,11 +269,17 @@ function makeReader() {
     applyDraft(initial);
     sync();
     drawRoom(); grow();
+    // The reader opens next to the chat, unless the author hid it there last time.
+    chatHidden = !!pos.chatHidden;
+    if (chat && !restore && !chatHidden && split.matches) {
+      const kept = pinned;
+      discuss(lastAgent,false);
+      if (!kept) choose(focus,false);
+    }
     const where = locate(pos.seen) || focus;
     const start = pos.seen ? where : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
     if (restore && draft.agent) discuss(draft.agent,false);
-    else if (chat && pos.chat && split.matches) discuss(lastAgent,false);
     if (draft && !restore) {
       showPage("Unsent note");
       pages.append(el("p", {}, "The draft or discussion changed. Check the selection before using this note."),el("p",{},draft.text));
@@ -522,7 +548,10 @@ function makeReader() {
     const preview = notation.excerpt(excerpt,200);
     const trial = action(NAMES[firstReader()] + " · First read", () => send("",true).catch(error=>toast(error.message)),"",true);
     trial.title = "Read only this selection, without earlier discussion";
-    $("book-context").replaceChildren(
+    trial.classList.add("first-read");
+    if (beside()) $("book-context").replaceChildren(
+      action(el("span",{},el("strong",{},focus.label),...typeset(preview)),showText,"quote"), trial);
+    else $("book-context").replaceChildren(
       el("header",{}, el("strong",{class:agent},NAMES[agent]), el("small",{},room.title), trial),
       action(el("span",{},...typeset(preview+(preview.length<excerpt.length || focus.keys.size>1 ? "…" : ""))), showText)
     );
@@ -636,15 +665,15 @@ function makeReader() {
     // A long selection is still on screen after its opening paragraph scrolls past.
     const last = focus.keys.size > 1 && [...focus.keys].findLast(k => !blocks.get(k).node.hidden);
     const bottom = last ? blocks.get(last).node.getBoundingClientRect().bottom : pos.bottom;
-    const away = !agent && (bottom < area.top || pos.top > area.bottom);
-    const prefix = agent ? (split.matches ? "Hide chat" : "‹ Text") : !pinned ? "Reading" : away ?
+    const covered = agent && !beside(), away = !covered && (bottom < area.top || pos.top > area.bottom);
+    const prefix = covered ? "‹ Text" : !pinned ? "Reading" : away ?
       (bottom < area.top ? "↑ Back to" : "↓ Back to") : candidate()?.book.join ? "Join" : "Pinned";
     const jump = $("book-back");
     jump.classList.toggle("returning", !rangeStart && pinned && away);
     const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? "¶" + rangeStart.number : prefix);
     const target = rangeStart ? "Tap last paragraph" : focus.label;
     jump.replaceChildren(position, " ", el("strong",{},target));
-    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : (agent ? (split.matches ? "Hide chat · " : "Back to text · ") : "Return to ") + focus.label;
+    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : (covered ? "Back to text · " : "Return to ") + focus.label;
     if (!rangeStart && candidate() && focus.keys.size > 1) jump.append(" ",editCount(candidate()));
     $("book-range").textContent = rangeStart ? "By number…" : "Selection";
     $("book-pin").textContent = rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin";
@@ -724,8 +753,9 @@ function makeReader() {
       discussionOffset = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
     }
     agent = who;
+    if (split.matches) chatHidden = !who;
     shell.classList.toggle("discuss",!!who);
-    placeReview();
+    arrange();
     showModels(false);
     $("book-model")?.remove();
     if (who) {
@@ -761,11 +791,6 @@ function makeReader() {
   function showText() {
     uncover();
     go(rangeStart || focus,focus.kind==="heading");
-  }
-
-  function back() {
-    if (agent && split.matches && !rangeStart) discuss(null);
-    else showText();
   }
 
   function jumpChange() {
@@ -1025,7 +1050,7 @@ function makeReader() {
         "Select two adjacent paragraphs in the text, then send your note again."),list);
     for (const m of reviews)
       list.append(el("div",{class:"book-row"},action("Review pending · "+m.book.label, checked(()=>view(m)))));
-    controls.append(action("Back to text",checked(back)));
+    controls.append(action("Back to text",checked(showText)));
   }
 
   async function send(text, first = false) {
@@ -1330,7 +1355,7 @@ function makeReader() {
         // Floating bars don't push the text. Move it only if they would cover the words.
         const covered = $("book-selection").getBoundingClientRect().bottom + 8 - top;
         if (covered > 0) panel.scrollTop -= covered;
-      } else if (opening && !roomy.matches && top >= panel.getBoundingClientRect().top)
+      } else if (opening && !beside() && !roomy.matches && top >= panel.getBoundingClientRect().top)
         panel.scrollTop += $("book-excerpt").offsetHeight;
     }
   }
@@ -1367,7 +1392,7 @@ function makeReader() {
   // Where the message box and its button sit while the chat is open.
   function dock() {
     const button = [...document.querySelectorAll("#composer .buttons > *")].find(n => n.offsetWidth);
-    return {box:input.closest(".entry").getBoundingClientRect(), icon:button.getBoundingClientRect(),
+    return {box:input.closest(".entry").getBoundingClientRect(), icon:(button.id === "book-model" ? button : button.querySelector("svg")).getBoundingClientRect(),
       logo:button.id === "book-model", below:shell.getBoundingClientRect().bottom - $("scroll").getBoundingClientRect().bottom};
   }
 
@@ -1565,7 +1590,8 @@ function makeReader() {
       track();
     } else choose(focus,true);
   };
-  $("book-back").onclick = back;
+  $("book-back").onclick = showText;
+  $("chat-hide").onclick = () => discuss(null);
   $("book-clear-span").onclick = () => {
     getSelection().removeAllRanges();
     span = null;
