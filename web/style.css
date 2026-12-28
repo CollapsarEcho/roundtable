@@ -888,6 +888,8 @@ body:has(.room.book-view) .toast { bottom: calc(76px + env(safe-area-inset-botto
 @media (min-width: 1050px) and (orientation: landscape), (min-width: 600px) and (min-height: 900px) and (orientation: portrait) {
   .book-view:not(.apart) #chat-hide { display: grid; order: -1; margin: 0 -4px 0 -9px; }
   .book-view:not(.apart) .top > .menu { order: -2; }
+  /* The two logos are for screens that show either the text or the chat. */
+  .book-view .book-agent { display: none; }
 }
 /* The line between text and chat. */
 #book-split { display: none; touch-action: none; z-index: 3; place-items: center; outline: 0; }

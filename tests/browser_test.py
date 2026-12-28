@@ -1145,6 +1145,14 @@ I wrote the first draft.}
      (reviewShown() || !parseFloat(getComputedStyle(bar).borderTopWidth)) && selectionBelowHeader() && readerFits(),
      "unexpected reader layout "+[innerWidth,input.offsetWidth,$("send").offsetWidth,document.activeElement.id,
        getComputedStyle(bar).borderTopWidth,selectionBelowHeader(),readerFits()]);
+   if(splitView){ // One button in the header opens the chat, so no logos float over the text.
+     check(!left.offsetWidth && !right.offsetWidth && $("chat-hide").offsetWidth>=40 && aligned(paper.bottom,innerHeight),"reader next to a hidden chat");
+     $("toast").hidden=true; // Left over from an earlier check.
+     const bar=$("book-actions").getBoundingClientRect();
+     check([...$("book-actions").querySelectorAll("button")].every(n=>{ const r=n.getBoundingClientRect();
+       return n.scrollWidth<=n.clientWidth+1 && r.left>=bar.left && r.right<=bar.right && r.bottom<=innerHeight && n.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); }),"review bar in the wide reader");
+     return;
+   }
    if(innerWidth<=980 && reviewShown()){
      check([left,right].every(n=>getComputedStyle(n).visibility==="hidden") && ($("book-actions").querySelector(".review-author")?.offsetHeight ?? 44)>=44,
        "large logos crowd the review bar");
@@ -1191,7 +1199,7 @@ I wrote the first draft.}
  checkReadingControls();
  const startScroll=doc.scrollTop;
  doc.scrollTop=doc.scrollHeight;
- check(paragraphs.at(-1).getBoundingClientRect().bottom<$("book-left").getBoundingClientRect().top,
+ check(paragraphs.at(-1).getBoundingClientRect().bottom<(splitView ? innerHeight : $("book-left").getBoundingClientRect().top),
    "last paragraph cannot scroll clear of floating controls");
  doc.scrollTop=startScroll;
  const marker=p=>p.previousElementSibling;
@@ -1457,7 +1465,7 @@ I wrote the first draft.}
    $("book-pin").click();
    check($("book-excerpt").hidden && getSelection().isCollapsed,"unpin left selected words behind");
  }
- if(!reduced){
+ if(!reduced && !splitView){
    // The logos never change size. The chosen one carries the message box to its place and back.
    matchMedia=watch;
    const box=n=>n.getBoundingClientRect(), pill=$("book-pill"), frame=input.closest(".entry");
@@ -2188,7 +2196,7 @@ I wrote the first draft.}
      await tick();
    }
    await until(()=>shell.classList.contains("bars-away") && !shown($("book-tools")) && !shown($("book-selection")) && shown(strip),"bars stayed while reading on");
-   check(strip.textContent.includes("¶") && $("book-left").offsetWidth && $("book-right").offsetWidth,"position strip or speakers missing");
+   check(strip.textContent.includes("¶") && (splitView || $("book-left").offsetWidth && $("book-right").offsetWidth),"position strip or speakers missing");
    doc.scrollTop-=40;
    await until(()=>!shell.classList.contains("bars-away") && shown($("book-tools")) && selectionBelowHeader(),"bars did not return");
    doc.scrollTop+=80;

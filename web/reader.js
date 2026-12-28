@@ -742,7 +742,7 @@ function makeReader() {
     if (!active()) return;
     unfold(false);
     settle();
-    const from = agent, moving = animate && !!who !== !!from && !still() && $("composer").offsetWidth;
+    const from = agent, moving = animate && !!who !== !!from && !split.matches && !still() && $("composer").offsetWidth;
     const chat = moving && from && dock();
     if (chat) shell.classList.add("sliding");
     if (who && !pinned) choose(focus,true);
