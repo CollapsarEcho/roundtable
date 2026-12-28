@@ -1,0 +1,16 @@
+# A local board can be created beside the application. Keep local data private.
+/*
+!/.gitignore
+!/README.md
+!/start.sh
+!/roundtable.py
+!/gemini_provider.py
+!/journal.py
+!/local_process.py
+!/manuscript.py
+!/passage.py
+!/tests/
+!/web/
+__pycache__/
+*.pyc
+/web/avatar.png
