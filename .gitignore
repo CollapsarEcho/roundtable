@@ -8,6 +8,7 @@
 !/journal.py
 !/local_process.py
 !/manuscript.py
+!/floats.py
 !/passage.py
 !/tests/
 !/web/

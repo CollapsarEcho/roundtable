@@ -8,7 +8,7 @@ const drafts = new Map(), quotes = new Map(), sending = new Set();
 let events = null;     // Live connection
 let liveNodes = {};    // Streaming replies
 let stick = true;      // Follow the latest message
-const unfolded = new Set();     // Long messages expanded by the reader
+const folded = new Set();       // Long messages the reader closed
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -47,9 +47,49 @@ async function api(path, body, seconds) {
 function toast(text) {
   $("toast").textContent = text;
   $("toast").hidden = false;
+  placeFloats();
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { $("toast").hidden = true; }, 5000);
 }
+
+// With text and chat side by side, dialogs and notices open on the side the author is using.
+let usingText = false;
+for (const type of ["pointerdown","click","keydown"]) document.addEventListener(type, (event) => {
+  const at = event.target instanceof Element ? event.target : null;
+  if (!at || at === document.body || at.closest("dialog,#toast")) return;
+  usingText = !!at.closest("#book,#book-tools,#book-selection,#book-actions");
+}, true);
+
+function placeFloats() {
+  const room = document.querySelector(".room"), box = $("journal"), note = $("toast");
+  const apart = room.classList.contains("apart"), placed = apart || !narrow.matches;
+  for (const node of [box,note]) node.classList.toggle("placed",placed);
+  box.classList.toggle("one-side",apart);
+  if (!placed) return;
+  let {left,top,right,bottom} = room.getBoundingClientRect(), foot = 26;
+  if (apart) {
+    const bar = usingText ? $("book-tools") : room.querySelector(".top"), body = $(usingText ? "book" : "scroll");
+    ({left,right} = body.getBoundingClientRect());
+    top = bar.getBoundingClientRect().top;
+    bottom = (usingText ? body : $("composer")).getBoundingClientRect().bottom;
+    foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
+  } else if (currentMode === "book") foot = Math.max(76,$("book-actions").offsetHeight + 26);
+  const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
+  for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) set(box,name,value);
+  set(note,"--at",(left+right)/2);
+  set(note,"--foot",innerHeight-bottom+foot);
+  set(note,"--room",Math.min(520,right-left-32));
+  // A side dragged very small lends its dialog some of the other one.
+  const grow = (from, to, least, limit) => {
+    const size = Math.min(limit,Math.max(least,to-from)), start = Math.min(limit-size,Math.max(0,(from+to-size)/2));
+    return [start,limit-start-size,size];
+  };
+  const [l,r,w] = grow(left,right,344,innerWidth), [t,b,h] = grow(top,bottom,420,innerHeight);
+  box.style.setProperty("--spot",[t,r,b,l].map(n => Math.round(n) + "px").join(" "));
+  set(box,"--wide",Math.min(608,w-24));
+  set(box,"--high",Math.min(840,h-24));
+}
+addEventListener("resize", placeFloats);
 
 /* ---------- Markdown rendering with DOM nodes ---------- */
 
@@ -325,7 +365,7 @@ function drawSide() {
         el("strong", { title: project.path }, project.name),
         threads.length ? null : el("button", { class: "link", type: "button", title: "Removes it from this list only. No files are touched", onclick: () => removeProject(project.path) }, "Remove"),
         el("button", { class: "add", type: "button", title: "New chat", "aria-label": "New chat in " + project.name,
-          disabled: !project.exists, onclick: () => newThread(project.path) }, "+")),
+          disabled: !project.exists, onclick: () => newThread(project.path) }, icon("add"))),
       project.exists ? null : el("p", { class: "problem" }, "Folder missing: " + project.path),
       el("ul", { class: "threads" }, ...threads.map(t => {
         const preview = t.speaker ? speakerName(t.speaker) + ": " + t.preview : t.preview;
@@ -423,7 +463,9 @@ async function removeProject(path) {
 }
 
 /* Remember the desktop sidebar state. Start with the mobile drawer closed. */
-const narrow = matchMedia("(max-width: 860px)");
+// A touch screen held upright, or too narrow for text and chat side by side, works like a phone. As in style.css.
+const handheld = "(hover: none) and (pointer: coarse) and (orientation: portrait), (hover: none) and (pointer: coarse) and (max-width: 1049px)";
+const narrow = matchMedia("(max-width: 860px), " + handheld);
 
 function localFlag(key, value) {
   try {
@@ -605,8 +647,6 @@ function receive(event, landing = false) {
         else if (selectedPlan === event.message.report_for) viewPlan(room.plans[selectedPlan]);
       }
     }
-    // Keep a live reply open for someone reading it. Reports arrive all at once.
-    if (!stick && !event.message.report_for) unfolded.add(event.message.id);
     appendMessage(event.message);
     syncCards(event);
   } else if (event.type === "plan") {
@@ -696,6 +736,7 @@ function drawRoom() {
   $("title").textContent = room.title;
   document.title = room.title + " · Roundtable";
   drawPlans();
+  if (currentMode !== "book") book.arrange();
   $("composer").hidden = false;
   drawLog();
   drawComposer();
@@ -774,18 +815,45 @@ const isPlan = m => m.status === "ok" && PLAN_STAGES.includes(m.stage);
 const isProposal = m => isPlan(m) && m.stage !== "summary";
 const stamp = ts => ts ? el("time", { title: clock(ts) }, when(ts)) : null;
 const actions = (...buttons) => el("div", { class: "acts" }, ...buttons);
+// One main button, one second choice, and the rest in a menu.
+const decisions = (...buttons) => el("div", { class: "acts decide" }, ...buttons);
 function action(label, onclick, style = "", idle = false) {
   return el("button", { type: "button", class: style, onclick,
     ...(idle ? { "data-idle": "", disabled: !!room.busy } : {}) }, label);
 }
 
-function closeAction(m, draft = false) {
-  const start = action(draft ? "Withdraw" : "Close", () => {
+// Seldom used actions wait behind "…". Only one of these menus is open at a time.
+let shutMenu = null;
+function more(...items) {
+  const shut = () => {
+    list.hidden = true;
+    button.setAttribute("aria-expanded","false");
+    shutMenu = null;
+  };
+  const list = el("div", { class: "popup", role: "menu", "aria-label": "More", hidden: true }, ...items);
+  const button = el("button", { type: "button", class: "more-button", title: "More", "aria-label": "More",
+    "aria-haspopup": "menu", "aria-expanded": "false", onclick: event => {
+      event.stopPropagation();
+      if (!list.hidden) return shut();
+      shutMenu?.();
+      list.hidden = false;
+      button.setAttribute("aria-expanded","true");
+      shutMenu = shut;
+      // Open upwards unless the top of the chat is too close.
+      const above = button.getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
+      list.classList.toggle("below",above < list.offsetHeight + 12);
+    } }, icon("more",false));
+  for (const item of items) item.setAttribute("role","menuitem");
+  return el("div", { class: "more" }, button, list);
+}
+
+function closeAction(m) {
+  const start = action("Close", () => {
     confirm.disabled = !!room.busy;
     start.replaceWith(confirm, cancel);
     cancel.focus({preventScroll:true});
   }, "quiet", true);
-  const confirm = action(draft ? "Withdraw draft" : "Close item", e => act(e, "close", { message:m.id }), "quiet", true);
+  const confirm = action("Close item", e => act(e, "close", { message:m.id }), "quiet", true);
   const cancel = action("Cancel", () => {
     confirm.replaceWith(start);
     cancel.remove();
@@ -795,20 +863,32 @@ function closeAction(m, draft = false) {
   return start;
 }
 
-const cardPaths = {
-  reply: "M10 5 3 12l7 7M3 12h10a8 8 0 0 1 8 8",
-  feedback: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M7 9h10M7 13h6",
-  summary: "M15 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0Z M21.5 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0Z",
-  plan: "M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 12h8M8 16h5",
-  report: "M4 3v16a1 1 0 0 0 1 1h16M9 15v-4m5 4V5m5 10V8",
-  approved: "M21.25 12a9.25 9.25 0 1 1-18.5 0 9.25 9.25 0 1 1 18.5 0Z m-13.25 0 2.7 2.7 5.5-5.5",
-  history: "M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"
-};
-function cardIcon(kind) {
-  const icon = $("card-icon").content.cloneNode(true);
-  icon.querySelector("path").setAttribute("d", cardPaths[kind]);
-  return el("span", { class: "card-icon" }, icon);
+function icon(name, small = true) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  svg.setAttribute("class", small ? "icon small" : "icon");
+  svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name);
+  svg.append(use);
+  return svg;
 }
+// Changes under review look the same in a manuscript and in a single passage.
+function viewSwitch(diff, show, plain = "Preview") {
+  const view = (label, changes) => {
+    const button = action(label, () => { if (diff !== changes) show(changes); });
+    button.setAttribute("aria-pressed", String(diff === changes));
+    return button;
+  };
+  return el("div", { class: "review-view", role: "group", "aria-label": "Show the text with changes or as it would read" },
+    view("Changes", true), view(plain, false));
+}
+function reviewBar(by, chat, middle, discard, accept) {
+  const logo = by && el("button", { type: "button", class: "review-author", title: "Written by " + NAMES[by] + ". Open the chat",
+    "aria-label": "Chat with " + NAMES[by], onclick: chat }, face(by));
+  return [el("div", { class: "review-nav" }, logo, ...middle), el("div", { class: "review-main" }, discard, accept)];
+}
+
+const cardIcon = kind => el("span", { class: "card-icon" }, icon(kind));
 
 function resultCard(m, kind, label, ...content) {
   const report = kind === "report";
@@ -831,9 +911,9 @@ function planCard(id) {
   const old = superseded(id);
   return el("section", { class:"plan", id:"plan-"+id },
     record(old ? "history" : "approved", (old ? "Superseded" : "Approved") + " · " + version(plan), plan.title, ts,
-      actions(action("View plan",()=>viewPlan(plan),"primary"),
-        action("Add report",()=>editEntry(plan,false),"link"),
-        !old ? action("Update plan",()=>editEntry(plan,true),"link",true) : null),
+      decisions(action("View plan",()=>viewPlan(plan),"primary"),
+        ...(old ? [action("Add report",()=>editEntry(plan,false)), more()] :
+          [action("Update plan",()=>editEntry(plan,true),"",true), more(action("Add report",()=>editEntry(plan,false)))])),
       ...(plan.tasks || []).map(t => t.report ? rec("Earlier report · " + t.provider,t.report) : null)));
 }
 
@@ -891,8 +971,8 @@ function planChoice(m) {
   const state = editing.get(m.id) || {};
   const content = el("div", { class: "plan-text", hidden: !state.open }, body);
   const intro = body.querySelector(":scope > p")?.textContent;
-  const preview = intro && intro !== title ? el("p", { class: "excerpt", hidden: !!state.open }, intro) : null;
-  const view = action(state.open ? "Hide plan" : "View plan", () => {
+  const preview = intro && intro !== title ? el("p", { class: "excerpt", hidden: !!state.open, onclick: () => peek() }, intro) : null;
+  const unfold = () => {
     stick = false;
     state.open = !state.open;
     editing.set(m.id, state);
@@ -901,7 +981,9 @@ function planChoice(m) {
     view.textContent = state.open ? "Hide plan" : "View plan";
     view.setAttribute("aria-expanded", String(state.open));
     if (state.open) view.closest(".decision").scrollIntoView({ block: "nearest" });
-  }, "link");
+  };
+  const view = action(state.open ? "Hide plan" : "View plan", unfold);
+  const peek = () => { if (getSelection().isCollapsed) unfold(); };
   view.setAttribute("aria-expanded", String(!!state.open));
   const candidate = room.candidate?.message === m.id ? room.candidate : null;
   const review = room.messages.find(r => r.id === candidate?.review);
@@ -919,12 +1001,13 @@ function planChoice(m) {
     else act(e, "respond", {message:m.id,comment:input.value});
   }, "primary", true);
   const edit = el("div", {class:"edit"}, input, actions(submit, action("Cancel", () => toggle(false))));
-  const buttons = actions(outdated ? action("Use discussion",e=>act(e,"respond",{
+  const revise = action("Revise", () => toggle(true),disputed ? "primary" : "",true);
+  const buttons = decisions(...(disputed ? [revise,action("Decide…",()=>toggle(true,true))] :
+    [outdated ? action("Use discussion",e=>act(e,"respond",{
       message:m.id,comment:"Use the latest discussion and feedback. Keep the other constraints and explain what changed."}),"primary",true)
-      : incomplete ? action("Retry review",e=>act(e,"retry-review",{message:m.id}),"",true) :
-      disputed ? action("Decide…",()=>toggle(true,true)) :
-      action("Approve", e=>act(e,"approve",{message:m.id}),"primary approve",true),
-      action("Revise", () => toggle(true),disputed ? "primary" : outdated ? "link" : "",true), view, closeAction(m, true));
+      : incomplete ? action("Retry review",e=>act(e,"retry-review",{message:m.id}),"primary",true)
+      : action("Approve", e=>act(e,"approve",{message:m.id}),"primary approve",true), revise]),
+    more(view, action("Withdraw draft", e=>act(e,"close",{message:m.id}),"warn",true)));
   function toggle(open,deciding=false) {
     if (state.deciding !== deciding && state.revising) input.value = state.comment = "";
     state.revising = open;
@@ -947,7 +1030,8 @@ function planChoice(m) {
   if (feedback && (disputed || incomplete)) feedback.open = true;
   const basedOn = room.plans[m.base_plan];
   return resultCard(m, "plan", "Plan",
-    el("div", { class: "card-title" }, heading?.nextElementSibling ? heading : el("strong", {}, title),
+    // The title and the excerpt open the plan as well.
+    el("div", { class: "card-title", onclick: peek }, heading?.nextElementSibling ? heading : el("strong", {}, title),
       el("span", { class: disputed || outdated || (incomplete && !room.busy) ? "status attention" : "status" }, label)),
     preview,
     basedOn ? el("p",{class:"hint"},"Updates " + planLabel(basedOn)) : null,
@@ -1058,6 +1142,7 @@ function showPage(title, id = null) {
   fallback.value = "";
   for (const area of [pages, tools, controls]) area.replaceChildren();
   pages.scrollTop = journal.querySelector("footer").scrollTop = 0;
+  placeFloats();
   if (!journal.open) journal.showModal();
   $("journal-title").focus({preventScroll:true});
   return page;
@@ -1121,8 +1206,14 @@ async function viewPlan(plan) {
   const origin = room.messages.find(m => m.id === plan.message);
   const caption = [old ? "Superseded" : "Approved",version(plan),plan.ts && clock(plan.ts)].filter(Boolean);
   $("journal-title").textContent = caption.join(" · ");
-  pages.append(actions(prior && action("‹ " + version(prior), () => viewPlan(prior), "link"),
-    next && action(version(next) + " ›", () => viewPlan(next), "link"),
+  const step = (other,sign,title) => {
+    const link = action(version(other), () => viewPlan(other), "link");
+    link.title = title;
+    link[sign === "left" ? "prepend" : "append"](icon(sign));
+    return link;
+  };
+  pages.append(actions(prior && step(prior,"left","Earlier version"),
+    next && step(next,"right","Later version"),
     action("Add report",()=>editEntry(plan,false),"link"),
     !old ? action("Update plan",()=>editEntry(plan,true),"link",true) : null));
   if (plan.reason) pages.append(el("p",{class:"hint"},plan.reason));
@@ -1177,6 +1268,66 @@ function editEntry(plan, updating, report = null) {
 
 $("plans").onclick = () => plansMenu(true);
 $("journal-close").onclick = () => journal.close();
+/* A click outside closes a dialog. On phones it is a sheet that can also be pulled down.
+   Neither works once something has been typed. */
+const sheet = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), " + handheld); // As in style.css.
+const typed = box => box === $("profile-dialog") ? pendingPhoto !== undefined || $("nickname").value !== NAMES.user :
+  box === journal && [...pages.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],.book-query)")].some(n => n.value.trim());
+for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
+  const outside = event => {
+    const area = box.getBoundingClientRect();
+    return event.target === box && (event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom);
+  };
+  let pressedOutside = false, pull = null;
+  box.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+  box.addEventListener("click", event => {
+    if (pressedOutside && outside(event) && !typed(box)) box.close();
+    pressedOutside = false;
+  });
+  const drop = () => { pull = null; box.style.translate = box.style.transition = ""; };
+  box.addEventListener("touchstart", event => {
+    if (pull) drop();
+    if (!sheet.matches || event.touches.length !== 1 || outside(event.touches[0]) ||
+        event.target.closest("textarea,select,input,label")) return;
+    // Text that is scrolled down scrolls back first.
+    if (box.scrollTop > 0) return;
+    for (let node = event.target; node !== box; node = node.parentElement) if (node.scrollTop > 0) return;
+    const {clientX:x,clientY:y} = event.touches[0];
+    pull = {x,y,last:y,time:event.timeStamp,speed:0,by:0};
+  },{passive:true});
+  box.addEventListener("touchmove", event => {
+    if (!pull) return;
+    if (event.touches.length !== 1) return drop();
+    const {clientX:x,clientY:y} = event.touches[0], by = y-pull.y;
+    // Up, sideways or after a long press, the finger scrolls or selects text.
+    if (!pull.by && (by <= 0 || Math.abs(x-pull.x) > by || event.timeStamp-pull.time > 450)) return void (pull = null);
+    event.preventDefault();
+    pull.speed = (y-pull.last) / Math.max(1,event.timeStamp-pull.time);
+    pull.last = y;
+    pull.time = event.timeStamp;
+    pull.by = Math.max(1,by);
+    box.style.transition = "none";
+    box.style.translate = "0 " + (typed(box) ? pull.by/4 : pull.by) + "px";
+  },{passive:false});
+  box.addEventListener("touchend", event => {
+    if (!pull) return;
+    const {by,speed,time} = pull;
+    drop();
+    if (by > 8 && event.cancelable) event.preventDefault(); // Not a tap on what lies under the finger.
+    const flick = speed > .5 && event.timeStamp-time < 90;
+    if (!typed(box) && by > 8 && (flick || by > Math.min(160,box.offsetHeight*.35))) box.close();
+  });
+  box.addEventListener("touchcancel", () => pull && drop());
+}
+// Safari lays the keyboard over the page. A sheet with a text field then moves up by its height.
+function clearKeyboard() {
+  const {height,offsetTop,scale} = visualViewport, page = document.documentElement.style;
+  const full = Math.max(innerHeight,document.documentElement.clientHeight);
+  const shown = scale < 1.01 && full-height > 100; // Smaller differences are the browser's own bars.
+  page.setProperty("--keyboard",(shown ? Math.max(0,Math.round(full-height-offsetTop)) : 0) + "px");
+  page.setProperty("--seen",shown ? Math.round(height) + "px" : "100dvh");
+}
+for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
 journal.onclose = () => { if (!journal.open) { page++; selectedPlan=null; } };
 
 const art = () => $("table-art").content.firstElementChild.cloneNode(true);
@@ -1239,9 +1390,13 @@ function face(who, interactive = false) {
     logo && logo.querySelector("path").getAttribute("d") ? logo.cloneNode(true) : initial(NAMES[who]));
 }
 
-function bubble(who, meta, ...content) {
+/* A computer shows the avatar, a byline and a bubble. A phone starts an answer with a line that
+   carries the logo and the model, gives the text the full width and closes with the `.foot` row.
+   The row repeats what the byline holds on a computer. The style sheet shows one of the two. */
+function bubble(who, meta, content, foot) {
   return el("article", { class: "msg " + (who === "user" ? "me" : who) }, face(who,true),
-    el("div", { class: "stack" }, el("div", { class: "meta" }, ...meta), ...content));
+    el("div", { class: "stack" }, el("div", { class: "meta" }, ...meta), ...content,
+      el("div", { class: "foot" }, who === "user" ? null : face(who), ...foot)));
 }
 
 function turnInfo(message) {
@@ -1284,31 +1439,27 @@ function turnCard(message) {
   const state = { stopped: "stopped, incomplete", error: "could not answer" }[message.status];
   const label = labelOf(message);
   const earlier = message.earlier_question;
+  const stamp = () => chatStamp(message.ts,label), trouble = () => state && el("span",{class:"bad"},state);
   const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label,
-    chatStamp(message.ts,label), state && el("span",{class:"bad"},state)],
-    message.book ? book.quotation(message) : null,
-    message.text ? el("div", { class: "bubble", "data-id": message.id }, message.status === "error" ? el("div", { class: "body" }, message.text) : markdown(message.text)) : null,
+    stamp(), trouble()],
+    [message.text ? el("div", { class: "bubble", "data-id": message.id }, message.status === "error" ? el("div", { class: "body" }, message.text) : markdown(message.text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
-      "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null,
-    turnInfo(message));
+      "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
+    [turnInfo(message), trouble(), stamp()]);
+  const foot = card.querySelector(".foot");
   if (message.status === "error") card.classList.add("error");
   if (message.book && message.status === "ok") {
-    const stack = card.querySelector(".stack");
-    const row = el("div", {class:"book-response"});
-    const info = stack.querySelector(":scope > .steps, :scope > .now");
-    if (info) row.append(info);
     if (message.revisions) {
-      book.addRevision(row,message);
+      book.addRevision(foot,message);
       if (message.recovered_from) book.refreshRecovery();
-    } else if (message.retry_deletion) row.append(book.recoveryButton(message));
+    } else if (message.retry_deletion) foot.append(book.recoveryButton(message));
     else if (message.text && ["guidance","rewrite"].includes(message.stage))
-      row.append(action("Use feedback", () => book.reviseRange(message)));
-    if (row.children.length) stack.append(row);
+      foot.append(action("Use feedback", () => book.reviseRange(message)));
+    if (foot.querySelector(".steps, .now, button")) foot.classList.add("book-response");
   } else if (!message.book && message.writing && message.status === "ok") {
-    const stack = card.querySelector(".stack");
     const button = message.suggestion ? action("Compare", () => openProposal(message)) :
       message.stage !== "rewrite" ? action("Use feedback", () => useFeedback(message)) : null;
-    if (button) stack.append(actions(button));
+    if (button) foot.append(actions(button));
   }
   return card;
 }
@@ -1316,11 +1467,11 @@ function turnCard(message) {
 function liveCard(agent, state) {
   const body = el("div", { class: "bubble" });
   const now = el("p", { class: "now" });
-  const time = el("span");
+  const time = [0, 1].map(() => el("span", { class: "elapsed" }));
   liveNodes[agent] = { body, now, time, text: null };
   const label = ["book","revise"].includes(currentMode) || state.paired ? "" : labelOf(state);
-  const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null, time],
-    state.book_quote ? book.quotation(state) : null, body, now);
+  const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null, time[0]],
+    [body], [now, time[1]]);
   card.dataset.live = agent;
   fillLive(agent, state);
   return card;
@@ -1335,7 +1486,8 @@ function fillLive(agent, state) {
     nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "typing" }, el("span", { class: "sr" }, "Typing"), el("i"), el("i"), el("i")));
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
-  nodes.time.textContent = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
+  const elapsed = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
+  for (const node of nodes.time) node.textContent = elapsed;
 }
 
 function scheduleLive() {
@@ -1392,7 +1544,7 @@ function drawQuote() {
   preview.hidden = !source;
   preview.replaceChildren();
   if (source) preview.append(quoteSnippet(source),
-    el("button", {type:"button", class:"unquote", "aria-label":"Cancel reply", onclick:()=>setQuote(null)}, "×"));
+    el("button", {type:"button", class:"unquote", "aria-label":"Cancel reply", onclick:()=>setQuote(null)}, icon("close")));
 }
 
 // A reader chat follows the room's append order, independently of the selected text.
@@ -1425,13 +1577,18 @@ function messageNode(m) {
       markdown([item.worktree,...(item.files || []).map(f=>f.path)].filter(Boolean).join("\n\n")));
   } else if (m.who === "user") {
     const source = m.quote && room.messages.find(x => x.id === m.quote);
+    const about = m.aside ? "Interjection" : m.writing && !m.book ? version(m) : null;
+    // The selected words stand above the note about them. Older notes left them to the answer.
+    const quote = m.book && m.span && book.quotation(m.book_quote ? m :
+      room.messages.slice(room.messages.indexOf(m) + 1).find(x => x.who !== "user") || m);
     card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",
-      [m.aside ? "Interjection" : m.writing && !m.book ? version(m) : null, chatStamp(m.ts), el("b", {}, NAMES.user)],
-      el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text)));
+      [about, chatStamp(m.ts), el("b", {}, NAMES.user)],
+      [quote || null, el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text))],
+      [about && el("span", {class:"about"}, about), chatStamp(m.ts)]);
     if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) {
-      const row = el("div", {class:"book-response"});
-      book.addRevision(row,m);
-      card.querySelector(".stack").append(row);
+      const foot = card.querySelector(".foot");
+      book.addRevision(foot,m);
+      foot.classList.add("book-response");
     }
   } else if (m.who === "system") {
     card = el("p", { class: "note" + (m.status === "error" ? " bad" : "") }, m.text);
@@ -1439,10 +1596,16 @@ function messageNode(m) {
   if (!m.book && !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for)) {
     const bar = card.querySelector("header, .record-body, .meta");
     if (bar) {
-      const arrow = cardIcon("reply").firstElementChild;
-      const reply = el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
-        onclick:()=>setQuote(m.id)}, arrow);
-      if (bar.matches(".record-body")) {
+      const replyButton = () => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
+        onclick:()=>setQuote(m.id)}, icon("reply"));
+      const reply = replyButton();
+      card.querySelector(".foot > .chat-time")?.after(replyButton());
+      const menu = bar.querySelector(".popup");
+      if (menu) {
+        const item = action("Reply", () => setQuote(m.id));
+        item.setAttribute("role","menuitem");
+        menu.append(item);
+      } else if (bar.matches(".record-body")) {
         reply.append("Reply");
         (bar.querySelector(".acts") || bar).append(reply);
       } else if (m.who === "user") bar.prepend(reply);
@@ -1565,16 +1728,17 @@ function drawLog() {
   drawLive();
 }
 
-/* Long messages use a short preview. Structured summaries keep all four topics. */
+/* Messages show in full. One longer than a screen can be closed at its end, down to a short preview.
+   Structured summaries keep all four topics there. */
 function foldLong(root = $("log")) {
   const bubbles = [...root.querySelectorAll(".bubble[data-id]")];
   for (const button of root.querySelectorAll("button.fold")) button.remove();
   for (const box of bubbles) box.classList.remove("folded");
-  const long = bubbles.filter((box) => box.offsetHeight > innerHeight * 0.6);
+  const long = bubbles.filter((box) => box.offsetHeight > innerHeight);
   for (const box of long) {
     const button = el("button", { type: "button", class: "fold", onclick: () => {
       const open = box.classList.contains("folded");
-      if (open) unfolded.add(box.dataset.id); else unfolded.delete(box.dataset.id);
+      if (open) folded.delete(box.dataset.id); else folded.add(box.dataset.id);
       stick = false;
       show(open);
       // Return to the message start when collapsing partway through.
@@ -1587,7 +1751,7 @@ function foldLong(root = $("log")) {
         box.closest(".summary-card") ? "Show full summary" : "Show more";
       button.setAttribute("aria-expanded", String(open));
     };
-    show(unfolded.has(box.dataset.id));
+    show(!folded.has(box.dataset.id));
     const bar = box.nextElementSibling;
     if (bar?.matches(".acts")) bar.prepend(button);
     else box.append(button);
@@ -1913,27 +2077,30 @@ function drawPassage(proposal = null, diff = !!proposal) {
     history.value = base.id;
     viewPassage(saved);
   }}, ...versions.slice().reverse().map(m => new Option(version(m) + (m === base ? " · Current" : ""),m.id)));
-  const toggle = (caption, active) => {
-    const button = action(caption, () => { if (!active) drawPassage(proposal,!diff); });
-    button.setAttribute("aria-pressed", String(active));
-    return button;
-  };
-  tabs.replaceChildren(proposal ? el("strong", {}, "Suggestion") : history);
-  if (previous) tabs.append(toggle(proposal ? "Preview" : "Draft", !diff), toggle("Changes",diff));
-  else tabs.append(el("small",{class:"hint"},"Select text to limit edits"));
+  const show = changes => drawPassage(proposal,changes);
+  tabs.hidden = !!proposal;
+  tabs.replaceChildren(history, previous ? viewSwitch(diff,show,"Draft")
+    : el("small",{class:"hint"},"Select text to limit edits"));
   body.replaceChildren(...(diff ? [changes(previous.text,shown)] : prose(shown)));
   body.scrollTop = 0;
   body.classList.toggle("selectable", !diff);
   paperSpan = null;
   $("paper-scope").hidden = true;
+  bar.className = proposal ? "review-bar" : "acts";
   if (proposal) {
-    bar.replaceChildren(action("Keep " + version(base), () => drawPassage()),
-      action("Use revision", e => saveVersion(e, {proposal:proposal.id, base:base.id}), "primary", true));
-    requestAnimationFrame(() => {
+    const jump = () => {
       const change = body.querySelector("del,ins");
       if (change) body.scrollTop += change.getBoundingClientRect().top - body.getBoundingClientRect().top
         - Math.min(64,body.clientHeight/6);
-    });
+    };
+    const next = version({version:(base.version || 1) + 1});
+    const place = action(el("span",{},version(base) + " → " + next), jump, "review-place");
+    place.title = "Accept saves this as " + next + ". Return to the first change";
+    const discard = action("Discard", () => drawPassage(), "danger");
+    discard.title = "Keep " + version(base) + ". The suggestion stays in the chat";
+    bar.replaceChildren(...reviewBar(proposal.who, () => { setReading(false); jumpToSource(proposal.id); }, [place,viewSwitch(diff,show)],
+      discard, action("Accept", e => saveVersion(e, {proposal:proposal.id, base:base.id}), "primary", true)));
+    requestAnimationFrame(jump);
   } else {
     bar.replaceChildren(action("Edit", () => passageForm(true, base.text), "", true),
       action("Copy text", () => copyPassage(base,false),"quiet"));
@@ -1967,7 +2134,7 @@ document.addEventListener("selectionchange", () => {
   const selection = notation.selection(text,activeProposal?.suggestion || passageBase().text,range);
   if (!selection) return;
   paperSpan = selection.span;
-  $("paper-scope").replaceChildren("Only “",...notation.parts(notation.excerpt(selection.text.trim(),36)),"” ×");
+  $("paper-scope").replaceChildren("Only “",...notation.parts(notation.excerpt(selection.text.trim(),36)),"”",icon("close"));
   $("paper-scope").hidden = !$("paper-role").value.startsWith("rewrite:");
 });
 $("paper-scope").onclick = () => { paperSpan = null; $("paper-scope").hidden = true; getSelection().removeAllRanges(); };
@@ -2081,29 +2248,12 @@ function grow() {
 
 /* Slash commands and mentions share keyboard and touch handling. */
 const commands = {
-  model: ["Models & effort", "M3 5h4m4 0h6M3 10h10m4 0h0M3 15h7m4 0h3M7 3v4m6 1v4m-3 1v4"],
-  plan: ["Draft a plan", "M8 5h9M8 10h9M8 15h9M2 5l1 1 2-2M2 10l1 1 2-2M2 15l1 1 2-2"],
-  debate: ["Compare views", "M3 3h11v9H8l-4 3v-3H3zM16 7h1v9h-2v2l-3-2H9"],
-  delegate: ["Copy an approved plan", "M4 16 16 4M6 4h10v10M4 4v5m7 7h5"],
-  revise: ["Revise manuscript", "M3 17l4-1L17 6l-3-3L4 13zM11 6l3 3M11 17h6"],
+  model: ["Models & effort", "models"],
+  plan: ["Draft a plan", "plan"],
+  debate: ["Compare views", "debate"],
+  delegate: ["Copy an approved plan", "delegate"],
+  revise: ["Revise manuscript", "edit"],
 };
-function commandIcon(key) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  svg.setAttribute("viewBox", "0 0 20 20");
-  svg.setAttribute("width", "18");
-  svg.setAttribute("height", "18");
-  svg.setAttribute("aria-hidden", "true");
-  path.setAttribute("d", commands[key][1]);
-  path.setAttribute("fill", "none");
-  path.setAttribute("stroke", "currentColor");
-  path.setAttribute("stroke-width", "1.5");
-  path.setAttribute("stroke-linecap", "round");
-  path.setAttribute("stroke-linejoin", "round");
-  svg.append(path);
-  return svg;
-}
-
 function hidePicker() {
   $("mention").hidden = true;
   $("mention").replaceChildren();
@@ -2182,7 +2332,7 @@ function drawMention(index = 0) {
       if (e.pointerType !== "mouse" && e.isPrimary) pick(agent, at);
     },
     onclick: () => pick(agent, at) }, ...(at.slash
-      ? [commandIcon(agent), "/" + agent, el("small", {}, commands[agent][0])]
+      ? [icon(commands[agent][1]), el("code", {}, "/" + agent), el("small", {}, commands[agent][0])]
       : [face(agent), NAMES[agent]]))));
   $("text").setAttribute("aria-activedescendant", "pick-" + picked);
   const choice = menu.children[picked];
@@ -2411,6 +2561,8 @@ $("title").onclick = event => { event.stopPropagation(); chatMenu(room && $("cha
 $("chat-rename").onclick = editTitle;
 $("chat-save").onclick = saveChat;
 $("clear-mode").onclick = () => activateCommand("chat");
+// Safari on phones shows the pressed state only on pages that listen for touches.
+document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
   if (currentMode === "book") book.composer();
@@ -2455,9 +2607,9 @@ $("menu").addEventListener("click", (event) => {
 narrow.addEventListener("change", resetSide);
 resetSide();
 document.addEventListener("click", (event) => { if (!$("side").contains(event.target)) closeDrawer();
-  if (event.target.isConnected && !event.target.closest('#model-panel,[aria-controls="model-panel"]')) showModels(false); chatMenu(false); });
+  if (event.target.isConnected && !event.target.closest('#model-panel,[aria-controls="model-panel"]')) showModels(false); chatMenu(false); shutMenu?.(); });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { chatMenu(false); $("recent-hint").hidden = true; closeDrawer(); showModels(false); }
+  if (event.key === "Escape") { chatMenu(false); shutMenu?.(); $("recent-hint").hidden = true; closeDrawer(); showModels(false); }
 });
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");

@@ -9,6 +9,7 @@ import argparse
 import base64
 import journal
 import passage
+import floats
 import manuscript
 import local_process
 from local_process import Stopped, kill_group, owned_process
@@ -894,16 +895,23 @@ class Room:
             raise UserError("Choose a complete revision of this version.")
         return dict(current, text=ref["suggestion"])
 
+    def registered(self):
+        if str(self.project) not in self.app.config["projects"] or os.path.realpath(self.project) != str(self.project):
+            raise UserError("Add this project again before reading a chapter.")
+
+    def figure(self, key, large):
+        """An image that this project's manuscript includes. No other file can be asked for."""
+        self.registered()
+        try:
+            return floats.picture(self.project, key, large)
+        except (OSError, ValueError) as exc:
+            raise UserError(str(exc)) from exc
+
     def paper(self, action, body):
         """Only append revisions to the room. Never write into a manuscript project."""
-        def registered():
-            if (str(self.project) not in self.app.config["projects"]
-                    or os.path.realpath(self.project) != str(self.project)):
-                raise UserError("Add this project again before reading a chapter.")
-
         try:
             if action in ("book-files", "book-source"):
-                registered()
+                self.registered()
                 if action == "book-source":
                     if any(r.busy and r.writing for r in list(self.app.rooms.values()) if r.project == self.project):
                         raise UserError("Wait for the current revision to finish.")
@@ -911,7 +919,7 @@ class Room:
                 return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
             if action in ("book", "book-drafts", "book-turn", "book-join", "book-split", "book-delete", "book-restore",
                           "book-decision", "book-recover", "book-copy"):
-                registered()
+                self.registered()
                 self.app.settle(self.project, self.drafts)
                 if action in ("book", "book-drafts"):
                     with self.drafts.lock:
@@ -922,14 +930,14 @@ class Room:
                                 snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items()}
                             snapshot["only"] = manuscript.contents(self.project)
                         if action == "book":
-                            return {"chapters": manuscript.reader_chapters(self.project, self.drafts),
+                            return {"chapters": floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts)),
                                     **manuscript.preview(self.project), "drafts": snapshot}
                         # A finished edit now comes from the source, so an open reader needs the new text.
                         applied = "landed" in body and body["landed"] != snapshot["landed"]
                         if applied or "draft" in body and any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
                                                    or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
                                                    for m in snapshot["history"]):
-                            snapshot["chapters"] = manuscript.reader_chapters(self.project, self.drafts)
+                            snapshot["chapters"] = floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts))
                         return snapshot
                 with self.lock, self.drafts.lock:
                     messages = self.data["messages"]
@@ -987,7 +995,7 @@ class Room:
                         self.drafts.writers.pop(self.data["id"], None)
                         raise
             if action == "chapter":
-                registered()
+                self.registered()
                 if not body.get("path"):
                     return {"files": passage.sources(self.project), **manuscript.preview(self.project)}
                 text = passage.read(self.project, body["path"])
@@ -999,7 +1007,7 @@ class Room:
                     raise UserError("The draft changed. Check the latest version first.")
                 if action == "copy-passage":
                     if current["source"]:
-                        registered()
+                        self.registered()
                     return {"text": passage.handoff(self.project, self.message(current["root"]), current)}
                 if self.busy:
                     raise UserError("Wait for this turn to finish.")
@@ -1031,7 +1039,7 @@ class Room:
                 if action == "new-passage":
                     text = passage.check_text(body.get("text"))
                     if body.get("path"):
-                        registered()
+                        self.registered()
                     src = passage.source(self.project, body)
                     mid = root = uuid.uuid4().hex[:12]
                     version = 1
@@ -1094,7 +1102,10 @@ class Room:
             if self.busy and (reply or mode != "ask" or self.writing):
                 raise UserError("Wait for the current discussion to finish.")
             fields = dict(reply or {})
-            fields.pop("extra", None)  # Book source snapshot belongs only to the in-flight turn.
+            extra = fields.pop("extra", None)  # Book source snapshot belongs only to the in-flight turn.
+            if fields.get("book") and fields.get("span"):  # The chat shows the selected words with this message.
+                a, b = fields["span"]
+                fields["book_quote"] = extra["texts"][0][a:b]
             if quote is not None:
                 origin = self.message(quote)
                 if (origin.get("review_of") or origin.get("task_id") or origin.get("change")
@@ -1304,8 +1315,6 @@ class Room:
                 turn = turns[agent] = Turn(lambda change, a=agent: self._live(a, change), choice, defaults[agent])
                 self.live[agent] = {"group": group, "label": label, "stage": stage, "text": "", "steps": [],
                                     "started": time.time(), "model": turn.model, "effort": turn.effort}
-                if "book_quote" in meta:
-                    self.live[agent]["book_quote"] = meta["book_quote"]
             self.emit({"type": "live", "all": self.live})
             self.set_busy("%s: %s" % (label, names))
         results = {}
@@ -1844,6 +1853,7 @@ class App:
         self.agents = agents
         self.seats = tuple(agents)
         self.fonts, font_css = font_assets(Path(profile_home or self.home) / "fonts")
+        floats.LIBRARY = Path(profile_home or self.home) / "python"
         self.assets = render_assets(self.seats[0], agents[self.seats[0]], font_css)
         self.lock, self.landed_lock = threading.RLock(), threading.Lock()
         self.rooms, self.status, self.drafts = {}, {}, {}
@@ -2193,7 +2203,7 @@ class Handler(BaseHTTPRequestHandler):
         cache = "no-store"
         if kind == "font/woff2" or (status == 200 and self.path == "/" + KATEX):
             cache = "private, max-age=31536000, immutable"
-        elif kind == "image/png" and not self.path.startswith("/api/avatar/"):
+        elif kind in ("image/png", "image/jpeg") and not self.path.startswith("/api/avatar/"):
             cache = "private, max-age=86400"
         self.send_header("Cache-Control", cache)
         self.send_header("Content-Security-Policy", CSP)
@@ -2315,6 +2325,9 @@ class Handler(BaseHTTPRequestHandler):
             room = self.room(parts[2])
             if parts[3] == "events":
                 return self.stream(room)
+        if len(parts) == 5 and parts[:2] == ["api", "threads"] and parts[3] == "figure":
+            kind, image = self.room(parts[2]).figure(parts[4], "large" in url.query)
+            return self.reply(200, image, kind)
         self.reply(404, {"error": "Page not found"})
 
     def act(self, path, body):
@@ -2475,11 +2488,17 @@ TEXT_ASSETS = {
 }
 
 
+FONT_FACES = {  # File name -> family, weight and style. All of them are optional.
+    "sans": ("Sans", 400, "normal"), "sans-italic": ("Sans", 400, "italic"),
+    "sans-medium": ("Sans", 500, "normal"), "sans-semibold": ("Sans", 600, "normal"),
+    "serif": ("Serif", 400, "normal"), "serif-semibold": ("Serif", 600, "normal"), "mono": ("Mono", 400, "normal")}
+
+
 def font_assets(folder):
-    """Only serve the two optional regular faces, by content URL, after login."""
+    """Only serve the optional font files named above, by content URL, after login."""
     fonts, rules = {}, []
-    for role in ("serif", "mono"):
-        path = folder / (role + ".woff2")
+    for name, (family, weight, style) in FONT_FACES.items():
+        path = folder / (name + ".woff2")
         try:
             if not path.is_file() or path.is_symlink() or path.stat().st_size > 512 * 1024:
                 continue
@@ -2488,11 +2507,11 @@ def font_assets(folder):
             continue
         if not data.startswith(b"wOF2"):
             continue
-        url = f"/fonts/{role}.{hashlib.sha256(data).hexdigest()[:16]}.woff2"
+        url = f"/fonts/{name}.{hashlib.sha256(data).hexdigest()[:16]}.woff2"
         fonts[url] = data
         rules.append(
-            f'@font-face {{ font-family: "Roundtable {role.title()}"; src: url("{url}") format("woff2"); '
-            'font-weight: 400; font-display: swap; '
+            f'@font-face {{ font-family: "Roundtable {family}"; src: url("{url}") format("woff2"); '
+            f'font-weight: {weight}; font-style: {style}; font-display: swap; '
             'unicode-range: U+0000-03FF,U+1D00-1EFF,U+2000-27FF,U+2C00-2EFF,U+FB00-FB06; }\n')
     return fonts, "".join(rules)
 

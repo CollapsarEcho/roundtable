@@ -6,13 +6,15 @@ function makeReader() {
   const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room"), header = shell.querySelector(".top");
   const input = $("text"), partner = "__partner__";
   const speakers = [[$("book-left"),partner],[$("book-right"),"gpt"]];
-  // On a phone the two bars float over the page, so they can slide away without moving the text.
-  const bars = () => narrow.matches && !beside() ? 100 : 0;  // Matches --bars in style.css.
-  const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape)");
-  const joined = matchMedia("(max-width: 980px)"); // The review bar holds both logos.
+  // The round buttons float over the page, on a phone the header too, so they can slide away without
+  // moving the text. Match --head and --row in style.css.
+  const tablet = matchMedia("(min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse)");
+  const rowHeight = () => tablet.matches ? 62 : 45;
+  const bars = () => rowHeight() + (narrow.matches && !beside() ? tablet.matches ? 68 : 55 : 0);
+  const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape), " + handheld);
   // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
-    "(min-width: 600px) and (min-height: 900px) and (orientation: portrait)");
+    "(min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover)");
   const beside = () => !!agent && split.matches;
   // The chat is the ordinary one, with its own header and message box. The passage a note is about sits
   // above the message box like a reply. The reader has its own bar. A wide screen shows both, a phone one
@@ -22,20 +24,22 @@ function makeReader() {
     shell.classList.toggle("apart",apart);
     $("chat-hide").title = apart ? "Hide chat" : "Back to text";
     $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
+    // Two panes on one screen open and close. Two pages follow each other, so arrows lead there and back.
+    for (const [id,arrow] of [["chat-show","back"],["chat-hide","forward"]])
+      $(id).querySelector("use").setAttribute("href","#i-" + (split.matches ? "panel" : arrow));
+    // The cross closes a pane. With one page at a time the reader leads to the chat, and the quote there lets go of the text.
+    $("book-exit").hidden = !split.matches;
+    // An ordinary chat keeps the arrow once its manuscript has been read.
+    shell.classList.toggle("has-text",!active() && !split.matches && !!room?.has_book && wasRead());
     if (agent) { if ($("book-context").nextElementSibling !== $("book-excerpt")) $("book-context").after($("book-excerpt")); }
     else if ($("book-excerpt").parentElement !== $("book-selection")) $("book-selection").append($("book-excerpt"));
     if (apart) { if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions")); }
     else if ($("book-pill").nextElementSibling !== $("book-actions")) $("book-pill").after($("book-actions"));
-    fitPane();
   }
-  // One row holds the chapter, the position and the tools when there is room. A narrow pane takes two,
-  // and so does its review bar.
-  function fitPane() {
-    shell.classList.toggle("tight",panel.clientWidth < 560);
-    const after = (beside() ? panel.clientWidth >= 560 : roomy.matches) ? $("book-index") : $("book-tools");
-    if (after.nextElementSibling !== $("book-selection")) after.after($("book-selection"));
+  function wasRead() {
+    try { if (localStorage.getItem("reading-" + room.id)) return true; } catch {}
+    return room.messages.some(m => m.book);
   }
-  const roomy = matchMedia("(min-width: 1000px)");
   split.addEventListener("change",() => { arrange(); if (active() && focus) { context(); locationBar(); } });
   // Drag the line between text and chat. Each layout remembers its own share for the chat.
   const divider = $("book-split"), tall = matchMedia("(orientation: portrait)");
@@ -52,7 +56,6 @@ function makeReader() {
   function resize(value, save = true) {
     const line = following || focus, top = line?.node.getBoundingClientRect().top;
     const kept = share(value);
-    fitPane();
     const key = "split-" + (tall.matches ? "tall" : "wide");
     // Keep the same paragraph in place while the lines rewrap.
     if (line) panel.scrollTop += line.node.getBoundingClientRect().top - top;
@@ -68,7 +71,7 @@ function makeReader() {
   function shareAt(e) {
     const text = panel.getBoundingClientRect(), chat = $("scroll").getBoundingClientRect(), room = shell.getBoundingClientRect();
     const header = shell.querySelector(".top").offsetHeight; // On a portrait monitor it lies between text and chat.
-    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top) : (e.clientX-room.left)/room.width);
+    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top-rowHeight()) : (e.clientX-room.left)/room.width);
   }
   const shareNow = () => {
     const chat = $("scroll").getBoundingClientRect();
@@ -105,12 +108,13 @@ function makeReader() {
   let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching, reselect, rangeStart;
   const feedbackNotes = new Map();
   const active = () => currentMode === "book";
-  new ResizeObserver(fitPane).observe(panel);
   // The review bar can wrap or move between the manuscript and the composer.
   new ResizeObserver(([entry]) => {
     $("toast").style.setProperty("--review-height", entry.target.offsetHeight + "px");
+    placeFloats();
   }).observe($("book-actions"), {box:"border-box"});
-  roomy.onchange = fitPane;
+  // Dragging the line or changing the message box moves the notice with its side.
+  for (const node of [panel,$("composer")]) new ResizeObserver(() => { if (!$("toast").hidden) placeFloats(); }).observe(node);
   arrange();
   const flat = s => s.replace(/\s+/g," ").trim();
   const base = () => room.messages.findLast(m => m.book)?.id;
@@ -118,6 +122,7 @@ function makeReader() {
   const candidate = () => pending.get(focus?.key);
   const pendingIn = (target, except) => [...pending.values()].find(m =>
     m !== except && m.book.keys.some(k => target.keys.has(k)));
+  const nextTap = "Tap the last paragraph";
   const rangeHint = "Tap the last paragraph or cancel the range before sending.";
   const targetText = b => candidate()?.revisions[b.key] ?? (pending.get(b.key)?.book.join
     ? pending.get(b.key).revisions[b.key] : current(b));
@@ -139,10 +144,10 @@ function makeReader() {
 
   // Reading on hides the bars. Turning back, or reaching the top, returns them.
   function slideBars() {
+    if ((agent && !split.matches) || rangeStart || span) return showBars();
     const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
     const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
     $("book-strip").lastElementChild.style.transform = "scaleX(" + y / end + ")";
-    if (!narrow.matches || agent || rangeStart || span) return showBars();
     lastY = y;
     travel = step * travel < 0 ? step : travel + step;
     if (y < bars() || travel < -12) shell.classList.remove("bars-away");
@@ -278,7 +283,7 @@ function makeReader() {
     const where = locate(pos.seen) || focus;
     const start = pos.seen ? where : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
-    if (restore && draft.agent) discuss(draft.agent,false);
+    if (restore && draft.agent && (chat || split.matches)) discuss(draft.agent,false);
     if (draft && !restore) {
       showPage("Unsent note");
       pages.append(el("p", {}, "The draft or discussion changed. Check the selection before using this note."),el("p",{},draft.text));
@@ -293,19 +298,102 @@ function makeReader() {
 
   const typeset = notation.parts;
 
-  // Only preview simple two-column lists. Keep complex table layouts as source.
-  function glossary(text, title) {
-    const body = text.match(/^\s*\\begin\{tabular\}\s*\{[lcr]{2}\}([\s\S]*?)\\end\{tabular\}\s*$/);
-    if (!body) return;
-    const table = el("table",{class:"book-glossary","aria-label":title});
-    for (const line of body[1].trim().split(/\\\\/)) {
-      if (!line.trim()) continue;
-      const cells = line.split(/(?<!\\)&/).map(s => s.trim());
-      if (cells.length !== 2 || cells.some(s => !s || /\\(?:multicolumn|begin|end|hline)\b/.test(s))) return;
-      table.append(el("tr",{},el("th",{scope:"row"},...typeset(cells[0])),el("td",{},...typeset(cells[1]))));
-    }
-    if (table.rows.length) return table;
+  // Figures, tables and boxes are for reading only. The host has already sorted out their TeX.
+  const lines = text => text.split("\n").flatMap((line,i) => i ? [el("br"),...typeset(line)] : typeset(line));
+
+  function sheet({columns,head,rows}) {
+    const table = el("table",{class:head || rows.some(row => row.rule) ? "" : "plain"}), parts = [el("thead"),el("tbody")];
+    rows.forEach((row,i) => {
+      const line = el("tr",{class:[row.rule && "rule",row.gap && "gap"].filter(Boolean).join(" ")});
+      let at = 0;
+      for (const {text,span = 1,align,under} of row.cells) {
+        const {wrap} = columns[at], across = span === columns.length; // The title of a group stays in view.
+        const cell = el(i < head ? "th" : "td",{},...(across ? [el("span",{class:"across"},...lines(text))] : lines(text)));
+        cell.style.textAlign = align || columns[at].align;
+        if (span > 1) cell.colSpan = span;
+        else if (wrap) { cell.className = "wrap"; cell.style.minWidth = wrap + "em"; }
+        if (under) cell.classList.add("under");
+        at += span;
+        line.append(cell);
+      }
+      parts[i < head ? 0 : 1].append(line);
+    });
+    table.append(...parts.filter(part => part.children.length));
+    const wide = el("div",{class:"book-wide"},table);
+    wide.addEventListener("scroll",() => wide.classList.toggle("moved",wide.scrollLeft > 0),{passive:true});
+    return wide;
   }
+
+  function float({kind,title,parts}) {
+    const number = parts.map(part => notation.reference(part.label)).find(Boolean);
+    const name = {figure:"Figure",table:"Table"}[kind] + (number ? " " + number : "");
+    const node = el("figure",{class:"book-float","data-kind":kind},title && el("strong",{class:"box-title"},...typeset(title)));
+    for (const part of parts) {
+      if (part.image) {
+        const src = "/api/threads/" + room.id + "/figure/" + part.image + "?v=" + part.version;
+        const button = el("button",{type:"button",class:"book-image","aria-label":"Enlarge " + name,onclick:() => enlarge(name,src,part)},
+          el("img",{loading:"lazy",decoding:"async",alt:name,width:part.width,height:part.height,src}));
+        button.style.maxWidth = part.width + "px";
+        node.append(button);
+      } else if (part.missing) node.append(el("p",{class:"book-missing"},part.convert ?
+        part.missing + " cannot be shown. The host needs pypdfium2 for PDF figures." : "Image file not found: " + part.missing));
+      else if (part.caption) node.append(el("figcaption",{},el("strong",{},name)," ",...lines(part.caption)));
+      else if (part.table) node.append(sheet(part.table));
+      else if (part.list) node.append(el(part.ordered ? "ol" : "ul",{},...part.list.map(item => el("li",{},...lines(item)))));
+      else if (part.text) node.append(el("p",{},...lines(part.text)));
+    }
+    return node;
+  }
+
+  // The printed number stands at the right. When a line is too wide for both, it moves below.
+  function equation(b) {
+    const numbers = (b.labels || []).map(keys => keys.map(notation.reference).findLast(Boolean)).map(n => n ? "(" + n + ")" : "");
+    return el("div",{class:"book-equation"},notation.render(b.text,true,b.text,numbers.length > 1 ? numbers : []),
+      numbers.length === 1 && numbers[0] ? el("span",{class:"equation-number"},numbers[0]) : null);
+  }
+
+  // The enlarged figure fits the window. A tap or a pinch zooms, a drag moves it.
+  const viewer = $("figure-view"), stage = $("figure-stage"), large = $("figure-image");
+  let scale = 1, pinch = null, shape;
+
+  function scaleTo(next, x = innerWidth/2, y = innerHeight/2) {
+    const old = large.getBoundingClientRect(), fx = (x-old.left)/old.width, fy = (y-old.top)/old.height;
+    scale = Math.min(8,Math.max(1,next));
+    large.style.width = Math.min(stage.clientWidth,stage.clientHeight*shape.width/shape.height)*scale + "px";
+    const now = large.getBoundingClientRect();
+    stage.scrollLeft += now.left + fx*now.width - x; // The point under the finger stays there.
+    stage.scrollTop += now.top + fy*now.height - y;
+  }
+
+  function enlarge(name, src, part) {
+    shape = part;
+    $("figure-name").textContent = large.alt = name;
+    large.style.width = "";
+    large.src = src;
+    viewer.showModal();
+    scaleTo(1);
+    const sharp = new Image();
+    sharp.onload = () => { if (viewer.open && shape === part) large.src = sharp.src; };
+    sharp.src = src + "&large";
+  }
+
+  $("figure-close").onclick = () => viewer.close();
+  viewer.addEventListener("close",() => { shape = null; large.removeAttribute("src"); });
+  stage.addEventListener("click", e => e.target === large ? scaleTo(scale > 1.05 ? 1 : 2.5,e.clientX,e.clientY) : viewer.close());
+  stage.addEventListener("wheel", e => {
+    if (!e.ctrlKey) return; // A pinch on a trackpad.
+    e.preventDefault();
+    scaleTo(scale*Math.exp(-e.deltaY/120),e.clientX,e.clientY);
+  },{passive:false});
+  const fingers = ([a,b]) => [Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),(a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2];
+  stage.addEventListener("touchstart", e => { pinch = e.touches.length === 2 ? {scale,apart:fingers(e.touches)[0]} : null; },{passive:true});
+  stage.addEventListener("touchmove", e => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    const [apart,x,y] = fingers(e.touches);
+    scaleTo(pinch.scale*apart/pinch.apart,x,y);
+  },{passive:false});
+  addEventListener("resize",() => { if (viewer.open) scaleTo(1); });
 
   function build(chapters) {
     blocks.clear(); aliases.clear();
@@ -317,26 +405,16 @@ function makeReader() {
       if (ch.path.includes("appendix_")) tag = String.fromCharCode(65 + appendix++);
       else if (ch.blocks.some(b => b.level === 0 && b.text?.startsWith("\\chapter{"))) tag = String(++number);
       const section = el("section",{class:"book-chapter"});
-      const stack = [], counters = [tag], definitions = [];
+      const stack = [], counters = [tag];
+      let places = []; // Of the captions in the float just drawn.
       for (const b of ch.blocks) {
         b.path = ch.path; b.stamp = ch.stamp;
         if (b.kind === "tex") {
-          if (/^\s*\\(?:newcommand|providecommand)\b/.test(b.text)) {
-            definitions.push(b.text);
-            continue;
-          }
-          const table = b.title === "tabular" && glossary(b.text,ch.title);
-          if (table) {
-            section.append(table,el("details",{class:"book-source"},el("summary",{},"TeX"),el("pre",{},b.text)));
-            continue;
-          }
-          if (/^(equation|align|gather|subequations)\*?$/.test(b.title)) {
-            section.append(el("div",{class:"book-equation"},notation.render(b.text,true),
-              el("details",{},el("summary",{},"TeX"),el("pre",{},b.text))));
-            continue;
-          }
-          section.append(el("details",{class:"book-source"},
-            el("summary",{},...notation.sourceSummary(b.title,b.text)),el("pre",{},b.text)));
+          if (/^\s*\\(?:newcommand|providecommand)\b/.test(b.text)) continue; // Set up commands, print nothing.
+          const node = b.labels ? equation(b) : b.view ? float(b.view) : el("details",{class:"book-source"},
+            el("summary",{},...notation.sourceSummary(b.title,b.text)),el("pre",{},b.text));
+          places = node.querySelectorAll("figcaption");
+          section.append(node);
           continue;
         }
         blocks.set(b.key,b);
@@ -355,7 +433,8 @@ function makeReader() {
             el("button",{type:"button",class:"chapter-title"},b.tag && el("small",{},b.tag),...typeset(b.title)));
         } else {
           b.heading = stack.at(-1);
-          b.label = (b.heading?.tag ? "§ " + b.heading.tag : b.section || ch.title) + " · ¶" + b.number;
+          b.mark = b.caption == null ? "¶" + b.number : b.number; // Figure 2.1
+          b.label = (b.heading?.tag ? "§ " + b.heading.tag : b.section || ch.title) + " · " + b.mark;
           for (const key of b.aliases || []) if (!aliases.has(key)) aliases.set(key,b);
           b.keys.add(b.key);
           b.node = el("p",{class:"book-para"});
@@ -366,14 +445,16 @@ function makeReader() {
         b.node.dataset.block = b.key;
         if (b.kind === "prose") {
           // Keep the number out of the paragraph's selectable text and TeX offsets.
-          const number = el("button",{type:"button",class:"book-number","data-number":b.number,
-            "aria-label":"Select paragraph " + b.number + " as a range endpoint",
+          const number = el("button",{type:"button",class:"book-number","data-number":b.mark,
+            "aria-label":"Select " + (b.caption == null ? "paragraph " : "") + b.number + " as a range endpoint",
             title:"Select a range by tapping the first and last paragraph numbers"});
-          section.append(el("div",{class:"book-line"},number,b.node));
+          // A caption works like any paragraph. It only looks different and stays with its figure.
+          const place = b.caption == null ? el("div") : places[b.caption] || el("figcaption",{class:"book-float"});
+          place.classList.add("book-line");
+          place.replaceChildren(number,b.node);
+          if (!place.parentNode) section.append(place);
         } else section.append(b.node);
       }
-      if (definitions.length) section.append(el("details",{class:"book-source"},
-        el("summary",{},"TeX definitions"),el("pre",{},definitions.join("\n\n"))));
       doc.append(section);
     }
     article.replaceChildren(doc);
@@ -399,7 +480,7 @@ function makeReader() {
     if (start > end) [start,end] = [end,start];
     const group = paragraphs.slice(start,end+1), first = group[0], last = group.at(-1);
     const key = "range:" + first.key + ":" + last.key;
-    const label = first.label + "–¶" + last.number;
+    const label = first.label + "–" + last.mark;
     return {key, label, kind:"range", node:first.node, path:first.path, stamp:first.stamp, heading:first.heading,
       keys:new Set(group.map(p=>p.key)), joinable:group.slice(1).every(p=>p.gap)};
   }
@@ -550,6 +631,8 @@ function makeReader() {
     trial.classList.add("first-read");
     $("book-context").replaceChildren(
       action(el("span",{},el("strong",{},focus.label),...typeset(preview)),showText,"quote"), trial);
+    if (!split.matches) $("book-context").append(el("button",{type:"button",id:"book-leave",title:"Leave manuscript",
+      "aria-label":"Leave manuscript",onclick:() => close()},icon("close")));
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
     else follow();
   }
@@ -615,28 +698,29 @@ function makeReader() {
         (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + " · " : "") + focus.label.split(" · ").at(-1)),
         jumpChange,"review-place");
       place.title = "Return to this change";
-      if (focus.keys.size > 1) place.firstElementChild.append(" · ",editCount(proposal));
-      const go = (label,by,name) => {
-        const button = action(label,() => turn(by),"review-step");
+      // Worth the space only when some selected paragraphs stay as they are, or their number changes.
+      const edited = editCount(proposal), all = proposal.book.keys.length;
+      if (focus.keys.size > 1 && edited.textContent !== all + " of " + all + " edited") place.firstElementChild.append(" · ",edited);
+      const go = (sign,by,name) => {
+        const button = action(icon(sign),() => turn(by),"review-step");
         button.setAttribute("aria-label",button.title = name);
         return button;
       };
       const by = author(proposal);
-      const logo = by && el("button",{type:"button",class:"review-author",title:"Written by " + NAMES[by] + ". Open the chat",
-        "aria-label":"Chat with " + NAMES[by],onclick:() => discuss(by)},face(by));
       if (by) place.title = "Written by " + NAMES[by] + ". Return to this change";
-      area.append(el("div",{class:"review-nav"},logo,place,
+      const show = changes => {
+        diff = changes;
+        focus.keys.forEach(k => render(blocks.get(k)));
+        paint(); jumpChange();
+      };
+      const discard = action("Discard", () => decide(false),"danger",true);
+      discard.title = proposal.book.join ? "Keep the paragraphs separate" : "Keep the original text";
+      area.append(...reviewBar(by, () => discuss(by), [place,
         // A deletion has nothing left to preview.
-        !Object.values(proposal.revisions).some(Boolean) ? null : action(diff ? "Preview" : "Changes", () => {
-          diff = !diff;
-          focus.keys.forEach(k => render(blocks.get(k)));
-          paint(); jumpChange();
-        }),
-        list.length > 1 ? go("‹",-1,"Previous change") : null,
-        list.length > 1 ? go("›",1,"Next change") : null),
-        el("div",{class:"review-main"},
-          action(proposal.book.join ? "Keep separate" : "Keep original", () => decide(false),"",true),
-          action("Accept", () => decide(true),"primary",true)));
+        Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
+        list.length > 1 ? go("left",-1,"Previous change") : null,
+        list.length > 1 ? go("right",1,"Next change") : null],
+        discard, action("Accept", () => decide(true),"primary",true)));
     }
     context(); locationBar(); composer();
     if (agent) follow();
@@ -655,7 +739,26 @@ function makeReader() {
     return y - prev.node.getBoundingClientRect().bottom <= next.node.getBoundingClientRect().top-y ? prev : next;
   }
 
+  // Each formula or table that can scroll makes Safari split the page into more layers, and a long manuscript then
+  // stutters. Only the wide ones on screen can be panned, and only while the text rests.
+  const panning = article.getElementsByClassName("pan");
+  function pannable() {
+    const {top,bottom} = panel.getBoundingClientRect();
+    const wide = [...article.querySelectorAll(".tex-preview,.book-wide")].filter(node => {
+      const box = node.getBoundingClientRect();
+      return box.bottom > top && box.top < bottom && node.scrollWidth > node.clientWidth;
+    });
+    for (const node of [...panning]) if (!wide.includes(node)) node.classList.remove("pan");
+    for (const node of wide) {
+      node.classList.add("pan");
+      // The row names stay in view while the numbers move, if that leaves room for them.
+      const name = node.querySelector("tbody td:first-child:not([colspan])");
+      if (name) node.classList.toggle("stick",name.offsetWidth < node.clientWidth*.42);
+    }
+  }
+
   function locationBar() {
+    pannable();
     const area = readingArea(), pos = focus.node.getBoundingClientRect();
     // A long selection is still on screen after its opening paragraph scrolls past.
     const last = focus.keys.size > 1 && [...focus.keys].findLast(k => !blocks.get(k).node.hidden);
@@ -665,16 +768,17 @@ function makeReader() {
       (bottom < area.top ? "↑ Back to" : "↓ Back to") : candidate()?.book.join ? "Join" : "Pinned";
     const jump = $("book-back");
     jump.classList.toggle("returning", !rangeStart && pinned && away);
-    const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? "¶" + rangeStart.number : prefix);
+    const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? rangeStart.mark : prefix);
     const target = rangeStart ? "Tap last paragraph" : focus.label;
-    jump.replaceChildren(position, " ", el("strong",{},target));
-    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : "Return to " + focus.label;
+    jump.replaceChildren(icon(bottom < area.top ? "above" : "below",false),position, " ", el("strong",{},target));
+    jump.title = rangeStart ? "Return to " + rangeStart.mark : "Return to " + focus.label;
     if (!rangeStart && candidate() && focus.keys.size > 1) jump.append(" ",editCount(candidate()));
-    $("book-range").textContent = rangeStart ? "By number…" : "Selection";
-    $("book-pin").textContent = rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin";
+    $("book-range").replaceChildren(icon(rangeStart ? "number" : "select",false),rangeStart ? "By number…" : "Selection");
+    $("book-pin").replaceChildren(icon(rangeStart ? "close" : "pin",false),rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin");
     $("book-pin").setAttribute("aria-pressed", String(pinned));
     // The review bar names the change. Keep the way back once the change scrolls off.
-    shell.classList.toggle("reviewing", !$("book-actions").hidden && !away && !agent);
+    // At the very top the selection row stays, so that no empty strip is left under the header.
+    shell.classList.toggle("reviewing", !$("book-actions").hidden && !away && (!agent || split.matches) && panel.scrollTop >= rowHeight());
     const title = (visibleHeading || focus.heading || focus).title;
     const index = $("book-index").firstElementChild;
     if (index.dataset.title !== title) {
@@ -682,10 +786,10 @@ function makeReader() {
       index.replaceChildren(...typeset(title));
     }
     const at = following || focus, name = at.section || title; // A paper counts through, so its section is enough.
-    const strip = $("book-strip").firstElementChild, here = name + " · ¶" + at.number;
+    const strip = $("book-strip").firstElementChild, here = name + (at.mark ? " · " + at.mark : "");
     if (strip.dataset.here !== here) {
       strip.dataset.here = here;
-      strip.replaceChildren(...typeset(name)," · ¶" + (at.number ?? ""));
+      strip.replaceChildren(...typeset(name),here.slice(name.length));
     }
   }
 
@@ -710,6 +814,7 @@ function makeReader() {
     const area = readingArea();
     const lift = top || r.height > .8*area.height ? 14 : area.line - r.height/2;
     panel.scrollTop += r.top - area.top - lift;
+    if (!$("book-actions").hidden) panel.scrollTop = Math.max(panel.scrollTop,rowHeight());
     showBars();
     track();
   }
@@ -815,10 +920,10 @@ function makeReader() {
       $("message-" + m.id)?.remove();
       if (link.dataset.outcome) continue;
       const accepted = Object.keys(m.revisions).length > 0;
-      const label = accepted ? "Accepted" : "Original kept";
+      const label = accepted ? "Accepted" : "Discarded";
       link.dataset.outcome = label + " · " + clock(m.ts);
       link.classList.add(accepted ? "accepted" : "kept");
-      link.replaceChildren(cardIcon(accepted ? "approved" : "history").firstElementChild,label);
+      link.replaceChildren(icon(accepted ? "approved" : "history"),label);
       link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
       link.setAttribute("aria-label",label + " · View changes");
     }
@@ -859,7 +964,7 @@ function makeReader() {
     const end = el("select",{"aria-label":"Last paragraph"});
     if (!message) end.add(new Option("Choose last paragraph…",""));
     for (const b of items) {
-      const label = "¶" + b.number + "  " + flat(b.node.textContent).slice(0,68);
+      const label = b.mark + "  " + flat(b.node.textContent).slice(0,68);
       for (const box of [start,end]) box.add(new Option(label,b.key));
     }
     start.value = first.key;
@@ -869,10 +974,10 @@ function makeReader() {
     pages.append(el("strong",{class:"selection-title"},chapter));
     if (message) {
       const excerpt = message.text.trim().split(/\n\s*\n/)[0];
-      pages.append(el("blockquote",{class:"book-quote"},markdown(excerpt.slice(0,160)+(excerpt.length>160?"…":""))));
+      pages.append(el("blockquote",{class:"book-quote reply-excerpt"},markdown(excerpt.slice(0,160)+(excerpt.length>160?"…":""))));
     }
     pages.append(el("div",{class:"paragraphs"},el("label",{},"From",start),el("label",{},"Through",end)),summary);
-    const note = el("textarea",{class:"raw-passage",rows:"3","aria-label":"Revision instructions",
+    const note = el("textarea",{class:"instructions",rows:"3","aria-label":"Revision instructions",
       placeholder:"Optional instructions for " + NAMES[writer] + "…"});
     if (message) {
       note.value = feedbackNotes.get(message.id) || "";
@@ -1033,7 +1138,7 @@ function makeReader() {
         reviews.add(overlap);
         continue;
       }
-      const button = action(el("strong",{},step < 0 ? "Include previous" : "Include next"," · ¶"+other.number),
+      const button = action(el("strong",{},step < 0 ? "Include previous" : "Include next"," · "+other.mark),
         checked(() => { choose(pair,true); go(pair); }));
       button.append(el("small",{},...typeset(notation.excerpt(flat(current(other)),85))));
       list.append(el("div",{class:"book-row"},button));
@@ -1105,7 +1210,7 @@ function makeReader() {
         group = el("div");
         if (headings.some(item => item.path === h.path && item.level > 0)) {
           const children = group;
-          const toggle = action("⌄", () => {
+          const toggle = action(icon("down"), () => {
             children.hidden = !children.hidden;
             toggle.setAttribute("aria-expanded",String(!children.hidden));
           },"book-expand");
@@ -1146,9 +1251,15 @@ function makeReader() {
     box.focus();
   }
 
+  // About three lines, up to the end of a word.
+  function sentence(text) {
+    const part = notation.excerpt(text,200);
+    return part.length < text.length ? part.replace(/\s+[^\s$]*$/,"") + "…" : part;
+  }
+
   function zoom() {
     showPage("Text size");
-    const sample = el("p",{class:"history-prose"},...typeset(notation.excerpt(flat(current(following || paragraphs[0])),200)));
+    const sample = el("p",{class:"history-prose"},...typeset(sentence(flat(current(following || paragraphs[0])))));
     const set = n => {
       size = Math.max(-2,Math.min(8,n));
       article.style.setProperty("--adjust",size+"px");
@@ -1212,6 +1323,7 @@ function makeReader() {
       group.append(button);
       return button;
     }
+    if (focus.caption != null) return group; // It stays one paragraph under its figure.
     if (span && !candidate()?.book.join) {
       for (const side of ["before","after"])
         tool("Split " + side + " selection", () => restructure("-split",{span,side}));
@@ -1341,17 +1453,13 @@ function makeReader() {
     const b = blocks.get(node.dataset.block);
     const selection = b && notation.selection(node,targetText(b),range);
     if (selection) {
-      // Keep the text under the selection handles when the extra row first opens.
       const opening = $("book-excerpt").hidden;
       const top = opening && range.getBoundingClientRect().top;
       choose(b,true,selection.span);
       showBars();
-      if (opening && narrow.matches) {
-        // Floating bars don't push the text. Move it only if they would cover the words.
-        const covered = $("book-selection").getBoundingClientRect().bottom + 8 - top;
-        if (covered > 0) panel.scrollTop -= covered;
-      } else if (opening && !roomy.matches && top >= panel.getBoundingClientRect().top)
-        panel.scrollTop += $("book-excerpt").offsetHeight;
+      // The buttons don't push the text. Move it only if they would cover the words.
+      const covered = opening && $("book-selection").getBoundingClientRect().bottom + 8 - top;
+      if (covered > 0) panel.scrollTop -= covered;
     }
   }
 
@@ -1363,6 +1471,7 @@ function makeReader() {
     rangeStart = b;
     showBars();
     paint();
+    toast(nextTap);
   }
 
   function clearRange() {
@@ -1370,6 +1479,7 @@ function makeReader() {
     mark(rangeStart,false);
     rangeStart = null;
     if ($("send-error").textContent === rangeHint) $("send-error").textContent = "";
+    if ($("toast").textContent === nextTap) $("toast").hidden = true;
   }
 
   function cancelRange() {
@@ -1398,7 +1508,7 @@ function makeReader() {
     shell.classList.add("sliding");
     const [[seat],[other]] = speakers.toSorted((a,b) => (b[1] === who) - (a[1] === who));
     const bar = $("composer").getBoundingClientRect(), disc = seat.getBoundingClientRect(), actions = $("book-actions");
-    const review = !actions.hidden && joined.matches && !split.matches && actions.getBoundingClientRect();
+    const review = !actions.hidden && !split.matches && actions.getBoundingClientRect();
     const place = r => ({left:r.left-bar.left + "px", top:r.top-bar.top + "px", width:r.width + "px", height:r.height + "px"});
     const rim = review || {left:disc.left-3, top:disc.top-3, width:disc.width+6, height:disc.height+6};
     // Old controls are gone before new ones appear in the same place.
@@ -1410,7 +1520,7 @@ function makeReader() {
           borderColor:review ? "var(--line)" : "transparent", boxShadow:"var(--float-shadow)"},
         {...place(chat.box), borderRadius:"27px", background:"var(--card)", borderColor:"var(--line)", boxShadow:"0 0 0 transparent"}],
       [$("book-shade"),{opacity:0},{opacity:1}],
-      [seat,{transform:"none", opacity:review ? 0 : 1}, // The joined review bar has no large logos.
+      [seat,{transform:"none", opacity:review ? 0 : 1}, // The review bar has no large logos.
         {transform:"translate(" + (chat.icon.left-disc.left) + "px," + (chat.icon.top-disc.top) + "px)", opacity:chat.logo ? 1 : 0}],
       [other,...(review ? [{opacity:0},{opacity:0}] : leaving)],
       [actions,...(split.matches && before?.width ? shifted(actions,before) : leaving)],
@@ -1506,7 +1616,7 @@ function makeReader() {
       if (swipe) return cancelSwipe();
       if (motion || !active() || pane !== (agent ? $("scroll") : panel) || e.touches.length !== 1 ||
           rangeStart || !$("model-panel").hidden || journal.open ||
-          e.target.closest("button,a,summary,input,textarea,select,pre,.table,.tex-preview")) return;
+          e.target.closest("button:not(.book-image),a,summary,input,textarea,select,pre,.table,.tex-preview,.book-wide.pan")) return;
       const {clientX:x,clientY:y,identifier} = e.touches[0];
       if (x < 24 || x > innerWidth-24) return;
       swipe = {pane,opening:!agent,x,y,identifier,time:e.timeStamp,last:x,lastTime:e.timeStamp,speed:0};
@@ -1563,6 +1673,7 @@ function makeReader() {
   $("book-strip").onclick = showBars;
   panel.addEventListener("scroll", () => {
     if (active()) slideBars();
+    while (panning.length) panning[0].classList.remove("pan");
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(track,110);
   },{passive:true});
@@ -1590,7 +1701,7 @@ function makeReader() {
     } else choose(focus,true);
   };
   $("book-back").onclick = showText;
-  $("chat-hide").onclick = () => discuss(null);
+  $("chat-hide").onclick = () => active() ? discuss(null) : open(false);
   $("chat-show").onclick = () => rangeStart ? toast(rangeHint) : discuss(lastAgent);
   $("book-clear-span").onclick = () => {
     getSelection().removeAllRanges();

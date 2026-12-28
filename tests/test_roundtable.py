@@ -410,10 +410,10 @@ Private details of the entry.
             self.assertNotIn("extra",self.room.data["messages"][-2])
             return msg,run.call_args.args[2]
 
-    def test_book_selection_quote_stays_with_reply(self):
+    def test_book_selection_quote_stays_with_the_exchange(self):
         edit,_ = self.turn(self.first,"New.\n```passage\nmeasured\n```",span=[6,11])
         self.assertEqual(edit["book_quote"],"small")
-        self.assertNotIn("book_quote",self.room.data["messages"][-2])
+        self.assertEqual(self.room.data["messages"][-2]["book_quote"],"small")  # Shown above the author's own note.
         self.assertNotIn("book_quote",self.room.drafts.snapshot()["history"][0])
         review,_ = self.turn(self.first,"Looks right.","guidance",proposal=edit["id"],span=[6,14])
         self.assertEqual(review["book_quote"],"measured")
@@ -421,6 +421,120 @@ Private details of the entry.
         self.assertEqual(self.room.view()["messages"][-1]["book_quote"],"measured")
         follow,_ = self.turn(self.first,"More.","guidance",proposal=edit["id"])
         self.assertNotIn("book_quote",follow)
+
+    FLOATS = r"""\chapter{Discussion}
+Last one.
+
+\begin{figure}
+\includegraphics[width=\textwidth]{plots/snr}
+\caption[Short]{A small bias
+of the \textbf{fit} at $90^\circ$.}\label{fig:snr}
+\end{figure}
+
+After the figure.
+
+\begin{table}
+\caption{\capError}
+\label{tab:error}
+\begin{tabular}{lr}
+\toprule
+ & \multicolumn{1}{c}{MD} \\
+\midrule
+Fit \& more & $-0.21$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+\newcommand{\capError}{Median error.}
+"""
+    PIXEL = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + (4).to_bytes(4,"big") + (3).to_bytes(4,"big") + b"\x08\x02\0\0\0"
+
+    def with_floats(self):
+        """The last chapter with a figure and a table. Returns its blocks as the reader gets them."""
+        self.last.write_text(self.FLOATS)
+        (self.p/"latex/main.aux").write_text(r"\newlabel{fig:snr}{{2.1}{4}}" "\n" r"\newlabel{tab:error}{{2.2}{5}}")
+        (self.p/"latex/plots").mkdir(exist_ok=True)
+        (self.p/"latex/plots/snr.png").write_bytes(self.PIXEL)
+        self.chapters = self.room.paper("book",{})["chapters"]
+        return self.chapters[1]["blocks"]
+
+    def test_figures_and_tables_become_views(self):
+        blocks = self.with_floats()
+        figure, table = [b["view"]["parts"] for b in blocks if b.get("view")]
+        image = next(p for p in figure if "image" in p)
+        self.assertEqual((image["width"],image["height"]),(4,3))
+        self.assertEqual(self.room.figure(image["image"],False),("image/png",self.PIXEL))
+        sheet = next(p["table"] for p in table if "table" in p)
+        self.assertEqual([[c["text"] for c in row["cells"]] for row in sheet["rows"]],[["","MD"],[r"Fit \& more","−0.21"]])
+        self.assertEqual(sheet["head"],1)
+        # An unknown image, a missing file and a link out of the project all stay closed.
+        with self.assertRaises((r.UserError,ValueError)):
+            self.room.figure("0"*24,False)
+        target = self.top/"private.png"
+        target.write_bytes(self.PIXEL)
+        plot = self.p/"latex/plots/snr.png"
+        plot.unlink()
+        gone = lambda: next(b["view"]["parts"] for b in self.room.paper("book",{})["chapters"][1]["blocks"] if b.get("view"))
+        self.assertTrue(any("missing" in p for p in gone()))
+        plot.symlink_to(target)
+        self.assertFalse(any("image" in p for p in gone()))
+        with self.assertRaises((r.UserError,ValueError,OSError)):
+            self.room.figure(image["image"],False)
+
+    def test_pdf_figures_need_the_optional_converter(self):
+        self.with_floats()
+        (self.p/"latex/plots/snr.png").rename(self.p/"latex/plots/snr.pdf")
+        (self.p/"latex/plots/snr.pdf").write_bytes(b"%PDF-1.4\n")
+        with patch.object(r.floats,"pdfium",return_value=None):
+            parts = next(b["view"]["parts"] for b in self.room.paper("book",{})["chapters"][1]["blocks"] if b.get("view"))
+        part = next(p for p in parts if "missing" in p)
+        self.assertTrue(part["convert"])
+        self.assertIn("snr",part["missing"])
+
+    def test_numbers_in_tables_read_as_text(self):
+        for source, text in {"$-3.3$":"−3.3", r"$90^\circ$":"90°", "$[3]_2$":r"[3]\textsubscript{2}",
+                             r"$88{\times}88$":"88 × 88", "$2x$":"$2x$", r"$\mu$":r"$\mu$"}.items():
+            self.assertEqual(r.floats.figures(source),text)
+
+    def test_captions_work_as_paragraphs(self):
+        blocks = self.with_floats()
+        body = [b for b in blocks if b["kind"]=="prose" and "caption" not in b]
+        captions = [b for b in blocks if "caption" in b]
+        self.assertEqual([b["number"] for b in body],["1","2"])  # Captions do not count.
+        self.assertEqual([(b["number"],b["text"]) for b in captions],
+                         [("Figure 2.1","A small bias\nof the \\textbf{fit} at $90^\\circ$."),("Table 2.2","Median error.")])
+        for b in captions:
+            self.assertFalse(b.get("gap"))
+        chapter = self.chapters[1]
+        where = [dict(path=chapter["path"],stamp=chapter["stamp"],at=b["key"]) for b in captions]
+        for change, text in zip(where,("Bias of the \\textbf{fit} at $90^\\circ$.","Median error, lower is better.")):
+            edit, prompt = self.turn(change,"Shorter.\n```passage\n"+text+"\n```")
+            self.assertEqual(edit["revisions"],{change["at"]:text})
+            self.assertIn("The caption of ",prompt)
+            self.room.paper("book-decision",dict(change,**self.cursor(),proposal=edit["id"],accept=True))
+        note = self.room.paper("book-copy",self.cursor())["text"]
+        self.assertIn("\\caption[Short]{Bias of the \\textbf{fit} at $90^\\circ$.}\\label{fig:snr}",note)
+        self.assertIn("\\newcommand{\\capError}{Median error, lower is better.}",note)
+        # The handed-off lines are complete, so applying them gives the accepted text.
+        source = self.last.read_text()
+        for piece in re.split(r"\n\nlatex/\S+ · L\d+\n",note)[1:]:
+            old, new = piece.removeprefix("[Original]\n").split("\n\n[Replacement]\n")
+            self.assertEqual(source.count(old),1)
+            source = source.replace(old,new)
+        self.last.write_text(source)
+        texts = [b["text"] for b in self.room.paper("book",{})["chapters"][1]["blocks"] if "caption" in b]
+        self.assertEqual(texts,["Bias of the \\textbf{fit} at $90^\\circ$.","Median error, lower is better."])
+
+    def test_captions_keep_their_place(self):
+        captions = [b for b in self.with_floats() if "caption" in b]
+        chapter = self.chapters[1]
+        where = dict(path=chapter["path"],stamp=chapter["stamp"],at=captions[0]["key"])
+        for change in ("book-delete","book-join"):
+            with self.assertRaises(r.UserError):
+                self.room.paper(change,dict(where,**self.cursor()))
+        with self.assertRaises(r.UserError):
+            self.room.paper("book-split",dict(where,**self.cursor(),span=[2,7],side="before"))
+        edit, _ = self.turn(where,"Two parts.\n```passage\nFirst part.\n\nSecond part.\n```")
+        self.assertFalse(edit.get("revisions"))
 
     def test_delete_sentences_from_pending_draft(self):
         initial = "Keep 🪐.\nRemove first.\nRemove second.\nKeep this."
@@ -2641,12 +2755,16 @@ class Access(Base):
         self.assertNotIn("@font-face", self.app.assets["/style.css"][1])
         folder = self.app.home / "fonts"
         folder.mkdir()
-        for face in ("serif", "mono", "serif-bold"):
+        for face in (*r.FONT_FACES, "serif-bold"):
             (folder / (face + ".woff2")).write_bytes(b"wOF2" + face.encode())
         self.restart()
         css = self.app.assets["/style.css"][1]
-        self.assertEqual(2, len(self.app.fonts))
-        self.assertEqual(2, css.count("font-display: swap"))
+        self.assertEqual(7, len(self.app.fonts))
+        self.assertEqual(7, css.count("font-display: swap"))
+        for name, (family, weight, style) in r.FONT_FACES.items():
+            rule = next(line for line in css.splitlines() if f"/fonts/{name}." in line)
+            self.assertIn(f'"Roundtable {family}"', rule)
+            self.assertIn(f"font-weight: {weight}; font-style: {style};", rule)
         self.assertNotIn(str(folder), css)
 
         class H(r.Handler):
@@ -2690,9 +2808,9 @@ class Access(Base):
             self.assertEqual("no-store", headers["Cache-Control"])
         first = set(self.app.fonts)
         (folder / "serif.woff2").write_bytes(b"wOF2updated")
-        self.assertEqual(1, len(first & set(r.font_assets(folder)[0])))
+        self.assertEqual(6, len(first & set(r.font_assets(folder)[0])))
         (folder / "mono.woff2").write_bytes(b"invalid")
-        self.assertEqual(1, len(r.font_assets(folder)[0]))
+        self.assertEqual(6, len(r.font_assets(folder)[0]))
 
     def test_only_named_url_is_allowed(self):
         import http.client, threading

@@ -1,6 +1,7 @@
 """One read-only TeX book and working draft per project, backed by the original chat logs."""
 import difflib
 import hashlib
+import itertools
 import json
 import os
 import posixpath
@@ -25,6 +26,7 @@ CHANGED = "The chapter changed. Reopen the reader and check the text before cont
 LEGACY_FAILURE = "\n\nNo applicable changes. Check the paragraph numbers, selection and replacement text."
 PAR_END = re.compile(r"\\(?:par|endgroup|end\{[^{}]*\}|\\)\s*$|(?<!\\)%[^\n]*\Z")
 RECORD = re.compile(r"\s*\\(?:pubentry|contributionblock)\b")
+OPTION = re.compile(r"\s*\[((?:[^\[\]{}]|\{[^{}]*\})*)\]")
 
 
 def digest(text):
@@ -33,6 +35,44 @@ def digest(text):
 
 def code(line):
     return re.split(r"(?<!\\)%", line, 1)[0].strip()
+
+
+def braced(text, i):
+    """The {argument} at i and the position after it. (None, i) without one."""
+    start = i + len(text[i:]) - len(text[i:].lstrip())
+    if text[start:start+1] != "{":
+        return None, i
+    depth = 0
+    for m in re.compile(r"\\.|[{}]", re.S).finditer(text, start):
+        depth += (m[0] == "{") - (m[0] == "}")
+        if m[0] == "}" and not depth:
+            return text[start+1:m.start()], m.end()
+    raise ValueError("Unbalanced braces.")
+
+
+def captions(plain, start, end):
+    """Where each caption of a float has its text, also when a command in the same file holds it."""
+    found = []
+    for m in re.compile(r"\\caption\*?(?![A-Za-z])").finditer(plain, start, end):
+        option = OPTION.match(plain, m.end())
+        try:
+            body, stop = braced(plain, option.end() if option else m.end())
+            own = re.fullmatch(r"(?:\s|\\enspace(?![A-Za-z]))*\\([A-Za-z]+)\s*(?:\{\})?\s*", body or "")
+            if own:
+                definition = re.search(r"\\(?:new|renew|provide)command\*?\s*(?:\{\\%s\}|\\%s(?![A-Za-z]))\s*(?=\{)" % (own[1], own[1]), plain)
+                body, stop = braced(plain, definition.end()) if definition else (None, 0)
+        except ValueError:
+            continue
+        if body and body.strip():
+            a = stop - 1 - len(body)
+            a += re.match(r"(?:\s|\\label\s*\{[^{}]*\}|\\enspace(?![A-Za-z]))*", body).end()
+            found.append((m.start(), a, stop - 1 - len(body) + len(body.rstrip())))
+    return found
+
+
+def mark(b):
+    """How a paragraph is called. A caption goes by the name of its figure or table."""
+    return b["number"] if "caption" in b else "¶" + b["number"]
 
 
 def is_file(project, path):
@@ -278,8 +318,11 @@ def paper_prefix(project, path):
     return "" if not n else "S" if is_supplement(path) and not any(map(is_supplement, files[:n])) else chr(64+n)
 
 
-def chapter(project, path):
+def chapter(project, path, refs=None):
     raw = passage.read_text(project, path)
+    refs = crossrefs(project) if refs is None else refs
+    # The same text with its comments blanked out, so that positions stay the same.
+    plain_raw = re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", lambda m: m[1] + " " * (len(m[0]) - len(m[1])), raw)
     stamp = digest(raw)
     prefix = paper_prefix(project, path)
     paper = prefix is not None
@@ -288,6 +331,7 @@ def chapter(project, path):
         title = "Manuscript"
     blocks = []
     lines = raw.split("\n")
+    starts = [0, *itertools.accumulate(len(line) + 1 for line in lines)]
     used = set()
     start = end = None
     braces = 0
@@ -309,7 +353,7 @@ def chapter(project, path):
             fields.update(first=ordinal, last=ordinal, number=str(ordinal), end_line=b)
             if paper:
                 fields.update(number=prefix + str(ordinal), prefix=prefix, section=section or title)
-        if kind == "prose" and blocks and blocks[-1]["kind"] == "prose":
+        if kind == "prose" and blocks and blocks[-1]["kind"] == "prose" and "caption" not in blocks[-1]:
             prev = blocks[-1]
             end_line = prev["end_line"]
             gap = "\n".join(lines[end_line:a])
@@ -318,6 +362,29 @@ def chapter(project, path):
                     and not RECORD.match(prev["text"]) and not RECORD.match(text)):
                 fields["gap"] = "\n" + gap + "\n"
         blocks.append(dict(key=key, kind=kind, text=text, line=a+1, **fields))
+        name = kind == "tex" and re.search("figure|table", fields["title"])
+        if name:
+            add_captions(key, name[0].capitalize(), starts[a], starts[b])
+
+    def add_captions(owner, name, start, end):
+        """A caption is a paragraph of its own. It cannot be joined, split or deleted, and does not count."""
+        found = captions(plain_raw, start, end)
+        for n, (at, a, b) in enumerate(found):
+            text = raw[a:b]
+            if text != plain_raw[a:b]:
+                continue  # A comment inside belongs to the source only.
+            following = found[n+1][0] if n+1 < len(found) else end
+            labels = re.findall(r"\\label\s*\{([^{}]+)\}", plain_raw[at:following] + plain_raw[start:end])
+            number = next((refs[k] for k in labels if k in refs), "")
+            line = raw.count("\n", 0, a)
+            last = line + text.count("\n")
+            key = digest(path + "\0" + text)
+            if key in used:
+                key += "-" + str(line)
+            used.add(key)
+            blocks.append(dict(key=key, kind="prose", caption=n, float=owner, text=text, line=line+1, end_line=last+1,
+                               number=(name + " " + number).strip(), around=[raw[starts[line]:a], raw[b:starts[last+1]-1]],
+                               **({"section": section or title} if paper else {})))
 
     def flush(i):
         nonlocal start
@@ -401,8 +468,9 @@ def plain(title):
 def load(project):
     chapters = []
     size = 0
+    refs = crossrefs(project)
     for path in contents(project):
-        ch = chapter(project, path)
+        ch = chapter(project, path, refs)
         size += sum(len(b.get("text", "")) for b in ch["blocks"])
         if size > 3_000_000 or len(chapters) >= 80:
             raise ValueError("This book is too large. Open a passage instead.")
@@ -425,7 +493,7 @@ def number_paragraphs(blocks):
     """Source numbers stay stable. Fragments of the same range get a local suffix."""
     groups = {}
     for b in blocks:
-        if b["kind"] == "prose":
+        if b["kind"] == "prose" and "caption" not in b:
             groups.setdefault((b["first"], b["last"]), []).append(b)
     for (first, last), group in groups.items():
         number = group[0].get("prefix", "") + (str(first) if first == last else f"{first}–{last}")
@@ -605,7 +673,7 @@ def scope(ch, key):
         if len(ends) != 2 or any(k not in ids for k in ends) or ids.index(ends[0]) >= ids.index(ends[1]):
             raise ValueError("Select two different paragraphs in the same chapter.")
         i, j = map(ids.index, ends)
-        label = f"{paragraphs[i].get('section', ch['title'])} · ¶{paragraphs[i]['number']}–¶{paragraphs[j]['number']}"
+        label = f"{paragraphs[i].get('section', ch['title'])} · {mark(paragraphs[i])}–{mark(paragraphs[j])}"
         return dict(path=ch["path"], stamp=ch["stamp"], at=key, keys=ids[i:j+1], label=label), paragraphs, i
     selected = []
     target = None
@@ -621,7 +689,7 @@ def scope(ch, key):
     if not selected or target["kind"] == "tex":
         raise ValueError("Choose a paragraph or a section with editable text.")
     i = paragraphs.index(selected[0])
-    label = target.get("title") or target.get("section", ch["title"]) + " · ¶" + target["number"]
+    label = target.get("title") or target.get("section", ch["title"]) + " · " + mark(target)
     book = dict(path=ch["path"], stamp=ch["stamp"], at=key, keys=[b["key"] for b in selected], label=label)
     return book, paragraphs, i
 
@@ -871,6 +939,8 @@ def split_selection(project, messages, body, drafts, side):
         raise ValueError("Select the first or last words at the break in one paragraph.")
     if book.get("join"):
         raise ValueError("Review the join before splitting this paragraph.")
+    if "captions" in meta["extra"]:
+        raise ValueError("A caption stays in one paragraph.")
     text = meta["extra"]["texts"][0]
     i = span[0] if side == "before" else span[1]
     left, right = text[:i].rstrip(), text[i:].lstrip()
@@ -890,6 +960,8 @@ def delete_paragraph(project, messages, body, drafts):
     book, key = meta["book"], meta["book"]["at"]
     if book["keys"] != [key] or meta["span"] or meta["proposal"]:
         raise ValueError("Choose one paragraph without a pending change.")
+    if "captions" in meta["extra"]:
+        raise ValueError("A caption belongs to its figure or table. Remove it in the project instead.")
     text = meta["extra"]["texts"][0]
     if (RECORD.match(text) or re.search(r"\\(?:label|noindent|begingroup)\b", text)
             or re.search(r"\\(?:par|endgroup|end\{[^{}]*\}|\\)\s*\Z", text)):
@@ -909,7 +981,7 @@ def restore_paragraph(project, messages, body, drafts):
     b = next((b for b in ch["blocks"] if b["key"] == key), None)
     if not b or ch["stamp"] != body.get("stamp"):
         raise ValueError(CHANGED)
-    label = b.get("section", ch["title"]) + " · ¶" + b["number"]
+    label = b.get("section", ch["title"]) + " · " + mark(b)
     return dict(book=dict(path=path, stamp=ch["stamp"], at=key, keys=[key], label=label), writing="decision",
                 previous={key:""}, revisions={key:edit["previous"][key]}, text=label + " · Paragraph restored")
 
@@ -935,7 +1007,7 @@ def chapter_context(paragraphs, first, stop, wording, pending, budget=60000):
                     right = False
                 continue
             budget -= len(text)
-            label = "¶" + b["number"] + (" (merge or deletion pending)" if not text else " (pending)" if key in suggestions else "")
+            label = mark(b) + (" caption" if "caption" in b else "") + (" (merge or deletion pending)" if not text else " (pending)" if key in suggestions else "")
             entries[i] = [label, text]
             if i < first:
                 lo = i
@@ -1002,7 +1074,10 @@ def prepare(project, messages, body, drafts):
         # directive or skipped comment. Multiple runs may be edited together.
         stops = [n for n,b in enumerate(paragraphs[i:j]) if not b.get("gap") or n == 0] + [len(keys)]
         extra["runs"] = list(zip(stops, stops[1:]))
-        extra["numbers"] = [p["number"] for p in paragraphs[i:j]]
+        extra["numbers"] = [mark(p) + (" caption" if "caption" in p else "") for p in paragraphs[i:j]]
+    named = {n: b["number"] for n, b in enumerate(paragraphs[i:j]) if "caption" in b}
+    if named:
+        extra["captions"] = named
     reference = body.get("feedback")
     if reference and body["stage"] == "rewrite":
         source = next((m for m in reversed(messages) if m["id"] == reference), None)
@@ -1010,7 +1085,7 @@ def prepare(project, messages, body, drafts):
                 or source.get("book", {}).get("path") != book["path"]):
             raise ValueError("Choose feedback from this chapter in the same discussion.")
         extra["feedback"] = source["text"]
-    if body["stage"] == "rewrite" and len(keys) == 1 and keys[0] == book["at"] and not book.get("join"):
+    if body["stage"] == "rewrite" and len(keys) == 1 and keys[0] == book["at"] and not book.get("join") and not named:
         extra["allow_split"] = len(fragments(texts[0])) > 1 or (not span and bool(re.search(
             r"(?:拆|分)(?:开|成|为|作)?[两二三四五几多\d]?段|另起一段|\bsplit\b|\bnew paragraph\b",
             body.get("text", ""), re.I)))
@@ -1048,12 +1123,14 @@ def prompt(messages, request, reading, names, agent):
                 "Chapter context (read-only, original paragraph numbers)": reading["chapter"],
                 "Current draft" if not request.get("proposal") else "Current draft (pending approval)":
                     {slot_label(i,j):texts[i] for i,j in slots(texts)}}
+    if "captions" in reading and len(texts) == 1:
+        material["Kind of text"] = "The caption of " + reading["captions"][0]
     if reading.get("deleting"):
         material["Pending proposal"] = "Delete this paragraph. The author has not decided yet."
     if "feedback" in reading:
         material["Selected feedback (defer to the current draft and request)"] = reading["feedback"]
     if "runs" in reading:
-        material["Local labels mapped to original paragraphs"] = {f"P{i}":"¶"+n for i,n in enumerate(reading["numbers"],1)}
+        material["Local labels mapped to original paragraphs"] = {f"P{i}":n for i,n in enumerate(reading["numbers"],1)}
         material["Separate continuous regions"] = [slot_label(i,j) for i,j in reading["runs"]]
     if reading.get("earlier"):
         material["Earlier versions for comparison only"] = reading["earlier"]
@@ -1116,6 +1193,8 @@ def range_revision(raw, keys, reading):
             raise ValueError("A replacement crosses a layout boundary. Revise each side separately in one response.")
         value = content.strip()
         parts = fragments(value)
+        if len(parts) > 1 and i in reading.get("captions", ()):
+            raise ValueError("A caption stays in one paragraph.")
         if (not value or re.search(r"(?m)^\s*\[P\d", value) or any(len(p)>passage.LIMIT for p in parts)
                 or (not end and len(parts) != 1)):
             raise ValueError("A replacement is empty, too long or missing a range label.")
@@ -1259,11 +1338,12 @@ def handoff(project, messages, base, drafts):
                 continue
             # Siblings from a split (even after other joins) must replace their
             # shared source only once. Adjacent independent edits stay separate.
-            if ranges and b["line"] <= ranges[-1][1]:
+            if ranges and "caption" not in b and ranges[-1][0] <= b["line"] <= ranges[-1][1]:
                 ranges[-1][1] = max(ranges[-1][1], b["end_line"])
                 ranges[-1][2].append(m["revisions"][k])
             else:
-                ranges.append([b["line"], b["end_line"], [m["revisions"][k]]])
+                before, after = b.get("around", ("", ""))  # A caption shares its lines with the command around it.
+                ranges.append([b["line"], b["end_line"], [before + m["revisions"][k] + after]])
         if ranges:
             raw = passage.read_text(project, ch["path"])
             if digest(raw) != ch["stamp"]:

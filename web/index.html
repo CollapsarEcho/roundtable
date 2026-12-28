@@ -14,12 +14,37 @@
 
 <template id="logo-__partner__"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="__LOGO__"/></svg></template>
 <template id="logo-gpt"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="__GPT_LOGO__"/></svg></template>
-<template id="card-icon">
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-       stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path/>
-  </svg>
-</template>
+<!-- One set of line icons on a 24 grid. The page shows them at 24 or 18px with the same line weight. -->
+<svg hidden aria-hidden="true">
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.6 12a.6.6 0 1 1-1.2 0 .6.6 0 1 1 1.2 0ZM12.6 12a.6.6 0 1 1-1.2 0 .6.6 0 1 1 1.2 0ZM19.6 12a.6.6 0 1 1-1.2 0 .6.6 0 1 1 1.2 0Z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5.5-6.5 6.5 6.5 6.5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5.5 6.5 6.5-6.5 6.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20.5 12h-17M10.5 5l-7 7 7 7"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path d="M3.5 12h17M13.5 5l7 7-7 7"/></symbol>
+  <symbol id="i-above" viewBox="0 0 24 24"><path d="M12 20.5v-17M5 10.5l7-7 7 7"/></symbol>
+  <symbol id="i-below" viewBox="0 0 24 24"><path d="M12 3.5v17M5 13.5l7 7 7-7"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M8.5 3.5h7M10 3.5v6L6.5 13v2h11v-2L14 9.5v-6M12 15v6"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path d="M7.5 4H4v16h3.5M11 8h9.5M11 12h9.5M11 16h6"/></symbol>
+  <symbol id="i-number" viewBox="0 0 24 24"><path d="M10 4 8 20M16 4l-2 16M4.5 9h16M3.5 15h16"/></symbol>
+  <symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 6.5H4.5V12H10zM10 12c0 2.8-1.4 4.5-4 5M19.5 6.5H14V12h5.5zM19.5 12c0 2.8-1.4 4.5-4 5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 20.5 20.5"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M6 4h12a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4ZM9 4v16"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l4.8-1L21 6.8 17.2 3 5 15.2zM14 6.2l3.8 3.8"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-6.5 6.5M10 20H4v-6m0 6 6.5-6.5"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 5 3 12l7 7M3 12h10a8 8 0 0 1 8 8"/></symbol>
+  <symbol id="i-feedback" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6"/></symbol>
+  <symbol id="i-summary" viewBox="0 0 24 24"><path d="M15 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0ZM21.5 12a6.25 6.25 0 1 1-12.5 0 6.25 6.25 0 1 1 12.5 0Z"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 12h8M8 16h5"/></symbol>
+  <symbol id="i-report" viewBox="0 0 24 24"><path d="M4 3v16a1 1 0 0 0 1 1h16M9 15v-4m5 4V5m5 10V8"/></symbol>
+  <symbol id="i-approved" viewBox="0 0 24 24"><path d="M21.25 12a9.25 9.25 0 1 1-18.5 0 9.25 9.25 0 1 1 18.5 0Zm-13.25 0 2.7 2.7 5.5-5.5"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"/></symbol>
+  <symbol id="i-models" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h13m4 0h1M3 18h9m4 0h5M8 4v4M16 10v4M12 16v4"/></symbol>
+  <symbol id="i-debate" viewBox="0 0 24 24"><path d="M3 4h13v10H9l-4.5 3.5V14H3ZM19.5 8H21v10h-2v2.5L15.5 18H12"/></symbol>
+  <symbol id="i-delegate" viewBox="0 0 24 24"><path d="M5 19 19 5M8 5h11v11"/></symbol>
+</svg>
 <template id="table-art">
   <span class="table-art" aria-hidden="true">
     <picture>
@@ -74,17 +99,13 @@
     <div id="shortcuts">
       <div id="recents" role="group" aria-label="Recent chats"></div>
       <button id="find-chat" type="button" title="Search chats" aria-label="Search chats" aria-haspopup="dialog">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-          <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
-        </svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
       </button>
     </div>
     <div id="side-content" class="side-content">
       <button type="button" class="profile" id="profile" aria-haspopup="dialog" title="Edit profile">
         <span class="face user" aria-hidden="true"></span><strong></strong>
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 20l4.8-1L21 6.8 17.2 3 5 15.2zM14 6.2l3.8 3.8"/>
-        </svg>
+        <svg class="icon small" aria-hidden="true"><use href="#i-edit"/></svg>
       </button>
       <section id="waiting" class="waiting" aria-labelledby="waiting-title" hidden>
         <h2 id="waiting-title">Waiting for you</h2>
@@ -115,31 +136,23 @@
         </div>
       </div>
       <button id="plans" class="top-icon" type="button" aria-haspopup="dialog" hidden>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 12h8M8 16h5"/>
-        </svg><span id="plan-count" hidden></span>
+        <svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span id="plan-count" hidden></span>
       </button>
       <button id="chat-hide" class="top-icon" type="button" aria-label="Hide chat" title="Hide chat">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M9.5 4.5v15"/>
-        </svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
       </button>
     </header>
     <div id="book-tools">
       <button id="chat-show" class="top-icon" type="button" aria-label="Show chat" title="Show chat">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <rect x="3" y="4.5" width="18" height="15" rx="4"/><path d="M9.5 4.5v15"/>
-        </svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
       </button>
-      <button id="book-index" type="button" aria-label="Contents" aria-haspopup="dialog"><strong></strong><span>⌄</span></button>
+      <button id="book-index" type="button" aria-label="Contents" aria-haspopup="dialog"><strong></strong><svg class="icon small" aria-hidden="true"><use href="#i-down"/></svg></button>
       <button id="book-size" type="button" aria-label="Text size">Aa</button>
       <button id="book-find" type="button" aria-label="Search manuscript">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/>
-        </svg>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
       </button>
-      <button id="book-menu" type="button" aria-label="Drafts & handoff" aria-haspopup="dialog">Drafts<span id="book-count" hidden></span></button>
-      <button id="book-exit" type="button" aria-label="Back to chat" title="Back to chat">×</button>
+      <button id="book-menu" type="button" aria-label="Drafts & handoff" aria-haspopup="dialog"><svg class="icon small" aria-hidden="true"><use href="#i-edit"/></svg>Drafts<span id="book-count" hidden></span></button>
+      <button id="book-exit" type="button" aria-label="Close manuscript" title="Close manuscript"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
 
     <div id="book-selection" role="group" aria-label="Reading position and selection">
@@ -150,7 +163,8 @@
       </div>
       <div id="book-excerpt" hidden>
         <span></span>
-        <button type="button" id="book-clear-span" aria-label="Clear selected words" title="Clear selected words">×</button>
+        <svg class="icon" aria-hidden="true"><use href="#i-quote"/></svg>
+        <button type="button" id="book-clear-span" aria-label="Clear selected words" title="Clear selected words"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </div>
     <button type="button" id="book-strip" aria-label="Show reading controls"><span></span><i></i></button>
@@ -159,12 +173,10 @@
       <header>
         <button id="paper-toggle" type="button" aria-expanded="true" aria-controls="sheet"></button>
         <button id="paper-expand" type="button" aria-label="Expand passage" aria-pressed="false">
-          <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M10 2h6v6m0-6-5.5 5.5M8 16H2v-6m0 6 5.5-5.5"/>
-          </svg>
+          <svg class="icon small" aria-hidden="true"><use href="#i-expand"/></svg>
         </button>
         <button id="paper-new" type="button" data-idle>New</button>
-        <button id="paper-close" type="button" aria-label="Return to chat">×</button>
+        <button id="paper-close" type="button" aria-label="Return to chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
       <section id="sheet">
         <div id="paper-tabs"></div>
@@ -180,9 +192,9 @@
 
     <form id="composer" class="composer" hidden>
       <i id="book-shade" aria-hidden="true"></i><i id="book-pill" aria-hidden="true"></i>
-      <div id="book-actions" hidden></div>
+      <div id="book-actions" class="review-bar" hidden></div>
       <div id="options" class="options" hidden>
-        <button id="clear-mode" type="button" aria-label="Return to chat"><span></span><span aria-hidden="true">×</span></button>
+        <button id="clear-mode" type="button" aria-label="Return to chat"><span></span><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
         <div class="opt" data-for="debate" hidden>
           <label>Critique <select id="rounds"><option value="1">1 round</option><option value="2" selected>2 rounds</option><option value="3">3 rounds</option></select></label>
         </div>
@@ -237,7 +249,7 @@
 <dialog id="chat-search" aria-labelledby="search-title">
   <div class="dispatch">
     <header><h2 id="search-title">Search chats</h2>
-      <button id="search-close" type="button" aria-label="Close">×</button></header>
+      <button id="search-close" type="button" aria-label="Close"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <input id="chat-query" type="search" aria-label="Chat or project name" placeholder="Chat or project name" autocomplete="off" autofocus>
     <ul class="threads" id="chat-results"></ul>
   </div>
@@ -245,9 +257,9 @@
 
 <dialog id="journal" aria-labelledby="journal-title">
   <header>
-    <button id="journal-back" class="link" hidden>‹ Plans</button>
+    <button id="journal-back" class="link" hidden><svg class="icon small" aria-hidden="true"><use href="#i-left"/></svg><span>Plans</span></button>
     <h2 id="journal-title" tabindex="-1" autofocus>Plans</h2>
-    <button id="journal-close" aria-label="Close">×</button>
+    <button id="journal-close" aria-label="Close"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
   </header>
   <div id="journal-body" tabindex="0"></div>
   <footer>
@@ -256,6 +268,11 @@
     <textarea id="copy-manually" aria-label="Manual copy" readonly hidden></textarea>
     <div class="acts" id="journal-actions"></div>
   </footer>
+</dialog>
+<dialog id="figure-view" aria-labelledby="figure-name">
+  <div id="figure-stage"><img id="figure-image" alt=""></div>
+  <strong id="figure-name" tabindex="-1" autofocus></strong>
+  <button id="figure-close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
 </dialog>
 <dialog id="profile-dialog" aria-labelledby="profile-title">
   <form id="profile-form">

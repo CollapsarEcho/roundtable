@@ -6,14 +6,15 @@ const notation = (() => {
   let loading, commands = {}, expanding = 0, macros = {}, citations = {}, crossrefs = {};
   const defaults = {
     "\\ensuremath":"{#1}", "\\symup":"\\mathrm{#1}", "\\symbfit":"\\boldsymbol{#1}",
-    "\\symbf":"\\mathbf{#1}", "\\symcal":"\\mathcal{#1}", "\\symbb":"\\mathbb{#1}"
+    "\\symbf":"\\mathbf{#1}", "\\symbfup":"\\mathbf{#1}", "\\symcal":"\\mathcal{#1}", "\\symbb":"\\mathbb{#1}"
   };
   const symbols = {
     "\\%":"%", "\\&":"&", "\\_":"_", "\\#":"#", "\\$":"$", "\\,":"\u2009", "\\{":"{", "\\}":"}",
     "\\textdagger":"†", "\\textmu":"µ", "\\textdegree":"°", "\\times":"×",
     "\\pm":"±", "\\leq":"≤", "\\geq":"≥", "\\ldots":"…", "\\noindent":"",
     "\\textpm":"±", "\\texttimes":"×", "\\textendash":"–", "\\textemdash":"—",
-    "\\textless":"<", "\\textgreater":">", "\\textbackslash":"\\", "\\textasciitilde":"~"
+    "\\textless":"<", "\\textgreater":">", "\\textbackslash":"\\", "\\textasciitilde":"~",
+    "\\textbullet":"•", "\\enspace":"\u2002", "\\newline":" ", "\\par":"", "\\smallskip":"", "\\medskip":"", "\\bigskip":"", "--":"–", "---":"—", "\\quad":"\u2003", "\\qquad":"\u2003\u2003"
   };
 
   function load() {
@@ -41,7 +42,7 @@ const notation = (() => {
   // Bounded TeX delimiters. A bare currency sign or escaped dollar stays text.
   const formula = /(?<!\\)\$\$(?:\\.|[^\\$]){1,8192}\$\$|(?<!\\)\$(?![\s$])(?:\\.|[^\\$]){1,4096}(?<!\s)\$|\\\([\s\S]{1,4096}?\\\)|\\\[[\s\S]{1,8192}?\\\]/g;
   const command = /\\(textsuperscript|textsubscript|eqref|ref)\*?\s*\{([^{}\n]{1,160})\}/;
-  const styles = {textbf:"strong", textit:"i", emph:"em", texttt:"code", me:"strong", mbox:"span", pubdoi:"span"};
+  const styles = {textbf:"strong", textit:"i", emph:"em", texttt:"code", me:"strong", mbox:"span", pubdoi:"span", textgray:"small", url:"span"};
   // Match a whole argument, including escaped braces and nested commands.
   // Limit nesting so malformed input stays literal without unbounded recursion.
   function argument(depth) {
@@ -59,19 +60,40 @@ const notation = (() => {
   const group = /(?<![\\\w])\{(?<literal>[a-zA-Z0-9]+)\}|\{\\"(?<umlaut>[a-zA-Z])\}/;
   const endGroup = /(?<endGroup>\\par\s*\\end(?:group|\{samepage\})(?:\s*\\(?:small|med|big)skip)?)(?=\s*$)/;
   const pattern = extra => new RegExp([...[formula, command, styled, cite, meeting, href, group, endGroup].map(r=>r.source),
-    ...extra, /\\(?:[a-zA-Z]+(?:\{\})?|[%&#_$,{}])|~/.source].join("|"),"g");
+    ...extra, /\\(?:[a-zA-Z]+(?:\{\})?|[%&#_$,{}])|~|(?<!-)---?(?!-)/.source].join("|"),"g");
   let atom = pattern([]);
 
   function clean(raw) {
     return raw.trim()
       .replace(/^\$\$([\s\S]*)\$\$$|^\$([\s\S]*)\$$|^\\\(([\s\S]*)\\\)$|^\\\[([\s\S]*)\\\]$/, "$1$2$3$4")
-      .replace(/(?<!\\)%[^\n]*/g,"")
+      .replace(/(?<!\\)%[^\n]*/g,"").replace(/\^\s*(?:\\circ(?![a-zA-Z])|\{\s*\\circ\s*\})/g,"\\degree ")
       .replace(/\\(?:begin|end)\{(?:equation\*?|subequations)\}|\\label\s*\{[^{}]*\}|\\(?:nonumber|notag)\b/g,"")
       .replace(/\\(begin|end)\{(align|gather)\*?\}/g, (_,op,env) =>
         "\\" + op + "{" + (env === "align" ? "aligned" : "gathered") + "}");
   }
 
-  function render(raw, block = false, expression = raw) {
+  // Lines with their own numbers carry them in a last column, so that both stay level.
+  function numberLines(table, numbers) {
+    const add = (row, text) => {
+      const cell = document.createElementNS("http://www.w3.org/1998/Math/MathML","mtd");
+      const label = document.createElementNS(cell.namespaceURI,"mtext");
+      label.textContent = text;
+      cell.append(label);
+      row.append(cell);
+      return cell;
+    };
+    const rows = [...table.children], width = Math.max(...rows.map(row => row.children.length));
+    const sides = (table.getAttribute("columnalign") || "center").split(" ");
+    while (sides.length < width) sides.push(sides.at(-1));
+    table.setAttribute("columnalign",["left",...sides.slice(0,width),"right"].join(" "));
+    rows.forEach((row,i) => {
+      while (row.children.length < width) add(row,"");
+      add(row,numbers[i] || "").setAttribute("class","equation-number");
+      row.prepend(document.createElementNS(row.namespaceURI,"mtd")); // As wide as the numbers, so the lines stay centred.
+    });
+  }
+
+  function render(raw, block = false, expression = raw, numbers = []) {
     const node = el("span",{class:"tex-preview" + (block ? " tex-display" : ""),"data-tex":raw,title:raw}, raw);
     const defs = macros;
     function draw() {
@@ -86,6 +108,20 @@ const notation = (() => {
         if (!math) return;
         // The original, including delimiters, is already on the wrapper.
         math.querySelector("annotation")?.remove();
+        // Safari leaves out these two bars, but draws the third.
+        for (const bar of math.querySelectorAll("mover > mo:last-child"))
+          if ("ˉ‾".includes(bar.textContent)) bar.textContent = "¯";
+        if (numbers.some(Boolean)) {
+          const table = math.querySelector("mtable");
+          numberLines(table,numbers);
+          math.replaceChildren(table); // Without the wrappers it can take the full width.
+          node.classList.add("numbered");
+        }
+        // Safari ignores the attribute that lines the rows up at their equals signs.
+        for (const table of math.querySelectorAll("mtable[columnalign]")) {
+          const sides = table.getAttribute("columnalign").split(" ");
+          for (const row of table.children) [...row.children].forEach((cell,i) => cell.style.textAlign = sides[i] || sides.at(-1));
+        }
         node.replaceChildren(math);
       } catch {
         node.classList.add("tex-fallback");
@@ -163,7 +199,7 @@ const notation = (() => {
     return node;
   }
 
-  function parts(text, inRecord = false) {
+  function parts(text, inRecord = false, code = false) {
     const entry = recordMatch(text);
     if (entry) return [publication(entry)];
     const result = [];
@@ -171,12 +207,13 @@ const notation = (() => {
     for (const m of text.matchAll(atom)) {
       const raw = m[0], key = raw.replace(/\{\}$/,"");
       let piece;
+      if (code && raw[0] === "-") continue; // --option
       if (raw.startsWith("$") || raw.startsWith("\\(") || raw.startsWith("\\[")) piece = inline(raw);
       else if (m.groups.style) {
         // Keep the invisible delimiters separate so a word inside remains selectable.
         const open = raw.slice(0,raw.indexOf("{")+1);
         piece = el(styles[m.groups.style],{"data-format":""},el("span",{"data-tex":open}),
-          ...parts(m.groups.body,inRecord),el("span",{"data-tex":"}"}));
+          ...parts(m.groups.body,inRecord,m.groups.style === "texttt"),el("span",{"data-tex":"}"}));
       } else if (m.groups.own) {
         const [style,before,after] = commands[m.groups.own], body = m.groups.ownText;
         piece = style === "ref" ? el("span",{"data-tex":raw,title:raw},before + (reference(body) || "[" + body + "]") + after) :
@@ -288,5 +325,5 @@ const notation = (() => {
     const start = [...rawText(prefix.cloneContents())].length;
     return {span:[start,start+[...text].length],text};
   }
-  return {load,configure,formula,styled,inline,parts,sourceSummary,excerpt,words,styleDiff,render,selection};
+  return {load,configure,reference,formula,styled,inline,parts,sourceSummary,excerpt,words,styleDiff,render,selection};
 })();
