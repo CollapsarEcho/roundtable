@@ -626,7 +626,7 @@ I wrote the first draft.}
          const node=round.querySelector(":scope > .msg."+who), box=n=>n.getBoundingClientRect();
          return {face:box(node.querySelector(".face")),bubble:box(node.querySelector(".bubble")),meta:box(node.querySelector(".meta"))};
        });
-       if(narrow.matches) check(aligned(a.face.left,b.face.left) && (a.meta.top>=b.bubble.bottom || b.meta.top>=a.bubble.bottom),"phone round not stacked");
+       if(innerWidth<=600) check(aligned(a.face.left,b.face.left) && (a.meta.top>=b.bubble.bottom || b.meta.top>=a.bubble.bottom),"phone round not stacked");
        else check(aligned(a.face.top,b.face.top) && aligned(a.face.left,column.left) && aligned(b.face.right,column.right) &&
          a.face.right<a.bubble.left && a.bubble.right<b.bubble.left && b.bubble.right<b.face.left &&
          aligned(a.bubble.width,b.bubble.width) && a.bubble.width>=250 && aligned(b.meta.right,b.bubble.right),"round not facing each other");
@@ -1123,7 +1123,7 @@ I wrote the first draft.}
      : aligned(bar.top,header.bottom) && (!$("book-excerpt").hidden && narrow.matches || aligned(bar.bottom,docTop()));
    return bar.height>0 && ["book-back","book-range","book-pin"].every(id=>$(id).offsetWidth>0) && placed &&
      (!$("scroll").offsetHeight || aligned($("scroll").getBoundingClientRect().top,
-       innerHeight>innerWidth && !narrow.matches ? doc.getBoundingClientRect().bottom : Math.max(bar.bottom,header.bottom)));
+       innerHeight>innerWidth && innerWidth>=600 && innerHeight>=900 ? doc.getBoundingClientRect().bottom : Math.max(bar.bottom,header.bottom)));
  };
  check(selectionBelowHeader(),"selection toolbar must sit between header and manuscript");
  check(readerFits() && doc.clientHeight>200 && firstPara.textContent.includes("small step"),"book layout or draft leak");
@@ -1136,7 +1136,10 @@ I wrote the first draft.}
      (reviewShown() || !parseFloat(getComputedStyle(bar).borderTopWidth)) && selectionBelowHeader() && readerFits(),
      "unexpected reader layout "+[innerWidth,input.offsetWidth,$("send").offsetWidth,document.activeElement.id,
        getComputedStyle(bar).borderTopWidth,selectionBelowHeader(),readerFits()]);
-   check(a.width>=44 && b.width>=44 && aligned(a.top,b.top) &&
+   if(innerWidth<=980 && reviewShown()){
+     check([left,right].every(n=>getComputedStyle(n).visibility==="hidden") && ($("book-actions").querySelector(".review-author")?.offsetHeight ?? 44)>=44,
+       "large logos crowd the review bar");
+   } else check(a.width>=44 && b.width>=44 && aligned(a.top,b.top) &&
      a.left-roomBox.left<30 && roomBox.right-b.right<30 && innerHeight-a.bottom<60 &&
      [left,right].every(node=>{
        const box=node.getBoundingClientRect();
@@ -1148,7 +1151,9 @@ I wrote the first draft.}
    if ($("book-actions").hidden && $("stop").hidden)
      check(doc.contains(document.elementFromPoint((a.right+b.left)/2,a.top+a.height/2)),
        "space between the floating buttons blocks the manuscript");
-   let edge=a.right;
+   // On a small screen the review bar replaces the two large logos.
+   const joinedBar=innerWidth<=980 && reviewShown();
+   let edge=joinedBar ? 0 : a.right;
    for(const button of $("book-actions").querySelectorAll(".review-nav button")){
      const box=button.getBoundingClientRect(), frame=bar.getBoundingClientRect();
      check(box.height>=44 && box.width>=40 && box.left>=frame.left && box.right<=frame.right && box.bottom<=innerHeight &&
@@ -1160,7 +1165,7 @@ I wrote the first draft.}
    }
    for(const button of $("book-actions").querySelectorAll(".review-main button")){
      const box=button.getBoundingClientRect();
-     check(box.left>=edge && box.right<=b.left && Math.abs(box.top+box.height/2-a.top-a.height/2)<1 &&
+     check(box.left>=edge && box.right<=(joinedBar ? innerWidth : b.left) && (joinedBar || Math.abs(box.top+box.height/2-a.top-a.height/2)<1) &&
        box.width>=44 && button.scrollWidth<=button.clientWidth+1 &&
        button.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)),
        "review control clipped or misplaced: "+[button.textContent,innerWidth,box.left,box.width,button.scrollWidth,button.clientWidth]);
@@ -1489,12 +1494,89 @@ I wrote the first draft.}
  check(selectionBelowHeader(),"selection toolbar moved when opening chat");
  check(["composer","book-shade"].every(id=>!parseFloat(getComputedStyle($(id)).borderTopWidth)),"line above the message box");
  const modelPanel=$("model-panel");
+ // On a wide window or a portrait monitor the text stays next to the chat, and so does its review bar.
+ const splitView=innerWidth>=1050 && innerWidth>innerHeight || innerWidth>=600 && innerHeight>=900 && innerHeight>innerWidth;
+ const checkSplit=()=>{
+   const box=n=>n.getBoundingClientRect(), text=box(doc), chat=box($("scroll")), entry=box(input.closest(".entry")), bar=box($("book-actions"));
+   const middle=button=>{ const b=box(button); return button.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)); };
+   check(input.offsetWidth && entry.left>=chat.left && entry.right<=chat.right && entry.top>=chat.bottom-1,"message box left the chat "+[entry.left,entry.right,chat.left,chat.right]);
+   check(innerHeight>innerWidth || aligned(text.bottom,innerHeight) && text.left>=entry.right,"the text lost its full height");
+   check(reviewShown() && bar.left>=text.left && bar.right<=text.right && bar.top>=text.top && bar.bottom<=text.bottom &&
+     Math.abs(bar.left+bar.right-text.left-text.right)<3 && readerFits() &&
+     [...$("book-actions").querySelectorAll("button")].every(b=>b.scrollWidth<=b.clientWidth+1 && middle(b)),
+     "review bar misplaced beside the chat "+[bar.left,bar.right,text.left,text.right]);
+ };
+ // The line between the panes can be dragged, remembers its place and resets on a double click.
+ const checkDivider=()=>{
+   const line=$("book-split"), upright=innerHeight>innerWidth, name=upright ? "split-tall" : "split-wide";
+   const size=()=>{ const r=$("scroll").getBoundingClientRect(); return upright ? r.height : r.width; };
+   const usual=size(), b=line.getBoundingClientRect(), x=b.left+b.width/2, y=b.top+b.height/2;
+   check(line.contains(document.elementFromPoint(x,y)),"divider covered");
+   line.setPointerCapture=()=>{};
+   const drag=(dx,dy)=>{
+     line.dispatchEvent(new PointerEvent("pointerdown",{clientX:x,clientY:y,button:0,bubbles:true,cancelable:true}));
+     line.dispatchEvent(new PointerEvent("pointermove",{clientX:x+dx,clientY:y+dy,bubbles:true}));
+     line.dispatchEvent(new PointerEvent("lostpointercapture",{bubbles:true}));
+   };
+   drag(60,-60);
+   check(Math.abs(size()-usual-60)<8 && +localStorage.getItem(name)>0,"divider did not follow "+[usual,size()]);
+   checkSplit();
+   drag(3000,-3000); checkSplit(); drag(-3000,3000); checkSplit();
+   line.ondblclick();
+   check(Math.abs(size()-usual)<1 && !localStorage.getItem(name),"divider did not reset "+[usual,size()]);
+ };
+ // Beside the text only Hide chat and closing the reader end the split.
+ const checkStaying=async()=>{
+   const chat=$("scroll"), wait=()=>new Promise(resolve=>setTimeout(resolve,170));
+   const stays=what=>check(chat.offsetWidth && input.offsetWidth && doc.offsetWidth && readerFits(),what+" closed the chat");
+   const seen=node=>{ const a=node.getBoundingClientRect(), b=doc.getBoundingClientRect(); return a.bottom>b.top && a.top<b.bottom; };
+   const all=()=>[...doc.querySelectorAll(".book-para")];
+   stays("decision");
+   check($("book-back").textContent.startsWith("Hide chat"),"chat button "+$("book-back").textContent);
+   $("book-index").click(); [...pages.querySelectorAll(".book-list button")].at(-1).click(); await wait();
+   check(!modal.open && doc.scrollTop>0,"contents did not move the text"); stays("contents");
+   $("book-context").querySelector("header+button").click(); await wait();
+   check(seen(doc.querySelector(".fixed")),"quote did not return to the paragraph"); stays("quote");
+   $("book-find").click();
+   const field=pages.querySelector("input"); field.value="a"; field.dispatchEvent(new Event("input")); await wait(); await wait();
+   [...pages.querySelectorAll(".book-list button")].at(-1).click(); await wait();
+   check(!modal.open,"search stayed open"); stays("search");
+   const [a,b]=all(), number=p=>p.closest(".book-line").querySelector(".book-number");
+   if($("book-pin").textContent==="Unpin") $("book-pin").click(); // Also releases a range left by an earlier check.
+   stays("unpin");
+   number(a).click(); stays("first paragraph of a range");
+   check($("book-pin").textContent==="Cancel","range not started");
+   $("book-back").click(); stays("return to the range start");
+   number(b).click(); await wait(); stays("range");
+   check(doc.querySelectorAll(".fixed").length===2 && $("book-context").textContent.includes("…"),"range not in the chat");
+   $("book-pin").click(); a.click(); stays("choosing a paragraph");
+   $("book-menu").click();
+   [...pages.querySelectorAll("button")].find(n=>n.querySelector(".draft-meta")).click(); await wait();
+   check(!modal.open,"draft stayed open"); stays("draft");
+   const old=[...$("log").querySelectorAll(".view-changes")].find(n=>n.dataset.outcome);
+   old.click(); check(modal.open,"earlier version not shown"); $("journal-close").click(); stays("earlier version");
+   // Reopening the reader brings the split back. Hiding the chat is remembered too.
+   for(const shown of [true,false]){
+     if(!shown) $("book-back").click();
+     await settled();
+     $("book-exit").click(); await until(()=>currentMode!=="book","reader still open");
+     await book.open(); await until(()=>currentMode==="book" && doc.querySelector(".fixed,.in-scope"),"reader not reopened");
+     check(!!input.offsetWidth===shown,"split not remembered "+shown);
+   }
+ };
+ const viewChanges=row=>{
+   click(row,"View changes");
+   if(!splitView) return;
+   checkSplit();
+   checkDivider();
+   $("book-back").click(); // The rest of the check reads without the chat.
+ };
  const checkModelPanel=who=>{
    check(!modelPanel.hidden && modelPanel.dataset.agent===who &&
      modelPanel.querySelectorAll("fieldset").length===1 && modelPanel.querySelector("fieldset."+who+" select") &&
      !modelPanel.querySelector("input") && modelPanel.scrollWidth<=modelPanel.clientWidth+1 &&
      Math.abs(modelPanel.getBoundingClientRect().left+modelPanel.getBoundingClientRect().right-
-       $("composer").getBoundingClientRect().left-$("composer").getBoundingClientRect().right)<3 &&
+       input.closest(".entry").getBoundingClientRect().left-input.closest(".entry").getBoundingClientRect().right)<3 &&
      modelPanel.getBoundingClientRect().right<=innerWidth+1 && modelPanel.getBoundingClientRect().top>=0,
      "avatar did not open just the selected model settings for "+who);
  };
@@ -1653,10 +1735,10 @@ I wrote the first draft.}
    family(document.body)===textFont,"revision or chat font");
  check(room.messages.at(-1).who==="gpt" && firstPara.querySelector("del").textContent.trim()==="small","wrong replacement");
  const responseRow=$("message-"+room.messages.at(-1).id).querySelector(".book-response");
- check($("book-back").textContent.includes("¶1") && !reviewShown() &&
+ check($("book-back").textContent.includes("¶1") && reviewShown()===splitView && !$("log").contains($("book-actions")) &&
    selectionBelowHeader() && responseRow.querySelectorAll("button").length===1 &&
    responseRow.querySelector("button").textContent==="View changes","review actions leaked into chat");
- click($("message-"+room.messages.at(-1).id),"View changes");
+ viewChanges($("message-"+room.messages.at(-1).id));
  check(reviewShown() && selectionBelowHeader(),"pending review not reachable from chat");
  if(narrow.matches) await until(()=>reviewing() && getComputedStyle($("book-selection")).visibility==="hidden","selection row stayed during review");
  checkReadingControls();
@@ -1715,7 +1797,7 @@ I wrote the first draft.}
  $("book-right").click();
  input.value="Change this word"; await submit();
  await until(()=>!room.busy && part.querySelector("strong ins"),"title suggestion");
- click($("message-"+room.messages.at(-1).id),"View changes");
+ viewChanges($("message-"+room.messages.at(-1).id));
  click($("book-actions"),"Accept");
  await until(()=>!part.querySelector("del") && part.querySelector("strong")?.textContent.includes("measured"),"title not accepted");
  const checkBookOrder=()=>{
@@ -1901,6 +1983,7 @@ I wrote the first draft.}
    await until(()=>paraList().length===countBefore-1 && $("book-actions").textContent.includes("Keep separate"),"no pair preview");
    check(reviewShown() && $("book-back").textContent.includes("¶2–3") &&
      !input.value && !room.busy && room.messages.length===before+1,"join launched worker or targeted wrong paragraph");
+   if(splitView){ checkSplit(); $("book-back").click(); } // The proposal appears beside the chat.
    checkReadingControls();
    click($("book-actions"),"Keep separate");
    await until(()=>paraList().length===countBefore,"pair rejection lost a paragraph");
@@ -1989,10 +2072,10 @@ I wrote the first draft.}
    "the open chat did not write the draft");
  check(revision.feedback===advice.id && revision.book.keys.length===3 &&
    room.messages.at(-2).text.includes("Use this plan"),"plan or notes lost");
- click($("message-"+revision.id),"View changes");
+ viewChanges($("message-"+revision.id));
  check(paraList()[1].querySelector("del") && readerFits() && $("book-back").textContent.includes("3 of 3"),"missing range diff");
  const written=$("book-actions").querySelector(".review-nav .face");
- check(written?.classList.contains(PARTNER) && written.offsetWidth && written.title.includes(NAMES[PARTNER]),"draft has no author");
+ check(written?.classList.contains(PARTNER) && written.offsetWidth && written.closest("button").title.includes(NAMES[PARTNER]),"draft has no author");
  const reads=$("book-context").querySelector("header button");
  check(reads.textContent==="GPT · First read","the writer would read its own draft first");
  marker(paraList()[2]).click();
@@ -2028,7 +2111,7 @@ I wrote the first draft.}
    await until(()=>!room.busy && target.querySelector("ins"),"second change");
    const place=()=>$("book-actions").querySelector(".review-place")?.textContent || "";
    const id=room.messages.at(-1).id;
-   click($("message-"+id),"View changes");
+   viewChanges($("message-"+id));
    check(place().startsWith("2 of 2") && $("book-count").textContent==="2" && readerFits(),"change counter "+place());
    checkReadingControls();
    const step=label=>$("book-actions").querySelector('[aria-label="'+label+'"]').click();
@@ -2054,16 +2137,19 @@ I wrote the first draft.}
    $("book-right").click();
    input.value="And this one"; await submit();
    await until(()=>!room.busy && $("book-count").textContent==="2","two changes again");
-   click($("message-"+room.messages.at(-1).id),"View changes");
+   viewChanges($("message-"+room.messages.at(-1).id));
    check(place().startsWith("1 of 2"),"reading order");
    click($("book-actions"),"Keep original");
    await until(()=>$("book-count").textContent==="1" && !$("book-actions").hidden && doc.querySelector(".fixed ins"),"did not continue with the next change");
+   // Beside the text a decision does not need to close the chat.
+   if(splitView){ $("book-right").click(); checkSplit(); }
    click($("book-actions"),"Keep original");
    await until(()=>$("book-count").hidden && $("book-actions").hidden,"last decision");
+   if(splitView) await checkStaying();
    await refresh();
    check($("waiting").hidden,"waiting list kept a decided change");
  }
- if(narrow.matches){
+ if(narrow.matches && !splitView){
    const shell=doc.closest(".room"), strip=$("book-strip"), shown=node=>getComputedStyle(node).visibility==="visible";
    $("book-pin").click();
    if($("book-pin").textContent==="Unpin") $("book-pin").click();
@@ -2187,8 +2273,8 @@ I wrote the first draft.}
 '''.replace("ROOMS",json.dumps(ids)).replace("LOGIN",json.dumps(app.code)).replace("GAMMA",json.dumps(str(root/"gamma")))
     app.assets["/app.js"]=(kind,js+injected)
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    width = "320" if "--small" in sys.argv else "390" if "--mobile" in sys.argv else "1080" if "--portrait" in sys.argv else "1280"
-    height = "1920" if "--portrait" in sys.argv else "844"
+    width = "320" if "--small" in sys.argv else "390" if "--mobile" in sys.argv else "1080" if "--portrait" in sys.argv else "720" if "--tall" in sys.argv else "1280"
+    height = "1920" if "--portrait" in sys.argv else "1280" if "--tall" in sys.argv else "844"
     browser = subprocess.Popen([shutil.which("firefox") or "/snap/bin/firefox", "--headless", "--no-remote",
                                 "--width", width, "--height", height, "--profile", str(prof),
                                 "http://127.0.0.1:%s/" % server.server_port],

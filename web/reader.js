@@ -8,8 +8,79 @@ function makeReader() {
   const speakers = [[$("book-left"),partner],[$("book-right"),"gpt"]];
   // On a phone the two bars float over the page, so they can slide away without moving the text.
   const bars = () => narrow.matches ? 100 : 0;  // Matches --bars in style.css.
-  const paged = matchMedia("(max-width: 860px), (max-width: 1049px) and (orientation: landscape)");
+  const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape)");
   const joined = matchMedia("(max-width: 980px)"); // The review bar holds both logos.
+  // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
+  const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
+    "(min-width: 600px) and (min-height: 900px) and (orientation: portrait)");
+  // The review bar belongs to the text, so it moves into that pane while the chat is open.
+  function placeReview() {
+    const bar = $("book-actions"), inText = agent && split.matches;
+    if (inText && bar.parentElement !== shell) $("composer").before(bar);
+    else if (!inText && bar.parentElement === shell) $("book-pill").after(bar);
+  }
+  split.addEventListener("change",() => { placeReview(); if (active() && focus) locationBar(); });
+  // Drag the line between text and chat. Each layout remembers its own share for the chat.
+  const divider = $("book-split"), tall = matchMedia("(orientation: portrait)");
+  const shares = {wide:39, tall:44};
+  function share(value) {
+    const key = tall.matches ? "tall" : "wide", usual = value == null;
+    const percent = Math.round(10*Math.min(75,Math.max(20,usual ? shares[key] : value)))/10;
+    shell.style.setProperty("--chat-" + key,percent + (tall.matches ? "fr" : "%"));
+    if (tall.matches) shell.style.setProperty("--text-tall",100-percent + "fr");
+    divider.setAttribute("aria-orientation",tall.matches ? "horizontal" : "vertical");
+    divider.setAttribute("aria-valuenow",Math.round(percent));
+    return usual ? null : percent;
+  }
+  function resize(value, save = true) {
+    const line = following || focus, top = line?.node.getBoundingClientRect().top;
+    const kept = share(value);
+    fitReview();
+    const key = "split-" + (tall.matches ? "tall" : "wide");
+    // Keep the same paragraph in place while the lines rewrap.
+    if (line) panel.scrollTop += line.node.getBoundingClientRect().top - top;
+    follow();
+    if (save) try { kept == null ? localStorage.removeItem(key) : localStorage.setItem(key,kept); } catch {}
+  }
+  function savedShare() {
+    let value;
+    try { value = parseFloat(localStorage.getItem("split-" + (tall.matches ? "tall" : "wide"))); } catch {}
+    share(Number.isFinite(value) ? value : null);
+  }
+  // What the pointer means as a share, and the share now on screen after the limits.
+  function shareAt(e) {
+    const text = panel.getBoundingClientRect(), chat = $("scroll").getBoundingClientRect(), room = shell.getBoundingClientRect();
+    return 100*(tall.matches ? (chat.bottom-e.clientY)/(chat.bottom-text.top-bars()) : (e.clientX-room.left)/room.width);
+  }
+  const shareNow = () => {
+    const chat = $("scroll").getBoundingClientRect();
+    return shareAt({clientX:chat.right, clientY:chat.top});
+  };
+  divider.onpointerdown = e => {
+    if (e.button) return;
+    e.preventDefault();
+    divider.setPointerCapture(e.pointerId);
+    divider.classList.add("dragging");
+    let moved = false;
+    divider.onpointermove = e => { moved = true; resize(shareAt(e),false); };
+    divider.onlostpointercapture = () => {
+      divider.onpointermove = divider.onlostpointercapture = null;
+      divider.classList.remove("dragging");
+      if (moved) resize(shareNow());
+    };
+  };
+  divider.ondblclick = () => resize(null);
+  divider.onkeydown = e => {
+    const by = tall.matches ? {ArrowUp:2, ArrowDown:-2}[e.key] : {ArrowRight:2, ArrowLeft:-2}[e.key];
+    if (!by) return;
+    e.preventDefault();
+    resize(shareNow()+by);
+  };
+  tall.addEventListener("change",savedShare);
+  savedShare();
+  // A narrow text pane gives the review bar two rows.
+  const fitReview = () => shell.classList.toggle("tight",panel.clientWidth < 500);
+  new ResizeObserver(fitReview).observe(panel);
   // A wide window has room for the position and selection next to the chapter name.
   const roomy = matchMedia("(min-width: 1000px)");
   const placeSelection = () => (roomy.matches ? $("book-index") : $("book-tools").parentElement).after($("book-selection"));
@@ -78,7 +149,7 @@ function makeReader() {
   }
 
   async function review() {
-    if (!active()) await open();
+    if (!active()) await open(false);
     if (!active()) return;
     clearRange();
     await sync();
@@ -92,7 +163,7 @@ function makeReader() {
     if (!active() || !focus) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus.key, pin:pinned, seen:following?.key, size, lastAgent
+        at:focus.key, pin:pinned, seen:following?.key, size, lastAgent, chat:!!agent
       }));
     } catch {}
   }
@@ -127,7 +198,7 @@ function makeReader() {
     }
   }
 
-  async function open() {
+  async function open(chat = true) {
     if (active()) return;
     const token = ++generation, id = room.id;
     input.blur();
@@ -182,6 +253,7 @@ function makeReader() {
     const start = pos.seen ? where : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
     if (restore && draft.agent) discuss(draft.agent,false);
+    else if (chat && pos.chat && split.matches) discuss(lastAgent,false);
     if (draft && !restore) {
       showPage("Unsent note");
       pages.append(el("p", {}, "The draft or discussion changed. Check the selection before using this note."),el("p",{},draft.text));
@@ -379,7 +451,7 @@ function makeReader() {
     if (advance && ![...pending.values()].some(m => m.id === advance.id)) {
       const list = reviews(), next = list[advance.index] || list[0];
       advance = null;
-      if (next && !agent) visit(next);
+      if (next && (!agent || split.matches)) visit(next);
     }
     if (journal.open && (page === menuPage || page === historyPage)) {
       const y = pages.scrollTop;
@@ -452,9 +524,10 @@ function makeReader() {
     trial.title = "Read only this selection, without earlier discussion";
     $("book-context").replaceChildren(
       el("header",{}, el("strong",{class:agent},NAMES[agent]), el("small",{},room.title), trial),
-      action(el("span",{},...typeset(preview+(preview.length<excerpt.length || focus.keys.size>1 ? "…" : ""))), back)
+      action(el("span",{},...typeset(preview+(preview.length<excerpt.length || focus.keys.size>1 ? "…" : ""))), showText)
     );
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
+    else follow();
   }
 
   // Older replies stored offsets only. Use their version, never today's draft.
@@ -524,8 +597,10 @@ function makeReader() {
         button.setAttribute("aria-label",button.title = name);
         return button;
       };
-      const by = author(proposal), logo = by && face(by);
-      if (logo) logo.title = place.title = "Written by " + NAMES[by] + ". Return to this change";
+      const by = author(proposal);
+      const logo = by && el("button",{type:"button",class:"review-author",title:"Written by " + NAMES[by] + ". Open the chat",
+        "aria-label":"Chat with " + NAMES[by],onclick:() => discuss(by)},face(by));
+      if (by) place.title = "Written by " + NAMES[by] + ". Return to this change";
       area.append(el("div",{class:"review-nav"},logo,place,
         // A deletion has nothing left to preview.
         !Object.values(proposal.revisions).some(Boolean) ? null : action(diff ? "Preview" : "Changes", () => {
@@ -562,14 +637,14 @@ function makeReader() {
     const last = focus.keys.size > 1 && [...focus.keys].findLast(k => !blocks.get(k).node.hidden);
     const bottom = last ? blocks.get(last).node.getBoundingClientRect().bottom : pos.bottom;
     const away = !agent && (bottom < area.top || pos.top > area.bottom);
-    const prefix = agent ? "‹ Text" : !pinned ? "Reading" : away ?
+    const prefix = agent ? (split.matches ? "Hide chat" : "‹ Text") : !pinned ? "Reading" : away ?
       (bottom < area.top ? "↑ Back to" : "↓ Back to") : candidate()?.book.join ? "Join" : "Pinned";
     const jump = $("book-back");
     jump.classList.toggle("returning", !rangeStart && pinned && away);
     const position = el("span", {class:pinned || rangeStart ? "pinned" : ""},rangeStart ? "¶" + rangeStart.number : prefix);
     const target = rangeStart ? "Tap last paragraph" : focus.label;
     jump.replaceChildren(position, " ", el("strong",{},target));
-    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : (agent ? "Back to text · " : "Return to ") + focus.label;
+    jump.title = rangeStart ? "Return to ¶" + rangeStart.number : (agent ? (split.matches ? "Hide chat · " : "Back to text · ") : "Return to ") + focus.label;
     if (!rangeStart && candidate() && focus.keys.size > 1) jump.append(" ",editCount(candidate()));
     $("book-range").textContent = rangeStart ? "By number…" : "Selection";
     $("book-pin").textContent = rangeStart ? "Cancel" : pinned ? "Unpin" : "Pin";
@@ -639,8 +714,9 @@ function makeReader() {
     if (chat) shell.classList.add("sliding");
     if (who && !pinned) choose(focus,true);
     // On a portrait monitor the text pane gets shorter. Keep the discussed paragraph in it.
-    const stacked = matchMedia("(min-width: 861px) and (orientation: portrait)").matches;
+    const stacked = split.matches && tall.matches;
     const anchor = span || (who && stacked) ? focus : following || focus;
+    const review = $("book-actions").getBoundingClientRect();
     const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = who && !agent;
     // Keep the same line in the shared log when returning from the reader.
     if (!who && agent) {
@@ -649,6 +725,7 @@ function makeReader() {
     }
     agent = who;
     shell.classList.toggle("discuss",!!who);
+    placeReview();
     showModels(false);
     $("book-model")?.remove();
     if (who) {
@@ -669,20 +746,31 @@ function makeReader() {
       if (!stick) $("scroll").scrollTop = $("log").offsetTop + discussionOffset;
     }
     if (who) follow();
+    else remember();
     if (moving) {
-      morph(chat || dock(),who || from,who ? 0 : 1);
+      morph(chat || dock(),who || from,who ? 0 : 1,review);
       glide(who ? 1 : 0);
     }
   }
 
-  function back() {
-    if (agent) discuss(null);
+  // Beside the chat the text is already in view. Only a covered page has to close the chat first.
+  function uncover() {
+    if (agent && !split.matches) discuss(null);
+  }
+
+  function showText() {
+    uncover();
     go(rangeStart || focus,focus.kind==="heading");
+  }
+
+  function back() {
+    if (agent && split.matches && !rangeStart) discuss(null);
+    else showText();
   }
 
   function jumpChange() {
     const k = Object.keys(candidate()?.revisions || {})[0];
-    if (agent) discuss(null);
+    uncover();
     go(blocks.get(k) || focus);
   }
 
@@ -722,6 +810,7 @@ function makeReader() {
       jumpChange();
       return;
     }
+    if (split.matches) go(locate(message.book.at));
     showPage(message.book.label);
     pages.append(el("p",{class:"hint"},outcome || "Earlier version"));
     showEdits(pages,message);
@@ -778,7 +867,7 @@ function makeReader() {
         journal.close();
         getSelection().removeAllRanges();
         choose(target,true);
-        back();
+        showText();
         return;
       }
       const selected = target;
@@ -962,7 +1051,7 @@ function makeReader() {
         chooseJoin(scope,version);
       return false;
     }
-    if ((result?.joined || result?.split) && active()) back();
+    if ((result?.joined || result?.split) && active()) showText();
     // Consume this selection once. Keep a failed send or a newly selected range intact.
     if (selected && span === selected) {
       span = null;
@@ -972,7 +1061,7 @@ function makeReader() {
 
   function navigate(b, top = false) {
     journal.close();
-    if (agent) discuss(null);
+    uncover();
     const first = blocks.get(b.keys.values().next().value);
     if (top && first && first.node.offsetHeight < readingArea().line * .95) go(first);
     else go(b,top);
@@ -1083,7 +1172,7 @@ function makeReader() {
         getSelection().removeAllRanges();
         span = null;
         journal.close();
-        back();
+        showText();
       }
     } catch (error) {
       if (token !== generation) return;
@@ -1153,7 +1242,7 @@ function makeReader() {
         journal.close();
         choose(b,true);
         if (proposal) jumpChange();
-        else back();
+        else showText();
       });
       link.title = [label,by,clock(source.ts)].join(" · ");
       // Reflowed paragraphs share one decision. Preview each paragraph's own text.
@@ -1249,7 +1338,7 @@ function makeReader() {
   function startRange(b) {
     // Keep the original selection, preview and unsent note until both endpoints are known.
     getSelection().removeAllRanges();
-    if (agent) discuss(null);
+    uncover();
     mark(focus,false);
     rangeStart = b;
     showBars();
@@ -1284,12 +1373,12 @@ function makeReader() {
 
   // Prepare the change between text (0) and chat (1). The chosen logo carries the
   // message box with it. Where the chat covers the text, it slides in like a sheet.
-  function morph(chat, who, at) {
+  function morph(chat, who, at, before) {
     shell.style.setProperty("--below",chat.below + "px");
     shell.classList.add("sliding");
     const [[seat],[other]] = speakers.toSorted((a,b) => (b[1] === who) - (a[1] === who));
     const bar = $("composer").getBoundingClientRect(), disc = seat.getBoundingClientRect(), actions = $("book-actions");
-    const review = !actions.hidden && joined.matches && actions.getBoundingClientRect();
+    const review = !actions.hidden && joined.matches && !split.matches && actions.getBoundingClientRect();
     const place = r => ({left:r.left-bar.left + "px", top:r.top-bar.top + "px", width:r.width + "px", height:r.height + "px"});
     const rim = review || {left:disc.left-3, top:disc.top-3, width:disc.width+6, height:disc.height+6};
     // Old controls are gone before new ones appear in the same place.
@@ -1301,10 +1390,10 @@ function makeReader() {
           borderColor:review ? "var(--line)" : "transparent", boxShadow:"var(--float-shadow)"},
         {...place(chat.box), borderRadius:"27px", background:"var(--card)", borderColor:"var(--line)", boxShadow:"0 0 0 transparent"}],
       [$("book-shade"),{opacity:0},{opacity:1}],
-      [seat,{transform:"none", opacity:1},
+      [seat,{transform:"none", opacity:review ? 0 : 1}, // The joined review bar has no large logos.
         {transform:"translate(" + (chat.icon.left-disc.left) + "px," + (chat.icon.top-disc.top) + "px)", opacity:chat.logo ? 1 : 0}],
-      [other,...leaving],
-      [actions,...leaving],
+      [other,...(review ? [{opacity:0},{opacity:0}] : leaving)],
+      [actions,...(split.matches && before?.width ? shifted(actions,before) : leaving)],
       [input,...arriving],
       [$("stop").parentElement,...(agent ? arriving : leaving)],
     ];
@@ -1316,6 +1405,14 @@ function makeReader() {
       return move;
     })};
     show(at);
+  }
+
+  // Beside the chat the review bar stays, and only travels with the text it belongs to.
+  function shifted(node, before) {
+    const now = node.getBoundingClientRect(), base = getComputedStyle(node).transform.replace("none","");
+    const away = {transform:"translate(" + (before.left+before.width/2 - now.left-now.width/2) + "px," +
+      (before.bottom-now.bottom) + "px) " + base}, here = {transform:base || "none"};
+    return agent ? [away,here] : [here,away];
   }
 
   function show(at) {
@@ -1462,7 +1559,7 @@ function makeReader() {
   $("book-pin").onclick = () => {
     if (rangeStart) return cancelRange();
     if (pinned) {
-      if (agent) discuss(null);
+      uncover();
       getSelection().removeAllRanges();
       choose(following || focus,false);
       track();
