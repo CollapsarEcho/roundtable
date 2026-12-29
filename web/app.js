@@ -62,7 +62,7 @@ function raiseNotice() {
 // With a window it goes below, with a sheet or the sidebar of a phone above what stands at the foot.
 // `foot` takes the height of the notice.
 function noticeSpot() {
-  const panel = [...document.querySelectorAll("dialog[open]")].at(-1), keys = parseFloat(document.documentElement.style.getPropertyValue("--keyboard")) || 0;
+  const panel = [...document.querySelectorAll("dialog[open]")].at(-1);
   if (panel) {
     const {left,right,bottom} = panel.getBoundingClientRect(), slides = sheet.matches && panel.id !== "figure-view";
     if (slides && panel.classList.contains("down")) return {left,right,foot:() => keys+26};
@@ -79,7 +79,7 @@ function noticeSpot() {
 let usingText = false;
 for (const type of ["pointerdown","click","keydown"]) document.addEventListener(type, (event) => {
   const at = event.target instanceof Element ? event.target : null;
-  if (!at || at === document.body || at.closest("dialog,#toast")) return;
+  if (!at || at === document.body || at.closest("dialog,#toast,#shade")) return;
   usingText = !!at.closest("#book,#book-tools,#book-selection,#book-actions");
 }, true);
 
@@ -109,7 +109,7 @@ function placeFloats() {
   else foot = $("composer").offsetHeight + 24;
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) {
     set(box,name,value);
-    if (apart) set($("journal-shade"),name,value);
+    if (apart) set($("shade"),name,value);
   }
   if (!spot) noticeAt(left,right,() => innerHeight-bottom+foot);
   // A side dragged very small lends its dialog some of the other one.
@@ -498,6 +498,7 @@ function drawAgents() {
       el("p", {}, button.ariaBusy === "true" ? "Checking…" : state.note));
     if (state.warn) info.append(el("p", {}, state.warn));
   }
+  drawSetup();
 }
 
 async function refresh() {
@@ -545,7 +546,7 @@ async function checkAgent(item, force = false) {
 }
 
 function refreshVisibleLimits() {
-  if ($("menu").getAttribute("aria-expanded") === "true")
+  if ($("menu").getAttribute("aria-expanded") === "true" || $("empty").querySelector(".seat-rows"))
     for (const item of agentRows) checkAgent(item);
 }
 setInterval(refreshVisibleLimits, 300000);
@@ -581,19 +582,56 @@ function localFlag(key, value) {
   } catch { return !!value; }
 }
 
+const chatRoom = document.querySelector(".room"), drawerOpen = () => narrow.matches && !$("app").classList.contains("side-closed");
 function showSide(open) {
   $("recent-hint").hidden = true;
-  document.querySelector(".room").inert = narrow.matches && open;
+  // A cover keeps the page out of reach under the drawer. The browser's own `inert` goes through the whole manuscript.
+  const under = narrow.matches && open;
+  chatRoom.ariaHidden = under ? "true" : null;
+  if (under && chatRoom.contains(document.activeElement)) $("side").focus({ preventScroll: true });
   if (!open && $("side-content").contains(document.activeElement)) $("menu").focus({ preventScroll: true });
-  $("app").classList.toggle("side-closed", !open);
+  const app = $("app");
+  if (!narrow.matches && app.classList.contains("side-closed") === open && !matchMedia("(prefers-reduced-motion: reduce)").matches) moveRoom(open);
+  else {
+    endSideMove();
+    book.rewrap(() => app.classList.toggle("side-closed", !open));
+  }
   $("menu").setAttribute("aria-expanded", String(open));
   if (open) { refreshSide(); refreshVisibleLimits(); }
   else drawRecents();
   raiseNotice();
 }
 
+// Beside the sidebar the page slides as it is, so the tap is answered at once. Then it takes its new width, a single time.
+// Another tap on the way turns it around.
+let sideMove;
+function moveRoom(open) {
+  const app = $("app"), from = chatRoom.getBoundingClientRect().left, base = sideMove ? sideMove.base : from;
+  const to = parseFloat(getComputedStyle(app).getPropertyValue(open ? "--side-width" : "--rail-width"));
+  sideMove?.move.cancel();
+  app.style.gridTemplateColumns = base + "px minmax(0, 1fr)";
+  app.classList.add("side-moving");
+  app.classList.toggle("side-closed", !open);
+  const move = chatRoom.animate([{translate:from - base + "px 0"},{translate:to - base + "px 0"}],
+    {duration:200, easing:"cubic-bezier(.3,.7,.1,1)", fill:"forwards"});
+  sideMove = {move,base};
+  move.onfinish = endSideMove;
+}
+function endSideMove() {
+  if (!sideMove) return;
+  const app = $("app"), { move } = sideMove;
+  sideMove = null;
+  book.rewrap(() => {
+    app.style.gridTemplateColumns = "";
+    app.classList.remove("side-moving");
+    move.cancel();
+  });
+  follow();
+  raiseNotice();
+}
+
 function closeDrawer() {
-  if (narrow.matches && !$("app").classList.contains("side-closed")) showSide(false);
+  if (drawerOpen()) showSide(false);
 }
 
 function resetSide() {
@@ -693,7 +731,7 @@ function receive(event, landing = false, how) {
       grow();
       if (landing) return;
       if (room.has_book && localFlag("book-" + room.id)) book.open(true, $("text").value ? "typed" : how);
-      else $("text").focus();
+      else if (!matchMedia("(hover: none)").matches) $("text").focus(); // On a touch screen the box rests until it is tapped.
     }
   } else if (event.type === "comments") {
     room.comments = event.comments;
@@ -838,13 +876,53 @@ function drawEmpty() {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
       el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to choose who answers."),
       overview.options ? el("div", { class: "seats" }, ...everyone.map(seatLine)) : null);
-  } else if (overview.projects.length) {
-    const project = overview.projects.find((p) => p.exists);
-    box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"),
-      project ? el("button", { class: "primary", type: "button", onclick: () => newThread(project.path) }, "New chat in " + project.name) : null);
-  } else {
-    box.replaceChildren(art(), el("h3", {}, "Add a project folder first"), el("p", {}, "Enter a WSL path in the sidebar, such as ~/projects/demo."));
-  }
+  } else if (overview.projects.length) box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"));
+  else if (!box.querySelector(".connect")) // A path being typed stays.
+    box.replaceChildren(art(), el("h3", {}, "Set up Roundtable"),
+      el("section", { class: "setup" }, el("h4", {}, "1. Connect the assistants"), el("div", { class: "seat-rows" })),
+      el("section", { class: "setup" }, el("h4", {}, "2. Choose a project folder"),
+        el("p", {}, everyone.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged."), connectForm()));
+  drawSetup();
+}
+
+// The first use begins with the two assistants: connected, or the command that connects them.
+function drawSetup() {
+  $("empty").querySelector(".seat-rows")?.replaceChildren(...agentRows.map(item => {
+    const { key, button } = item, state = overview.agents[key], busy = button.ariaBusy === "true" || !state;
+    const [why, command] = (state?.note || "").split("In WSL, run: ");
+    const row = el("div", { class: "seat-row " + key }, face(key), el("strong", {}, NAMES[key]));
+    if (busy || state.online) row.append(el("span", { class: busy ? "" : "ok" }, busy ? "Checking…" : icon("check"), busy ? "" : "Connected"));
+    else {
+      row.append(el("button", { type: "button", onclick: () => checkAgent(item, true) }, "Check again"),
+        el("p", {}, command ? (why.trim() || "Not signed in.") + " Run this in a terminal on the computer." : why));
+      if (command) {
+        const copy = el("button", { type: "button", title: "Copy command", "aria-label": "Copy command for " + NAMES[key],
+          onclick: () => copyChecked(Promise.resolve(command), () => { copy.replaceChildren(icon("check")); }) }, icon("copy"));
+        row.append(el("div", { class: "command" }, el("code", {}, command), copy));
+      }
+    }
+    return row;
+  }));
+}
+
+// Then a folder: one that the two already know on this computer, or a path of one's own.
+function connectForm() {
+  const path = el("input", { placeholder: "~/projects/demo", "aria-label": "Path of the folder", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  const problem = el("p", { class: "problem", role: "alert" }), known = overview.folders || [];
+  return el("form", { class: "connect", onsubmit: event => { event.preventDefault(); connect(path.value, problem); } },
+    ...known.map(folder => el("button", { type: "button", class: "folder", title: folder.path, onclick: () => connect(folder.path, problem) },
+      icon("folder"), el("span", {}, el("strong", {}, folder.name), el("small", {}, folder.place)), icon("right"))),
+    el("div", { class: "row" }, path, el("button", { class: "primary" }, "Connect")), problem);
+}
+// The first project opens its first chat at once.
+async function connect(path, problem) {
+  problem.textContent = "";
+  try {
+    const first = !overview.projects.length, added = await api("/api/projects", { path });
+    await refresh();
+    if (first) await newThread(added.path);
+    return true;
+  } catch (error) { problem.textContent = error.message; }
 }
 
 const count = (n, word) => n + " " + word + (n === 1 ? "" : "s");
@@ -1219,9 +1297,8 @@ const reviewNote = m => el("details", { class: "reference review-note" },
 const projectReports = new Map();
 
 // A page that starts with typing comes down from the top on a phone. There its field stays clear of the keyboard.
-function showPage(title, id = null, typing = false, readerTool = false) {
+function showPage(title, id = null, typing = false) {
   page++;
-  if (journal.open && readerTool !== journal.classList.contains("reader-tool")) journal.close();
   if (journal.open && sheet.matches && typing !== journal.classList.contains("down") && !matchMedia("(prefers-reduced-motion: reduce)").matches)
     journal.animate({translate:["0 " + (typing ? -100 : 100) + "%","none"]},{duration:320,easing:"cubic-bezier(.32,.72,0,1)"});
   journal.classList.toggle("down",typing);
@@ -1237,18 +1314,7 @@ function showPage(title, id = null, typing = false, readerTool = false) {
   for (const area of [pages, tools, controls]) area.replaceChildren();
   pages.scrollTop = journal.querySelector("footer").scrollTop = 0;
   placeFloats();
-  if (!journal.open) {
-    // Making the entire manuscript inert on every open and close is expensive in WebKit.
-    journal.classList.toggle("reader-tool",readerTool);
-    if (readerTool) {
-      journal.setAttribute("aria-modal","true");
-      journal.show();
-    } else {
-      journal.removeAttribute("aria-modal");
-      journal.showModal();
-    }
-  }
-  raiseNotice();
+  showPanel(journal);
   $("journal-title").focus({preventScroll:true});
   return page;
 }
@@ -1523,45 +1589,45 @@ $("journal-close").onclick = () => journal.close();
 const sheet = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), " + handheld); // As in style.css.
 const typed = box => box === $("profile-dialog") ? pendingPhoto !== undefined || $("nickname").value !== NAMES.user :
   box === journal && [...pages.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],.book-query)")].some(n => n.value.trim());
-// Lightweight reader tools keep the same dismissal and keyboard boundaries as the other sheets.
-const toolOpen = () => journal.open && journal.classList.contains("reader-tool");
-$("journal-shade").onclick = () => { if (toolOpen() && !typed(journal)) journal.close(); };
-journal.addEventListener("keydown",event => {
-  if (!toolOpen() || event.isComposing || event.defaultPrevented) return;
+// No panel uses showModal(). It marks the rest of the page as inert, so the browser goes through the whole manuscript
+// again on every opening and closing. A cover, the focus and the keys keep the author in the panel instead.
+const panels = [$("figure-view"),$("chat-search"),$("profile-dialog"),journal], openPanel = () => panels.find(box => box.open);
+function showPanel(box) {
+  if (!box.open) box.show();
+  raiseNotice();
+}
+const enterPanel = box => (box.querySelector("[autofocus]") || box.querySelector("input,button")).focus({preventScroll:true});
+$("shade").onclick = () => { const box = openPanel(); if (box && !typed(box)) box.close(); };
+document.addEventListener("keydown",event => {
+  const box = openPanel();
+  if (!box || event.isComposing || event.defaultPrevented) return;
   if (event.key === "Escape") {
     event.preventDefault();
-    journal.close();
+    event.stopImmediatePropagation(); // What lies under the panel stays open.
+    box.close();
   } else if (event.key === "Tab") {
-    const stops = [...journal.querySelectorAll("button,input,[tabindex='0']")].filter(n => !n.disabled && n.getClientRects().length);
-    const first = stops[0], last = stops.at(-1);
-    if (event.shiftKey ? event.target === first || event.target === $("journal-title") : event.target === last) {
+    const stops = [...box.querySelectorAll("button,input,textarea,select,summary,a[href],[tabindex='0']")].filter(n => !n.disabled && n.getClientRects().length);
+    const first = stops[0], last = stops.at(-1), at = event.target;
+    if (!box.contains(at) || (event.shiftKey ? at === first || at.matches("[tabindex='-1']") : at === last)) {
       event.preventDefault();
       (event.shiftKey ? last : first)?.focus();
     }
   }
 });
 document.addEventListener("focusin",event => {
-  if (toolOpen() && !journal.contains(event.target) && !event.target.closest("dialog:modal"))
-    $("journal-title").focus({preventScroll:true});
+  const box = openPanel();
+  if (box) { if (!box.contains(event.target)) enterPanel(box); }
+  else if (drawerOpen() && chatRoom.contains(event.target)) $("side").focus({preventScroll:true});
+  else if (book.away(event.target)) $("text").focus({preventScroll:true});
 });
 for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
-  const outside = event => {
-    const area = box.getBoundingClientRect();
-    return event.target === box && (event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom);
-  };
   box.addEventListener("close",raiseNotice);
-  let pressedOutside = false, pull = null;
+  let pull = null;
   const way = () => box.classList.contains("down") ? -1 : 1; // Up to the top edge, or down to the bottom.
-  box.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
-  box.addEventListener("click", event => {
-    if (pressedOutside && outside(event) && !typed(box)) box.close();
-    pressedOutside = false;
-  });
   const drop = () => { pull = null; box.style.translate = box.style.transition = ""; };
   box.addEventListener("touchstart", event => {
     if (pull) drop();
-    if (!sheet.matches || event.touches.length !== 1 || outside(event.touches[0]) ||
-        event.target.closest("textarea,select,input,label")) return;
+    if (!sheet.matches || event.touches.length !== 1 || event.target.closest("textarea,select,input,label")) return;
     // Text that can still scroll the same way scrolls first.
     const scrolls = node => way() > 0 ? node.scrollTop > 0 :
       node.scrollHeight-node.clientHeight-node.scrollTop > 1 && getComputedStyle(node).overflowY !== "visible";
@@ -1595,13 +1661,16 @@ for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
   box.addEventListener("touchcancel", () => pull && drop());
 }
 // Safari lays the keyboard over the page and may push the page up. Sheets stay in the part that can be seen.
+// Only what uses these measures gets them. On the page itself they would restyle the whole manuscript every time.
+let keys = 0;
 function clearKeyboard() {
-  const {height,offsetTop,scale} = visualViewport, page = document.documentElement.style;
+  const {height,offsetTop,scale} = visualViewport;
   const full = Math.max(innerHeight,document.documentElement.clientHeight);
   const shown = scale < 1.01 && full-height > 100; // Smaller differences are the browser's own bars.
-  page.setProperty("--keyboard",(shown ? Math.max(0,Math.round(full-height-offsetTop)) : 0) + "px");
-  page.setProperty("--above",(shown ? Math.round(offsetTop) : 0) + "px");
-  page.setProperty("--seen",shown ? Math.round(height) + "px" : "100dvh");
+  keys = shown ? Math.max(0,Math.round(full-height-offsetTop)) : 0;
+  const measures = {"--keyboard":keys + "px", "--above":(shown ? Math.round(offsetTop) : 0) + "px", "--seen":shown ? Math.round(height) + "px" : "100dvh"};
+  for (const node of [journal,$("chat-search"),$("profile-dialog"),$("toast"),$("book"),$("comment-box"),...document.querySelectorAll(".editing > .book-number")])
+    for (const name in measures) if (node && node.style.getPropertyValue(name) !== measures[name]) node.style.setProperty(name,measures[name]);
 }
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
 // A panel fills up after it opened. A notice over it moves along.
@@ -2159,7 +2228,7 @@ async function manuscriptForm() {
 }
 
 async function copyChecked(value, done) {
-  const chat = room.id;
+  const chat = room?.id;
   try {
     // Safari requires clipboard.write inside the original tap, before the source check completes.
     if (window.ClipboardItem && navigator.clipboard?.write) {
@@ -2427,9 +2496,13 @@ function recipients() {
 }
 
 function grow() {
-  const box = $("text");
   drawButtons();
-  if (!box.clientWidth) return;
+  book.fit();
+  sizeInput();
+}
+function sizeInput() {
+  const box = $("text");
+  if (!box.clientWidth || box.closest(".slim")) return;
   box.style.height = "auto";
   box.style.height = box.scrollHeight + "px";
 }
@@ -2649,8 +2722,7 @@ $("profile").addEventListener("click", () => {
   $("nickname").value = NAMES.user;
   previewProfile();
   $("profile-error").textContent = "";
-  $("profile-dialog").showModal();
-  raiseNotice();
+  showPanel($("profile-dialog"));
 });
 $("nickname").addEventListener("input", () => {
   if (!$("initial").querySelector("img")) previewProfile();
@@ -2713,13 +2785,9 @@ $("login-form").addEventListener("submit", (event) => {
 });
 $("add-project").addEventListener("submit", async (event) => {
   event.preventDefault();
-  $("project-error").textContent = "";
-  try {
-    await api("/api/projects", { path: $("project-path").value });
-    $("project-path").value = "";
-    $("add-project").classList.remove("open");
-    await refresh();
-  } catch (error) { $("project-error").textContent = error.message; }
+  if (!await connect($("project-path").value, $("project-error"))) return;
+  $("project-path").value = "";
+  $("add-project").classList.remove("open");
 });
 // On a computer the field for a new project opens from its line and closes again when it is left empty.
 $("project-new").onclick = () => { $("add-project").classList.add("open"); $("project-path").focus(); };
@@ -2780,8 +2848,7 @@ $("recents").addEventListener("click", () => $("recent-hint").hidden = true);
 $("find-chat").onclick = () => {
   $("chat-query").value = "";
   searchChats();
-  $("chat-search").showModal();
-  raiseNotice();
+  showPanel($("chat-search"));
 };
 $("chat-query").oninput = searchChats;
 $("chat-query").onkeydown = event => {
@@ -2805,7 +2872,7 @@ document.addEventListener("keydown", (event) => {
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");
   stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight) drawEarlier();
+  if (undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight && !chatRoom.matches(".text-only,.chat-low")) drawEarlier();
 });
 // A late font swap can change line wrapping. Leave readers of older messages in place.
 document.fonts?.addEventListener("loadingdone", () => {

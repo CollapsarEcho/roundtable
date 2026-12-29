@@ -18,6 +18,7 @@ function makeReader() {
   // Only the text is on screen. The message box stays with it everywhere, so the author can write while reading.
   const folded = () => !!opened && (stacked() ? chatHidden : !talking);
   const chatting = () => talking && !folded(); // Its messages are on screen.
+  const away = node => active() && talking && paged.matches && panel.contains(node); // In the text while it waits beside the screen.
   // The chat is the ordinary one, with its own header and message box. The reader has its own bar. A wide
   // screen shows both, a phone one at a time.
   function arrange() {
@@ -34,6 +35,8 @@ function makeReader() {
     for (const [id,way] of [["chat-hide",hide],["chat-show",show]]) $(id).querySelector("use").setAttribute("href","#i-to-" + way);
     // An ordinary chat keeps the button once its manuscript has been read.
     shell.classList.toggle("has-text",!active() && !split.matches && !!room?.has_book && wasRead());
+    panel.ariaHidden = active() && talking && paged.matches ? "true" : null;
+    if (away(document.activeElement)) document.activeElement.blur();
     if (apart) { if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions")); }
     else if ($("book-shade").nextElementSibling !== $("book-actions")) $("book-shade").after($("book-actions"));
     fit();
@@ -76,9 +79,20 @@ function makeReader() {
   }
   // While the line is dragged, only what is on screen follows. That works if the browser knows how tall the rest is.
   function skim() {
+    shell.classList.add("moving");
+    if (tall.matches) return; // The card leaves the width of the text alone.
     const whole = panel.scrollHeight;
-    shell.classList.add("moving","skim");
+    shell.classList.add("skim");
     if (Math.abs(panel.scrollHeight - whole) > .01*whole + 60) shell.classList.remove("skim");
+  }
+  // Another width for the page, in one step. The paragraph in view stays where it is.
+  function rewrap(change) {
+    if (!active() || !panel.clientHeight) return void change();
+    track();
+    const node = following.node, top = node.getBoundingClientRect().top;
+    change();
+    panel.scrollTop += node.getBoundingClientRect().top - top;
+    arrived = lastY = panel.scrollTop;
   }
   // Let go, everything takes its new shape at once, around the paragraph in view.
   function lay() {
@@ -129,10 +143,11 @@ function makeReader() {
       step();
       divider.onpointermove = divider.onlostpointercapture = null;
       divider.classList.remove("dragging");
+      if (moved && pull <= 80) resize(shareNow()); // Before the whole text takes its shape, which happens once.
       lay();
       for (const node of parts) node.style.translate = "";
       if (pull > 80) { share(before); discuss(false,true,pull); }
-      else if (moved) { resize(shareNow()); if (pull) slideCard(true,pull); }
+      else if (pull) slideCard(true,pull);
     };
   };
   divider.ondblclick = () => resize(null);
@@ -481,8 +496,7 @@ function makeReader() {
     $("figure-name").textContent = large.alt = name;
     large.style.width = "";
     large.src = src;
-    viewer.showModal();
-    raiseNotice();
+    showPanel(viewer);
     scaleTo(1);
     const sharp = new Image();
     sharp.onload = () => { if (viewer.open && shape === part) large.src = sharp.src; };
@@ -1511,6 +1525,7 @@ function makeReader() {
     };
     inPlace(line,() => {
       line.classList.add("editing");
+      clearKeyboard();
       line.classList.remove("unsaved");
       line.firstElementChild.append(el("span",{class:"hand-acts"},action("Cancel",() => stopEditing()),save));
       line.append(field);
@@ -1714,7 +1729,7 @@ function makeReader() {
   }
 
   function index() {
-    showPage("Contents",null,false,true);
+    showPage("Contents");
     contents(h => navigate(h,true),visibleHeading);
   }
 
@@ -1752,7 +1767,7 @@ function makeReader() {
   }
 
   function search() {
-    showPage("Search manuscript",null,true,true);
+    showPage("Search manuscript",null,true);
     const box = el("input",{type:"search",class:"book-query",placeholder:"Search text or headings", "aria-label":"Search text or headings"});
     const results = el("div",{class:"book-list"});
     function find() {
@@ -1783,7 +1798,7 @@ function makeReader() {
   }
 
   function zoom() {
-    showPage("Text size",null,false,true);
+    showPage("Text size");
     const sample = el("p",{class:"history-prose"},...typeset(sentence(flat(current(following || paragraphs[0])))));
     const set = n => {
       size = Math.max(-2,Math.min(8,n));
@@ -1907,13 +1922,17 @@ function makeReader() {
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // The message box is the same one with the chat and with the text. On a phone and an upright tablet it rests under the
-  // text in one row, and opens to two for writing.
+  // The message box is the same one with the chat and with the text. On a phone and an upright tablet it rests in one row,
+  // and opens to two for writing.
   function fit(smooth) {
-    const slim = !motion && folded() && narrow.matches && !stacked() && !input.value && document.activeElement !== input;
+    if (motion) return;
+    const slim = narrow.matches && !split.matches && !input.value && document.activeElement !== input;
     if (slim === entry.classList.contains("slim")) return;
-    const from = smooth && !motion && !still() && stance();
+    const from = smooth && !still() && entry.offsetWidth && stance(), until = performance.now() + 200;
     entry.classList.toggle("slim",slim);
+    if (!slim) sizeInput();
+    const keep = () => { follow(); if (from && performance.now() < until) requestAnimationFrame(keep); };
+    keep(); // The end of the chat stays above the box.
     if (!from) return;
     const [[box,...heights],[words,...places]] = reshape(from,stance()), options = {duration:180, easing:"ease-out"};
     entry.classList.add("moving");
@@ -1923,7 +1942,7 @@ function makeReader() {
   // After sending, the text has the screen of a phone again, without the keyboard.
   const rest = () => { if (folded() && narrow.matches) input.blur(); };
   input.addEventListener("input",() => fit());
-  input.addEventListener("focus",() => { if (active()) { showBars(); fit(true); } });
+  input.addEventListener("focus",() => { if (active()) showBars(); fit(true); });
   input.addEventListener("blur",() => fit(true));
 
   // Where the box is, and where its first line of words starts, counted from its lower left corner.
@@ -1957,15 +1976,15 @@ function makeReader() {
     const width = shell.clientWidth, gap = 8;
     $("scroll").style.setProperty("--below",shell.getBoundingClientRect().bottom - chat.log.bottom + "px");
     shell.classList.add("sliding");
-    entry.classList.remove("slim");
-    entry.classList.add("moving");
+    const writing = Math.abs(text.height-chat.height) > 1; // Only then the box changes on the way.
+    if (writing) { entry.classList.remove("slim"); entry.classList.add("moving"); }
     // What the review bar stands on, without the line that names it in the chat.
     const line = $("book-line"), rows = [$("options"),$("first-read"),$("reply-preview"),$("book-notes").hidden ? null : line];
     const under = rows.reduce((sum,row) => sum + (row?.offsetHeight ? row.offsetHeight + parseFloat(getComputedStyle(dock).rowGap) : 0),text.height + gap);
     $("book-actions").style.setProperty("--under",under + "px");
     const across = (node, from, to) => [node,{transform:"translateX(" + from + "px)"},{transform:"translateX(" + to + "px)"}];
     const steps = [...[header,$("scroll"),$("book-shade")].map(node => across(node,-width,0)), across(panel,0,width/4),
-      across($("book-actions"),0,width), ...reshape(text,chat)]; // The chat pushes the review bar out ahead of it.
+      across($("book-actions"),0,width), ...(writing ? reshape(text,chat) : [])]; // The chat pushes the review bar out ahead of it.
     if ($("book-notes").hidden) steps.push([line,{opacity:0},{opacity:0,offset:.6},{opacity:1}]);
     motion = {at, moves:steps.map(([node,...frames]) => {
       const move = node.animate(frames,{duration:1000, fill:"both"});
@@ -2177,7 +2196,7 @@ function makeReader() {
   $("book-find").onclick = search;
   $("book-menu").onclick = menu;
   $("book-exit").onclick = () => close();
-  return {active,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
+  return {active,away,fit,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
     uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
     readWhat, readHere() { part = null; },
     section:() => section() && part ? part.name.flatMap(t => typeset(t)) : typeset((following.heading || following).title || shortLabel(following))};

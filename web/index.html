@@ -76,7 +76,8 @@
 </main>
 
 <div id="app" class="app" hidden>
-  <nav id="side" class="side" aria-label="Projects and chats">
+  <div id="side-shade" aria-hidden="true"></div>
+  <nav id="side" class="side" aria-label="Projects and chats" tabindex="-1">
     <header class="side-head">
       <h1>Roundtable</h1>
       <button type="button" id="menu" class="menu" aria-label="Projects and chats" title="Show or hide the sidebar" aria-expanded="true" aria-controls="side-content">
@@ -222,7 +223,7 @@
 </div>
 
 <div id="recent-hint" hidden aria-hidden="true"></div>
-<dialog id="chat-search" class="down" aria-labelledby="search-title">
+<dialog id="chat-search" class="down" aria-modal="true" aria-labelledby="search-title">
   <div class="dispatch">
     <header><h2 id="search-title">Search chats</h2>
       <button id="search-close" type="button" aria-label="Close"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button></header>
@@ -231,7 +232,7 @@
   </div>
 </dialog>
 
-<dialog id="journal" aria-labelledby="journal-title">
+<dialog id="journal" aria-modal="true" aria-labelledby="journal-title">
   <header>
     <button id="journal-back" class="link" hidden><svg class="icon small" aria-hidden="true"><use href="#i-left"/></svg><span>Plans</span></button>
     <h2 id="journal-title" tabindex="-1" autofocus>Plans</h2>
@@ -245,13 +246,12 @@
     <div class="acts" id="journal-actions"></div>
   </footer>
 </dialog>
-<div id="journal-shade" aria-hidden="true"></div>
-<dialog id="figure-view" aria-labelledby="figure-name">
+<dialog id="figure-view" aria-modal="true" aria-labelledby="figure-name">
   <div id="figure-stage"><img id="figure-image" alt=""></div>
   <strong id="figure-name" tabindex="-1" autofocus></strong>
   <button id="figure-close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
 </dialog>
-<dialog id="profile-dialog" class="down" aria-labelledby="profile-title">
+<dialog id="profile-dialog" class="down" aria-modal="true" aria-labelledby="profile-title">
   <form id="profile-form">
     <h2 id="profile-title">Your profile</h2>
     <label for="nickname">Nickname</label>
@@ -267,6 +267,7 @@
     <div class="profile-actions"><button type="button" id="profile-cancel">Cancel</button><button class="primary">Save</button></div>
   </form>
 </dialog>
+<div id="shade" aria-hidden="true"></div>
 <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 <script src="/math.js"></script>
 <script src="/comments.js"></script>

@@ -69,7 +69,7 @@ const checkComments=async paras=>{
   await settled();
   const seat=$("who"), arrow=$("send"), entry=input.closest(".entry");
   check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
-  check(seat.offsetWidth && !arrow.hidden && !arrow.disabled && !arrow.classList.contains("idle") && rect(arrow).right<=rect(entry).right && rect(input).bottom<=rect(seat).top && input.scrollWidth<=input.clientWidth+1 &&
+  check(seat.offsetWidth && !arrow.hidden && !arrow.disabled && !arrow.classList.contains("idle") && rect(arrow).right<=rect(entry).right && (resting() || rect(input).bottom<=rect(seat).top) && input.scrollWidth<=input.clientWidth+1 &&
     [...entry.querySelectorAll(".buttons button")].filter(b=>b.offsetWidth).length===2 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"the message box with comments");
   // The model button names who writes, and hands over to the other one, also with words in the box. Both can give feedback.
   await tick(); await tick(); // A notice moves up when the capsules make the message box taller.
@@ -79,7 +79,7 @@ const checkComments=async paras=>{
     check(seat.dataset.seat===other && arrow.dataset.agent===other && !arrow.hidden && notes.textContent==="4 comments" && input.placeholder==="Note for "+NAMES[other]+" (optional)","the comments did not go to the other partner");
     input.value=""; grow(); swap(); await settled(); await tick(); check(arrow.dataset.agent===was,"not back with the first partner");
     seat.click(); $("seat-both").click(); await tick();
-    check(arrow.dataset.agent==="both" && seat.classList.contains("both") && input.placeholder==="Feedback from both · note optional" && arrow.title==="Ask for feedback from both" && !notes.classList.contains("off") && input.scrollWidth<=input.clientWidth+1 && input.clientHeight<=(plain.matches ? 44 : 40) && !arrow.classList.contains("idle"),"both and the comments "+JSON.stringify([input.placeholder,arrow.title,input.clientHeight]));
+    check(arrow.dataset.agent==="both" && seat.classList.contains("both") && input.placeholder==="Feedback from both · note optional" && arrow.title==="Ask for feedback from both" && !notes.classList.contains("off") && (resting() || input.scrollWidth<=input.clientWidth+1 && input.clientHeight<=(plain.matches ? 44 : 40)) && !arrow.classList.contains("idle"),"both and the comments "+JSON.stringify([input.placeholder,arrow.title,input.clientHeight]));
     ask(was); }
   check(getComputedStyle(notes).backgroundColor!=="rgba(0, 0, 0, 0)","the capsule of the comments is not purple");
   // Feedback goes alone. The comments wait in grey, and a tick brings them back.

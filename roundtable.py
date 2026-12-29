@@ -906,7 +906,8 @@ class Room:
     def subscribe(self):
         client = queue.Queue(maxsize=512)
         with self.lock, self.drafts.lock:
-            client.put(json.dumps({"type": "snapshot", "room": self.view()}, ensure_ascii=False))
+            # In many short lines. Safari goes over a line again with every piece that arrives, and a long chat takes megabytes.
+            client.put(json.dumps({"type": "snapshot", "room": self.view()}, ensure_ascii=False, separators=(",\n", ":")))
             self.clients.add(client)
             self.drafts.clients.add(client)
         return client
@@ -2321,6 +2322,35 @@ class App:
                 write_json(self.home / "config.json", self.config)
         return path
 
+    def known_folders(self, limit=5):
+        """Project folders that Claude Code and Codex already know here, the last changed first. The page offers them
+        while no project is connected."""
+        home, paths = os.path.realpath(os.path.expanduser("~")), []
+        folder = os.environ.get("CLAUDE_CONFIG_DIR")
+        try:
+            profile = Path(folder, ".claude.json") if folder else Path(home, ".claude.json")
+            paths += json.loads(profile.read_text("utf-8")).get("projects") or {}
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            config = Path(os.environ.get("CODEX_HOME") or Path(home, ".codex"), "config.toml").read_text("utf-8")
+            paths += re.findall(r'^\[projects\."([^"\\]+)"\]', config, re.M)
+        except (OSError, ValueError):
+            pass
+        found = {}
+        for path in map(os.path.realpath, paths):
+            # Not the home folder or one above it, a hidden or temporary place, or this program.
+            if (home + "/").startswith(path.rstrip("/") + "/") or "/." in path or path.startswith(tempfile.gettempdir() + "/") \
+                    or path == str(Path(__file__).resolve().parent):
+                continue
+            try:
+                if os.path.isdir(path):
+                    found[path] = os.stat(path).st_mtime
+            except OSError:
+                pass
+        latest = sorted(found, key=found.get, reverse=True)[:limit]
+        return [{"path": p, "name": os.path.basename(p), "place": "~" + p[len(home):] if p.startswith(home + "/") else p} for p in latest]
+
     def remove_project(self, path):
         with self.lock:
             if path in self.config["projects"]:
@@ -2428,6 +2458,7 @@ class App:
         return {
             "waiting": sorted(waiting, key=lambda item: -item["ts"]),
             "projects": [{"path": p, "name": os.path.basename(p), "exists": os.path.isdir(p)} for p in projects],
+            "folders": [] if projects else self.known_folders(),
             "threads": threads,
             "nickname": nickname,
             "avatar": avatar_url,
@@ -2673,7 +2704,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while not getattr(client, "closed", False):
                 try:
-                    data = "data: %s\n\n" % client.get(timeout=15)
+                    data = "data: %s\n\n" % client.get(timeout=15).replace("\n", "\ndata: ")
                 except queue.Empty:
                     data = ": ping\n\n"
                 self.wfile.write(data.encode("utf-8"))

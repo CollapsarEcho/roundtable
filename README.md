@@ -8,13 +8,13 @@ Review a LaTeX paper with two AI assistants. Ask Claude to critique a paragraph,
 
 1. On Linux or WSL2, install Python 3.9+ and sign in to [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) in the same environment.
 2. Extract the ZIP and open the `roundtable` folder in a terminal.
-3. Replace `/path/to/paper` with your project folder and run the command below.
+3. Run the command below and open the private link printed in the terminal.
 
 ```bash
-bash start.sh claude "/path/to/paper" --board "$HOME/.local/share/roundtable-board"
+bash start.sh claude --board "$HOME/.local/share/roundtable-board"
 ```
 
-Open the private link printed in the terminal. Click **+** beside your project to start a chat. Press **Ctrl+C** in the terminal to stop Roundtable.
+The first page shows whether both assistants are connected, with the command to run if one is not. Then choose your paper's folder there. Your first chat opens right away. Click **+** beside a project to start another one. Press **Ctrl+C** in the terminal to stop Roundtable.
 
 To pair GPT with Gemini, replace `claude` with `gemini` and enter your Gemini API key when prompted. API charges may apply.
 
@@ -33,4 +33,4 @@ For discussion, use `/debate` to compare views or `/plan` to draft a proposal.
 
 Roundtable runs locally and sends model requests to your providers. Only add projects you can share with them. Keep your login link private.
 
-Before updating, stop the app and back up `~/.local/share/roundtable` and your board folder. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same project, data and board paths.
+Before updating, stop the app and back up `~/.local/share/roundtable` and your board folder. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command.

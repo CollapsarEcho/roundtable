@@ -2200,6 +2200,24 @@ class Flow(Base):
         self.assertIn("--resume", claude)
         self.assertIn("resume", gpt)
 
+    def test_first_use_offers_the_folders_the_assistants_know(self):
+        home = Path(os.path.realpath(tempfile.mkdtemp(dir=str(self.top))))
+        for name in ("paper", "code", ".hidden"):
+            (home / name).mkdir()
+        os.utime(str(home / "code"), (1, 1))
+        (home / ".codex").mkdir()
+        (home / ".claude.json").write_text(json.dumps({"projects": {str(home / "code"): {}, str(home): {}, str(home / "gone"): {}}}))
+        (home / ".codex/config.toml").write_text('model = "x"\n[projects."%s"]\ntrust_level = "trusted"\n[projects."%s"]\n' % (home / "paper", home / ".hidden"))
+        with patch.dict(os.environ, {"HOME": str(home)}), patch.object(r.tempfile, "gettempdir", return_value="/nowhere"):
+            os.environ.pop("CODEX_HOME", None), os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual([(f["name"], f["place"]) for f in self.app.known_folders()], [("paper", "~/paper"), ("code", "~/code")])
+            (home / ".claude.json").write_text("broken")
+            self.assertEqual([f["name"] for f in self.app.known_folders()], ["paper"])
+            self.assertEqual(self.app.overview()["folders"], [])  # Only while no project is connected.
+            for project in self.app.overview()["projects"]:
+                self.app.remove_project(project["path"])
+            self.assertEqual([f["name"] for f in self.app.overview()["folders"]], ["paper"])
+
     def test_local_references_refresh_without_creating_sidebar_projects(self):
         extra = self.top / "reference docs"
         extra.mkdir()

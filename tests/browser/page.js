@@ -374,7 +374,7 @@ message({...plan,id:"new",stage:"answer",text:"Final"});
 receive({type:"live",all:{}});
 receive({type:"busy",busy:null});
 check(draft===$("message-draft") && steps.open && !draft.querySelector(".approve").disabled,"history changed");
-check($("composer").getBoundingClientRect().bottom===y,"composer shifted "+
+check(aligned($("composer").getBoundingClientRect().bottom,y),"composer shifted "+
   [innerWidth,innerHeight,y,$("composer").getBoundingClientRect().bottom]);
 receive({type:"plan",plan:{id:"p",message:"draft",title:"Test",path:"plans/test.md"}});
 message({id:"approved",who:"user",plan:"p",ts:1700000001});
@@ -611,4 +611,29 @@ for(const n of [50,74,200,300]){
     check([...$("log").children].map(x=>x.id).join()===Array.from({length:n+5},(_,i)=>"message-"+i).join(),"order of the whole chat");
     drawLog(); check($("log").childElementCount===n+5,"a reconnect dropped what was on the page"); stick=true; follow();
   }
+}
+{ // The message box of a chat rests in one row on a phone, opens for writing and folds again. The end of the chat stays above it.
+  const type=text=>{ input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); };
+  const high=()=>Math.round(input.closest(".entry").getBoundingClientRect().height), still=()=>until(()=>!input.closest(".entry").matches(".moving") && !input.closest(".entry").getAnimations().length,"the box did not settle");
+  const last=()=>$("log").lastElementChild.getBoundingClientRect().bottom<=$("composer").getBoundingClientRect().top+1;
+  room.busy=null; type(""); input.blur(); drawComposer(); await still(); checkCompactBox(); const rest=high(), slim=resting(); stick=true; follow();
+  input.focus(); await still(); await tick(); checkCompactBox(); check((high()>rest+30)===slim && last(),"tapping the message box "+[slim,rest,high(),last()]);
+  type("Some words"); input.blur(); await still(); check(high()>=rest && (high()>rest+30)===slim,"the box folded over words"); type(""); await still(); check(high()===rest && last(),"the box did not fold "+[rest,high(),last()]);
+}
+{ // The start page is the logo and one line. The first use leads to the assistants and to a folder: one they know, or a path.
+  const was={room,overview,api,newThread}, agents=overview.agents, box=$("empty"), sent=[], opened=[]; room=null;
+  drawEmpty(); check(box.querySelector("h3").textContent==="Choose a chat, or start a new one" && !box.querySelector("button") && box.childElementCount===2,"the start page holds more than logo and line "+box.textContent);
+  overview={...overview,projects:[],folders:[{path:"/home/me/paper",name:"paper",place:"~/paper"},{path:"/home/me/a/very/long/way/to/some/project",name:"project",place:"~/a/very/long/way/to/some/project"}]};
+  api=async(path,body)=>{ if(body) sent.push([path,body.path]); if(body?.path==="/no") throw new Error("Folder not found"); return body ? {path:body.path} : overview; }; newThread=async path=>{ opened.push(path); };
+  const command="claude auth login --claudeai"; overview.agents={...overview.agents,[PARTNER]:{online:false,note:"In WSL, run: "+command,warn:""},gpt:{online:true,note:"Signed in",warn:""}};
+  drawEmpty(); const seats=()=>[...box.querySelectorAll(".seat-row")], wrote=copyChecked; let copied;
+  check(seats().length===2 && seats()[0].querySelector("code").textContent===command && seats()[0].textContent.includes("Not signed in.") && seats()[1].textContent===NAMES.gpt+"Connected" && seats().every(n=>n.scrollWidth<=n.clientWidth+1),"the assistants to connect "+seats().map(n=>n.textContent).join(" | "));
+  copyChecked=async(value,done)=>{ copied=await value; done(); }; box.querySelector(".command button").click(); await until(()=>copied===command,"the command was not copied"); copyChecked=wrote;
+  overview.agents[PARTNER]={online:true,note:"Signed in",warn:""}; drawAgents(); check(seats().every(n=>n.querySelector(".ok") && !n.querySelector("button")),"a connected assistant still asks for something");
+  const form=box.querySelector(".connect"), rows=[...form.querySelectorAll(".folder")], field=form.querySelector("input");
+  check(rows.length===2 && [...rows,form.querySelector(".row")].every(n=>n.offsetHeight>=(handsOn ? 44 : 34) && n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=form.getBoundingClientRect().right+.5) && form.offsetWidth<=innerWidth-20 && rows[0].textContent==="paper~/paper","the folders to choose from "+form.textContent);
+  field.value="/no"; drawEmpty(); check(box.querySelector(".connect")===form && field.value==="/no","a refresh dropped the typed path");
+  form.requestSubmit(); await until(()=>form.textContent.includes("Folder not found"),"no word about a wrong path"); check(!opened.length,"a wrong path opened a chat");
+  rows[0].click(); await until(()=>opened.length,"the first chat did not open"); check(sent.at(-1).join()==="/api/projects,/home/me/paper" && opened[0]==="/home/me/paper","another folder was connected");
+  ({room,overview,api,newThread}=was); overview.agents=agents; drawEmpty(); drawSide();
 }

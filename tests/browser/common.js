@@ -20,8 +20,7 @@ const submit=()=>send({preventDefault(){}});
 const toggle = $("menu"), side = $("side"), content = $("side-content");
 const main = document.querySelector(".room");
 async function checkSide(open) {
-  const panel=narrow.matches ? side : $("app");
-  await Promise.all(panel.getAnimations().map(a=>a.finished));
+  await Promise.all([side,main].flatMap(n=>n.getAnimations()).map(a=>a.finished)); await tick();
   const box=toggle.getBoundingClientRect(), rail=side.getBoundingClientRect();
   const cx=box.left+box.width/2, cy=box.top+box.height/2;
   check(toggle.getAttribute("aria-expanded")===String(open) &&
@@ -29,7 +28,7 @@ async function checkSide(open) {
   check(!!$("shortcuts").offsetWidth===(!open && !narrow.matches),"desktop-only shortcuts");
   if(narrow.matches) {
     check(toggle.closest(".top") && toggle===toggle.parentNode.firstElementChild && box.right<=$("title").closest(".heading").getBoundingClientRect().left &&
-      main.clientWidth===innerWidth && main.inert===open,"mobile button or drawer");
+      main.clientWidth===innerWidth && (main.ariaHidden==="true")===open && !!$("side-shade").checkVisibility({visibilityProperty:true})===open,"mobile button or drawer");
     check(open ? rail.left===0 : rail.right<=0,"unexpected mobile rail");
     if(open) return;
   } else {
@@ -147,7 +146,7 @@ const barsInPlace=()=>{
       (!narrow.matches || !offLine("menu","plans") && aligned(back.left-$("menu").getBoundingClientRect().right,8)) &&
       $("chat-hide").title==="Back to text" && foldArrows()==="right left" && back.right<=$("title").getBoundingClientRect().left && $("chat-hide").contains(hit(back.left+back.width/2,back.top+back.height/2)) &&
       aligned($("scroll").getBoundingClientRect().top,narrow.matches ? top.top : top.bottom) && !offCentre("title","menu","plans","chat-hide") && aligned($("book-tools").getBoundingClientRect().top,top.top) &&
-      ["book-tools","book"].every(id=>getComputedStyle($(id)).visibility==="hidden") && (!narrow.matches || $("menu").closest(".top")===$("title").closest(".top"));
+      getComputedStyle($("book-tools")).visibility==="hidden" && doc.getBoundingClientRect().right<=0 && doc.ariaHidden==="true" && (!narrow.matches || $("menu").closest(".top")===$("title").closest(".top"));
   }
   if(narrow.matches && !!$("menu").offsetWidth!==beside()) return false; // The projects button stays with the chat.
   if(foldArrows()!==(!splitView ? "right left" : stacked ? "down up" : "left right")) return false;
@@ -202,7 +201,9 @@ const checkReadingControls=()=>{
 };
 const marker=p=>p.previousElementSibling, tinyNow=()=>[...doc.querySelectorAll(".book-para")].find(p=>p.textContent==="Tiny paragraph.");
 // The ordinary chat and the chat about the text share one box.
-// Two rows on every screen: the words, and below them the model at the left and one round button at the right.
+// Two rows: the words, and below them the model at the left and one round button at the right. On a phone and an upright
+// tablet it rests in one row until it is tapped or holds words.
+const resting=()=>narrow.matches && !matchMedia("(min-width:1050px) and (orientation:landscape), (min-width:600px) and (min-height:900px) and (orientation:portrait) and (hover:hover)").matches && !input.value && document.activeElement!==input;
 const checkCompactBox=()=>{
   const rect=n=>n.getBoundingClientRect(), frame=rect(input.closest(".entry")), typed=!!input.value.trim();
   const seat=$("who"), button=$(room.busy && !typed ? "stop" : "send");
@@ -210,10 +211,12 @@ const checkCompactBox=()=>{
   if(room.busy && typed && visible[1]===$("stop")) visible.splice(1,1); // Stopping stays possible.
   check(visible.length===2 && visible[0]===seat && visible[1]===button,"expected the model and "+button.id+" in the message box, not "+visible.map(b=>b.id));
   const icon=rect(button.querySelector("svg")), face=rect(seat);
-  check(aligned(frame.height,51+discSize) && [icon,face].every(b=>aligned(frame.bottom-b.bottom,8) && aligned(b.height,discSize) && rect(input).bottom<=b.top) &&
+  const slim=resting(), pad=getComputedStyle(input);
+  check(aligned(frame.height,slim ? boxHeight : 51+discSize) && [icon,face].every(b=>aligned(frame.bottom-b.bottom,8) && aligned(b.height,discSize) && (slim || rect(input).bottom<=b.top)) &&
+    (!slim || rect(input).left+parseFloat(pad.paddingLeft)>=face.right && rect(input).right-parseFloat(pad.paddingRight)<=icon.left) &&
     aligned(face.left-frame.left,8) && aligned(frame.right-icon.right,8) && aligned(icon.width,discSize) &&
-    aligned(face.width,discSize) && aligned(rect(input).width,frame.width-2),
-    "rows of the message box "+JSON.stringify([button.id,frame,icon,face,rect(input)]));
+    aligned(face.width,discSize) && (slim || aligned(rect(input).width,frame.width-2)),
+    "rows of the message box "+JSON.stringify([slim,button.id,frame,icon,face,rect(input)]));
   // On a computer it has the size of the avatars above and stands on their line, as the arrow does for the user's.
   const seats=[...$("log").querySelectorAll(".msg:not(.me) > .face")].filter(n=>n.offsetWidth && !n.closest(".round")).map(rect), mine=[...$("log").querySelectorAll(".msg.me > .face")].filter(n=>n.offsetWidth).map(rect);
   if(!handsOn && !narrow.matches) check(seats.every(a=>a.width===discSize && aligned(a.left,face.left)) && mine.every(a=>a.width===discSize && aligned(a.right,icon.right)),"logos of the chat and of the message box "+JSON.stringify([seats[0],mine[0],face,icon]));
@@ -283,7 +286,7 @@ const checkDivider=async()=>{
   // The text in view keeps its place while the line moves, also far down, and the rest is not laid out until the end.
   { const from=doc.scrollTop; doc.scrollTop=.6*doc.scrollHeight; const p=paragraphInView(), top=()=>Math.round(p.getBoundingClientRect().top), was=top(); book.sync();
     line.dispatchEvent(new PointerEvent("pointerdown",{clientX:x,clientY:y,button:0,bubbles:true,cancelable:true})); line.dispatchEvent(new PointerEvent("pointermove",{clientX:x+30,clientY:y-30,bubbles:true}));
-    await tick(); await tick(); const during=top(), skims=line.closest(".room").matches(".moving.skim");
+    await tick(); await tick(); const during=top(), skims=line.closest(".room").matches(upright ? ".moving:not(.skim)" : ".moving.skim"); // The width only changes side by side.
     line.dispatchEvent(new PointerEvent("lostpointercapture",{bubbles:true})); check(skims && Math.abs(during-was)<30 && Math.abs(top()-was)<30,"the text jumped while the line moved "+[skims,was,during,top()]); line.ondblclick(); doc.scrollTop=from; await tick(); }
   drag(60,-60);
   check(Math.abs(size()-usual-60)<8 && +localStorage.getItem(name)>0,"divider did not follow "+[usual,size()]);
@@ -329,12 +332,12 @@ const checkStaying=async()=>{
     $(id).click(); await wait(); check(modal.open,id+" did not open"); onSide(modal,true,id);
     $("journal-close").click();
   }
-  const point=(type,x,y)=>modal.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,bubbles:true}));
+  const outside=()=>{ const node=document.elementFromPoint(3,innerHeight/2); check(node===$("shade"),"the page can be reached under a panel "+node?.id); node.click(); };
   $("book-index").click();
-  { const r=modal.getBoundingClientRect(); point("pointerdown",r.left+20,r.top+20); point("click",3,3); check(modal.open,"dragging out of a dialog closed it");
-    point("pointerdown",3,3); point("click",3,3); check(!modal.open,"a click outside did not close the dialog");
+  { modal.click(); check(modal.open,"a click in a dialog closed it"); input.focus(); check(modal.contains(document.activeElement),"the focus left an open panel");
+    outside(); check(!modal.open,"a click outside did not close the dialog");
     $("book-index").click(); const typed=el("textarea"); typed.value="Not sent"; pages.append(typed);
-    point("pointerdown",3,3); point("click",3,3); check(modal.open,"a click outside lost typed text"); $("journal-close").click(); }
+    outside(); check(modal.open,"a click outside lost typed text"); $("journal-close").click(); }
   toast("Saved. A longer notice shows how it fits the side it belongs to."); onSide($("toast"),true,"reader notice");
   check($("book-actions").hidden || $("toast").getBoundingClientRect().bottom<$("book-actions").getBoundingClientRect().top,"notice covers the review bar");
   input.click(); toast("Saved. A longer notice shows how it fits the side it belongs to."); onSide($("toast"),false,"chat notice");

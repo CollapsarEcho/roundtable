@@ -360,8 +360,8 @@ if(sheet.matches) {
   check(family(firstPara)===readerFont && family(doc.querySelector("math"))!==readerFont &&
     getComputedStyle(firstPara).fontSize===size+"px","paper type or math changed");
   $("book-index").click();
-  check(!modal.matches(":modal") && $("journal-shade").offsetWidth===innerWidth,"reader tool lacks its own backdrop");
-  $("journal-shade").click(); check(!modal.open,"outside tap did not dismiss contents");
+  check(!modal.matches(":modal") && $("shade").offsetWidth===innerWidth,"a panel lacks its cover");
+  $("shade").click(); check(!modal.open,"outside tap did not dismiss contents");
   $("book-size").click();
   check([...$("journal-actions").children].every(b=>b.offsetWidth>0),"size controls disappeared after contents");
   const lastSize=$("journal-actions").lastElementChild;
@@ -419,7 +419,7 @@ if(!reduced && !stacked){
   at(.5);
   const half=box(frame);
   if(!splitView){
-    check(aligned(half.bottom,under[0].bottom) && half.height>under[0].height && half.height<51+discSize,"the message box does not grow from its upper edge "+half.height);
+    check(aligned(half.bottom,under[0].bottom) && aligned(half.height,under[0].height),"the message box changes on the way "+[under[0].height,half.height]);
     same(box($("who")),under[1],"the logo moved"); same(box($("send")),under[2],"the arrow moved");
   } else check(half.left<under[0].left && half.width<under[0].width,"the message box does not travel "+[half.left,half.width]);
   await end(true);
@@ -448,13 +448,11 @@ if(narrow.matches){ // The projects list covers the whole height, also over a ch
   const side=$("side"), chatRoom=doc.closest(".room"), mode=chatRoom.className;
   $("menu").click();
   await until(()=>aligned(side.getBoundingClientRect().left,0) && !side.getAnimations().length,"projects list did not open from the reader's chat");
-  chatRoom.inert=false; // An inert page is skipped here even where it is painted on top.
   const wide=side.getBoundingClientRect().width, hidden=[.03,.1,.3,.5,.7,.85,.97].flatMap(y=>[12,wide-12].map(x=>[x,innerHeight*y])).filter(p=>!side.contains(document.elementFromPoint(...p)));
-  chatRoom.inert=true;
   check(!hidden.length,"the chat covers the projects list at "+hidden.join(" | "));
   document.elementFromPoint(innerWidth-4,innerHeight/2).click();
   await until(()=>getComputedStyle(side).visibility==="hidden","projects list did not close");
-  check(!chatRoom.inert && chatRoom.className===mode && $("scroll").clientHeight>100,"closing the projects list left the chat");
+  check(!chatRoom.ariaHidden && chatRoom.className===mode && $("scroll").clientHeight>100,"closing the projects list left the chat");
 }
 { // What opens above the message box lies on the chat, not under it.
   const covered=node=>{ const r=node.getBoundingClientRect();

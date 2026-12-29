@@ -21,10 +21,10 @@ const checkEditing=async paras=>{
     check(area.hidden && a.height<=38 && b.left-a.right>=8 && Math.abs(b.right-text.right)<=1 && b.bottom<=text.top && Math.abs(a.top+a.bottom-row.top-row.bottom)<=3 && rect(marker(paras()[n])).height<=48 && hits(field(),b.left+9,text.top+4) && [...acts().children].every(sees),
       "Cancel and Save "+JSON.stringify([a,b,row,text])); }
   // In a long paragraph they stay in sight, below the top bar or at the top of what the keyboard leaves.
-  { type(Array(14).fill(before).join(" ")); const page=document.documentElement.style, edge=()=>rect(doc).top+(narrow.matches && !beside() ? parseFloat(getComputedStyle(doc.closest(".room")).getPropertyValue("--head")) : 0);
+  { type(Array(14).fill(before).join(" ")); const number=marker(paras()[n]).closest(".book-number").style, edge=()=>rect(doc).top+(narrow.matches && !beside() ? parseFloat(getComputedStyle(doc.closest(".room")).getPropertyValue("--head")) : 0);
     doc.scrollTop+=rect(field()).top-rect(doc).top+rect(field()).height/2; await tick(); await tick();
     check(rect(field()).top<rect(doc).top && Math.abs(rect(marker(paras()[n])).top-edge())<=2 && [...acts().children].every(sees) && !doc.closest(".room").classList.contains("bars-away"),"the buttons scrolled away "+JSON.stringify([rect(field()).top,rect(marker(paras()[n])).top,edge()]));
-    page.setProperty("--above","150px"); await tick(); check(Math.abs(rect(marker(paras()[n])).top-rect(doc).top-150)<=1 && sees(save()),"the keyboard pushed the buttons out of sight"); page.removeProperty("--above");
+    number.setProperty("--above","150px"); await tick(); check(Math.abs(rect(marker(paras()[n])).top-rect(doc).top-150)<=1 && sees(save()),"the keyboard pushed the buttons out of sight"); number.removeProperty("--above");
     type(before); paras()[n].scrollIntoView({block:"center"}); await tick(); }
   // Selecting inside it is no comment, and a tap elsewhere closes it while nothing changed.
   field().focus(); field().select(); document.dispatchEvent(new Event("selectionchange")); await new Promise(f=>setTimeout(f,520)); check($("comment-box").hidden,"selecting while editing opens a comment");

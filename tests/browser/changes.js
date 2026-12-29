@@ -193,10 +193,10 @@ if(narrow.matches && !splitView){
   check(shell.classList.contains("sliding") && aligned($("scroll").getBoundingClientRect().right,90) && doc.getBoundingClientRect().left>0 &&
     aligned($("composer").getBoundingClientRect().left,0) && shown(doc),"chat does not follow the finger");
   {
-    const frame=input.closest(".entry").getBoundingClientRect(), full=51+discSize;
+    const frame=input.closest(".entry").getBoundingClientRect();
     const show=$("chat-show").getBoundingClientRect(), name=$("book-index").getBoundingClientRect(), header=$("title").closest("header").getBoundingClientRect();
     check(aligned(header.right,90) && show.width>=44 && name.left>=show.right-1,"headers overlap during a swipe "+[header.right,show.left,show.right,name.left]);
-    check(aligned(frame.height,boxHeight+(full-boxHeight)*90/shell.clientWidth) && aligned(frame.bottom,innerHeight-8) && aligned($("who").getBoundingClientRect().bottom,frame.bottom-8),"message box does not follow the finger "+[frame.height,boxHeight+(full-boxHeight)*90/shell.clientWidth,frame.bottom,innerHeight,$("who").getBoundingClientRect().bottom]);
+    check(aligned(frame.height,boxHeight) && aligned(frame.bottom,innerHeight-8) && aligned($("who").getBoundingClientRect().bottom,frame.bottom-8),"the message box moves under the finger "+[frame.height,frame.bottom,innerHeight,$("who").getBoundingClientRect().bottom]);
   }
   await new Promise(r=>setTimeout(r,120));
   touch(line,"touchend",from+90);
@@ -290,6 +290,6 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
   check(asked==="gpt" && $("who").classList.contains("gpt") && input.placeholder==="Message GPT · / for commands","the other chat did not open with GPT");
   toast("Copied. A long notice should leave the assistant and send buttons reachable."); await tick();
   check($("toast").getBoundingClientRect().bottom <= $("composer").getBoundingClientRect().top, "notice covers ordinary chat controls");
-  checkCompactBox(); openThread(ids[1]); await wait(ids[1]); checkCompactBox();
+  await settled(); checkCompactBox(); openThread(ids[1]); await wait(ids[1]); await settled(); checkCompactBox();
   $("toast").hidden=true;
 }
