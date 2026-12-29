@@ -44,9 +44,7 @@
   <symbol id="i-approved" viewBox="0 0 24 24"><path d="M21.25 12a9.25 9.25 0 1 1-18.5 0 9.25 9.25 0 1 1 18.5 0Zm-13.25 0 2.7 2.7 5.5-5.5"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 1 7M12 7v5l3 2"/></symbol>
   <symbol id="i-read" viewBox="0 0 24 24"><path d="M12 6.5c-2-1.5-5-2-8.5-2V18c3.5 0 6.5.5 8.5 2 2-1.5 5-2 8.5-2V4.5c-3.5 0-6.5.5-8.5 2ZM12 6.5V20"/></symbol>
-  <symbol id="i-models" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h13m4 0h1M3 18h9m4 0h5M8 4v4M16 10v4M12 16v4"/></symbol>
   <symbol id="i-debate" viewBox="0 0 24 24"><path d="M3 4h13v10H9l-4.5 3.5V14H3ZM19.5 8H21v10h-2v2.5L15.5 18H12"/></symbol>
-  <symbol id="i-delegate" viewBox="0 0 24 24"><path d="M5 19 19 5M8 5h11v11"/></symbol>
 </svg>
 <template id="table-art">
   <span class="table-art" aria-hidden="true">
@@ -149,21 +147,6 @@
 
     <button type="button" id="book-strip" aria-label="Show reading controls"><span></span><i></i></button>
     <article id="book" tabindex="0" aria-label="Manuscript reader"><div id="book-pages"></div></article>
-    <aside id="paper" aria-label="Manuscript" hidden>
-      <header>
-        <button id="paper-toggle" type="button" aria-expanded="true" aria-controls="sheet"></button>
-        <button id="paper-expand" type="button" aria-label="Expand passage" aria-pressed="false">
-          <svg class="icon small" aria-hidden="true"><use href="#i-expand"/></svg>
-        </button>
-        <button id="paper-new" type="button" data-idle>New</button>
-        <button id="paper-close" type="button" aria-label="Return to chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
-      </header>
-      <section id="sheet">
-        <div id="paper-tabs"></div>
-        <div id="paper-text" tabindex="0" aria-label="Passage"></div>
-        <div id="paper-actions" class="acts"></div>
-      </section>
-    </aside>
     <div id="scroll" class="scroll">
       <div id="empty" class="empty"></div>
       <div id="log" class="log" role="log" aria-live="off"></div>
@@ -184,28 +167,19 @@
           <label class="who gpt"><input type="radio" name="author" value="gpt"><span>GPT drafts, __Partner__ critiques</span></label>
         </div>
       </div>
-      <section id="model-panel" class="model-panel" aria-label="Models" hidden>
-        <header><strong>Models</strong><button type="button" class="link" id="model-done">Done</button></header>
+      <section id="model-panel" class="model-panel" aria-label="Model &amp; effort" hidden>
+        <header><strong>Model &amp; effort</strong><button type="button" class="link" id="model-done">Done</button></header>
         <div id="model-fields"></div>
       </section>
-      <div id="reply-preview" aria-live="polite" hidden></div>
       <section id="comment-list" class="model-panel" aria-label="Comments" hidden></section>
       <div id="first-read" role="group" hidden>
         <span></span><strong>First read</strong><span id="first-note"></span>
         <button type="button" id="first-drop" aria-label="Cancel first read" title="Cancel first read"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
+      <div id="reply-preview" hidden><div class="chip" aria-live="polite"></div></div>
       <div id="book-line">
-        <button type="button" id="book-notes" aria-controls="comment-list" aria-expanded="false" hidden></button>
-        <div id="book-context"></div>
-      </div>
-      <div id="paper-options" hidden>
-        <select id="paper-role" aria-label="Writing role">
-          <option value="rewrite:gpt">GPT · Revise</option>
-          <option value="guidance:__partner__">__Partner__ · Review</option>
-          <option value="rewrite:__partner__">__Partner__ · Revise</option>
-          <option value="guidance:gpt">GPT · Review</option>
-        </select>
-        <button type="button" id="paper-scope" title="Clear selection" hidden></button>
+        <button type="button" id="book-notes" class="chip" aria-controls="comment-list" aria-expanded="false" hidden></button>
+        <div id="book-context" class="chip"></div>
       </div>
       <div class="compose-line">
         <button type="button" class="book-agent __partner__" id="book-left" aria-label="Chat with __Partner__" title="Chat with __Partner__"></button>
@@ -214,6 +188,7 @@
           <span id="first-hint" hidden>Text only, no notes</span>
           <textarea id="text" rows="1" aria-label="Message" placeholder="Message · / for commands" aria-controls="mention" aria-autocomplete="list"></textarea>
           <div class="buttons">
+            <button type="button" id="who" aria-haspopup="true" aria-expanded="false"></button>
             <button id="stop" type="button" aria-label="Stop" title="Stop" hidden>
               <svg viewBox="0 0 30 30" fill="currentColor" aria-hidden="true">
                 <rect x="9" y="9" width="12" height="12" rx="2"/>
@@ -235,7 +210,7 @@
 </div>
 
 <div id="recent-hint" hidden aria-hidden="true"></div>
-<dialog id="chat-search" aria-labelledby="search-title">
+<dialog id="chat-search" class="down" aria-labelledby="search-title">
   <div class="dispatch">
     <header><h2 id="search-title">Search chats</h2>
       <button id="search-close" type="button" aria-label="Close"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button></header>
@@ -263,7 +238,7 @@
   <strong id="figure-name" tabindex="-1" autofocus></strong>
   <button id="figure-close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
 </dialog>
-<dialog id="profile-dialog" aria-labelledby="profile-title">
+<dialog id="profile-dialog" class="down" aria-labelledby="profile-title">
   <form id="profile-form">
     <h2 id="profile-title">Your profile</h2>
     <label for="nickname">Nickname</label>

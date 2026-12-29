@@ -9,6 +9,7 @@ import re
 import stat
 import threading
 import unicodedata
+import uuid
 from pathlib import Path
 
 import passage
@@ -473,7 +474,7 @@ def load(project):
         ch = chapter(project, path, refs)
         size += sum(len(b.get("text", "")) for b in ch["blocks"])
         if size > 3_000_000 or len(chapters) >= 80:
-            raise ValueError("This book is too large. Open a passage instead.")
+            raise ValueError("This manuscript is too large to open.")
         chapters.append(ch)
     return chapters
 
@@ -705,7 +706,7 @@ class Drafts:
     def index(self, room, message):
         # Share edits and attribution only. Discussion and agent traces stay in the chat.
         fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition",
-                  "comments", "edits", "asked", "follows")
+                  "comments", "edits", "asked", "follows", "hand")
         # An answer to several comments holds one change for each. They are decided one by one.
         for change in message.get("proposals") or [message]:
             entry = {k: v for k, v in dict(message, **change).items() if k in fields}
@@ -877,6 +878,81 @@ def failed_deletion(m):
     return False
 
 
+def applied(book, paragraphs, saved, values, seed):
+    """The words before and after for each paragraph. The book keeps the paragraphs that were joined or split."""
+    before, changes = {}, {}
+    for i,j in slots(values):
+        if values[i] is None:
+            continue
+        group = paragraphs[i:j]
+        for b in group:
+            before[b["key"]] = wording_now(b, saved)
+        parts = fragments(values[i])
+        if len(group) == len(parts) == 1:
+            changes[group[0]["key"]] = values[i]
+            continue
+        if not safe_fragments(parts):
+            raise ValueError("Check the paragraph breaks before accepting.")
+        # Several joins and splits can belong to one decision.
+        if len(values) == 1:
+            op = book
+        else:
+            op = dict(path=book["path"], at=group[0]["key"])
+            book.setdefault("layout", []).append(op)
+        if len(group) > 1:
+            op.update(at=joined_block(group)["key"], join=book["keys"][i:j])
+        if len(parts) > 1:
+            op["split"] = [digest(f"{op['at']}\0{seed}\0{n}") for n in range(len(parts))]
+            changes.update(zip(op["split"], parts))
+        else:
+            changes[op["at"]] = parts[0]
+    return before, changes
+
+
+def wording_now(b, saved):
+    return saved[b["key"]]["revisions"][b["key"]] if b["key"] in saved else b.get("baseline", b["text"])
+
+
+def rewrap(old, new):
+    """The author types one running paragraph. The words that stay keep the line breaks they have in the source."""
+    if re.search(r"(?<!\\)%", old):  # A comment ends with its line, so here the lines are shown and kept as typed.
+        return new
+    was, words, gaps = old.split(), list(re.finditer(r"\S+", new)), re.findall(r"\s+", old.strip())
+    if not words:
+        return ""
+    came = {}  # The place of each word in the old text.
+    for tag, a, b, c, d in difflib.SequenceMatcher(None, was, [w[0] for w in words], autojunk=False).get_opcodes():
+        if tag in ("equal", "replace"):
+            came.update(zip(range(c, d), range(a, b)))
+    text = words[0][0]
+    for n in range(1, len(words)):
+        typed = new[words[n-1].end():words[n].start()]
+        text += "\n\n" if re.search(r"\n[ \t]*\n", typed) else gaps[came[n]-1] if came.get(n) else " "
+        text += words[n][0]
+    return old[:len(old)-len(old.lstrip())] + text + old[len(old.rstrip()):]
+
+
+def edit_paragraph(project, body, drafts):
+    """The author rewrites one paragraph by hand. It becomes the working draft at once."""
+    path, key, text = body.get("path"), body.get("at"), body.get("text")
+    if path not in contents(project) or not isinstance(text, str) or len(text) > passage.LIMIT or "\0" in text:
+        raise ValueError(CHANGED)
+    saved, pending = drafts.state()
+    ch = chapter(project, path)
+    mark_deleted(project_layout(ch, layout_records(drafts, pending)), saved)
+    book, paragraphs, first = scope(ch, key)
+    b, now = paragraphs[first], wording_now(paragraphs[first], saved)
+    if book["keys"] != [key] or body.get("was") != now:
+        raise ValueError("This paragraph changed in the meantime. Compare the two before you save.")
+    new = rewrap(now, text.replace("\r\n", "\n"))
+    if "caption" in b and len(fragments(new.strip())) + (not new.strip()) > 1:
+        raise ValueError("A caption stays one paragraph.")
+    if new.strip() and safe_fragments([now]) and not safe_fragments(fragments(new.strip())):
+        raise ValueError("Check { }, $ and commands such as \\begin or \\section.")
+    before, changes = applied(book, [b], saved, [new if new.strip() else ""], uuid.uuid4().hex)
+    return dict(book=book, writing="decision", hand=True, previous=before, revisions=changes, text=book["label"] + " · Edited by hand")
+
+
 def decide(project, messages, body, drafts):
     book, paragraphs, first, saved, pending = check(project, messages, body, drafts)
     proposal = pending.get(book["at"])
@@ -888,33 +964,7 @@ def decide(project, messages, body, drafts):
         book["join"] = proposal["book"]["join"]
     before, changes = {}, {}
     if body["accept"]:
-        values = [proposal["revisions"].get(k) for k in book["keys"]]
-        for i,j in slots(values):
-            if values[i] is None:
-                continue
-            group = paragraphs[first+i:first+j]
-            for b in group:
-                k = b["key"]
-                before[k] = saved[k]["revisions"][k] if k in saved else b.get("baseline", b["text"])
-            parts = fragments(values[i])
-            if len(group) == len(parts) == 1:
-                changes[group[0]["key"]] = values[i]
-                continue
-            if not safe_fragments(parts):
-                raise ValueError("Check the paragraph breaks before accepting.")
-            # Several joins and splits can belong to one decision.
-            if len(values) == 1:
-                op = book
-            else:
-                op = dict(path=book["path"], at=group[0]["key"])
-                book.setdefault("layout", []).append(op)
-            if len(group) > 1:
-                op.update(at=joined_block(group)["key"], join=book["keys"][i:j])
-            if len(parts) > 1:
-                op["split"] = [digest(f"{op['at']}\0{proposal['id']}\0{n}") for n in range(len(parts))]
-                changes.update(zip(op["split"], parts))
-            else:
-                changes[op["at"]] = parts[0]
+        before, changes = applied(book, paragraphs[first:], saved, [proposal["revisions"].get(k) for k in book["keys"]], proposal["id"])
     return dict(book=book, writing="decision", proposal=proposal["id"], revisions=changes, previous=before,
                 text=book["label"] + (" · Revision accepted" if changes else " · Kept current text"))
 

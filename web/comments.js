@@ -3,7 +3,7 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, call, redraw, speakers, switchTo, split, still} = reader;
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, ready, call, redraw, split, still} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
@@ -15,7 +15,8 @@ function makeComments(reader) {
   const state = c => c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
   const unsent = () => all().filter(c => state(c) === "open");
   const wanted = c => choices.get(c.id) ?? true;
-  const attached = () => aside() ? [] : inOrder(unsent().filter(wanted));
+  const attached = () => aside() || room.busy ? [] : // They wait for the running answer.
+     inOrder(unsent().filter(wanted));
 
   /* ---------- Where a comment stands ---------- */
 
@@ -119,7 +120,7 @@ function makeComments(reader) {
 
   function selected() {
     const now = getSelection();
-    return active() && now.rangeCount && !now.isCollapsed && article.contains(now.getRangeAt(0).commonAncestorContainer) ? now.getRangeAt(0) : null;
+    return active() && !article.contains(document.activeElement?.closest("textarea")) && now.rangeCount && !now.isCollapsed && article.contains(now.getRangeAt(0).commonAncestorContainer) ? now.getRangeAt(0) : null;
   }
 
   // With a mouse the window opens when the button is let go. On a touch screen it waits until the handles rest,
@@ -351,16 +352,6 @@ function makeComments(reader) {
     field.setSelectionRange(field.value.length,field.value.length);
   }
 
-  // Who gets the comments. The message box has room for the arrow only, so the choice stands below the list.
-  const to = el("div",{id:"comment-to",role:"group","aria-label":"Send to"},el("span",{},"Send to"),...speakers.map(seat =>
-    el("button",{type:"button",class:"face " + seat,"data-seat":seat,title:NAMES[seat],"aria-label":NAMES[seat],
-      onclick:() => { if (to.dataset.agent === seat) fold(); else switchTo(seat); }},...face(seat).childNodes)));
-  function address(agent, open) {
-    to.hidden = !open;
-    to.dataset.agent = agent;
-    for (const button of to.querySelectorAll("button")) button.setAttribute("aria-pressed",String(button.dataset.seat === agent));
-  }
-
   function draw() {
     waiting = false;
     refresh();
@@ -376,7 +367,7 @@ function makeComments(reader) {
     const shown = inOrder([...all(),...[...removed.values()].filter(c => !room.comments.some(x => x.id === c.id))]);
     if (!shown.length) list.hidden = true;
     const y = list.scrollTop;
-    list.replaceChildren(el("ol",{},...shown.map(row)),to);
+    list.replaceChildren(el("ol",{},...shown.map(row)));
     list.scrollTop = y;
     redraw();
   }
@@ -408,7 +399,8 @@ function makeComments(reader) {
   // Above the author's own message: the comments that went with it. An answered one is done. A tap opens it again.
   function sent(m) {
     return el("details",{class:"quoted sent-comments"},el("summary",{},icon("feedback"),el("strong",{class:"place"},count(m.comments.length,"comment")),icon("down")),
-      el("ol",{},...m.comments.map(c => el("li",{},action(el("span",{},el("small",{},...excerpt(c.quote.replace(/\s+/g," ").trim(),90)),c.text),() => {
+      el("ol",{},...m.comments.map(c => el("li",{},action(el("span",{},el("small",{},...excerpt(c.quote.replace(/\s+/g," ").trim(),90)),c.text),async () => {
+        if (!active() && !await ready()) return;
         let now = (room.comments || []).find(x => x.id === c.id);
         const revised = room.messages.some(x => x.answers?.some(a => a.id === c.id && a.change));
         if (!now && c.parts && !revised && active()) {
@@ -430,7 +422,7 @@ function makeComments(reader) {
       })))));
   }
 
-  return {all,attached,address,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
+  return {all,attached,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
     count:() => unsent().length,
     sentOff(ids) { for (const id of ids) choices.delete(id); fold(); },
     reset() { shut(); list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};

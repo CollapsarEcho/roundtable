@@ -13,12 +13,13 @@ function makeReader() {
   // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
     "(min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover)");
-  const beside = () => !!agent && split.matches;
+  const beside = () => talking && split.matches;
   // The chat is the ordinary one, with its own header and message box. The reader has its own bar. A wide
   // screen shows both, a phone one at a time.
   function arrange() {
     const apart = beside();
     shell.classList.toggle("apart",apart);
+    shell.classList.toggle("discuss",!opened || talking); // The chat is on screen, alone or with the text.
     $("chat-hide").title = apart ? "Hide chat" : "Back to text";
     $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
     // Two panes on one screen open and close. Two pages follow each other, so arrows lead there and back.
@@ -94,15 +95,17 @@ function makeReader() {
   };
   tall.addEventListener("change",savedShare);
   savedShare();
-  let discussionOffset, lastAgent, chatHidden, swipe, motion, advance, stop = 0, lastY = 0, travel = 0;
+  let opened = false, talking = false, scribe, discussionOffset, chatHidden, swipe, motion, advance, stop = 0, lastY = 0, travel = 0;
   const blocks = new Map(), aliases = new Map(), paragraphs = [], headings = [];
   const shortLabel = item => item.label.split(" · ").at(-1); // "¶2" without its section.
   const locate = key => blocks.get(key) || aliases.get(key) || sets.get(key) || restoreRange(key);
-  const saved = new Map(), pending = new Map(), draftsByRoom = new Map();
+  const saved = new Map(), pending = new Map();
   const sets = new Map(); // The change for one comment can lie in several paragraphs.
-  let focus = null, agent, following, diff = true, generation = 0, scrollTimer, size, arrived;
+  let focus = null, following, diff = true, generation = 0, scrollTimer, size, arrived;
   let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching;
-  const active = () => currentMode === "book";
+  const active = () => opened;
+  let hand; // The paragraph that the author is editing: {b, was, shown, field}.
+  const unsaved = new Map(); // Words that were not saved yet, by paragraph. The browser keeps them over a reload.
   // The review bar can wrap or move between the manuscript and the composer.
   new ResizeObserver(([entry]) => {
     $("toast").style.setProperty("--review-height", entry.target.offsetHeight + "px");
@@ -138,7 +141,7 @@ function makeReader() {
 
   // Reading on hides the bars. Turning back, or reaching the top, returns them.
   function slideBars() {
-    if (agent && !split.matches) return showBars();
+    if (hand || talking && !split.matches) return showBars();
     const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
     const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
     $("book-strip").lastElementChild.style.transform = "scaleX(" + y / end + ")";
@@ -179,7 +182,7 @@ function makeReader() {
     if (!active() || !following) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus?.key, seen:following.key, size, lastAgent, chatHidden
+        at:focus?.key, seen:following.key, size, scribe, chatHidden, talking
       }));
     } catch {}
   }
@@ -190,25 +193,20 @@ function makeReader() {
     if (motion) { motion.done = null; settle(); }
     clearTimeout(scrollTimer);
     comments.finish(); // A comment still being written is kept.
+    stopEditing(true);
     remember();
     if (!switching) localFlag("book-" + room.id, false);
-    if (input.value) draftsByRoom.set(room.id, {text:input.value, agent});
-    else draftsByRoom.delete(room.id);
-    input.value = drafts.get(room.id) || "";
-    currentMode = "ask";
-    firstRead = false;
-    shell.classList.remove("book-view","discuss","bars-away");
+    opened = talking = firstRead = false;
+    shell.classList.remove("book-view","bars-away");
     discussionOffset = swipe = advance = null;
     showModels(false);
-    for (const id of ["book-switch","book-model"]) $(id)?.remove();
-    $("send").removeAttribute("data-agent");
     $("send-error").textContent = "";
     article.replaceChildren();
     $("book-context").replaceChildren();
     blocks.clear(); aliases.clear(); saved.clear(); pending.clear(); sets.clear();
     comments.reset();
     paragraphs.length = headings.length = 0;
-    focus = following = agent = visibleHeading = shared = fetching = null;
+    focus = following = visibleHeading = shared = fetching = null;
     arrange();
     if (!switching) {
       stick = true;
@@ -216,62 +214,56 @@ function makeReader() {
     }
   }
 
-  async function open(chat = true) {
+  // A message already begun ("typed") brings the chat back on every screen. With one page at a time, a chat that was just
+  // "chosen" stays in front of its text, and a "reload" returns to the page that was on screen.
+  async function open(chat = true, how) {
     if (active()) return;
     const token = ++generation, id = room.id;
     input.blur();
-    const fallback = () => {
-      localFlag("book-" + id, false);
-      if (chosen) manuscriptForm(true);
-      else openPassage();
-    };
-    let chosen = false;
     let data;
     try {
       [data] = await Promise.all([call("", {}), notation.load()]);
     } catch (error) {
-      if (token === generation) { toast(error.message); fallback(); }
+      if (token === generation) toast(error.message);
       return;
     }
     if (token !== generation || room?.id !== id) return;
     const {chapters, drafts:initial} = data;
     if (!chapters.some(ch => ch.blocks.some(b => b.kind === "prose"))) {
-      chosen = !!initial.only;
-      if (chosen) toast("No paragraphs found in this file. Choose another one.");
-      return fallback();
+      localFlag("book-" + id, false);
+      toast("No paragraphs found in this file. Choose another one.");
+      return manuscriptForm();
     }
-    if (input.value) drafts.set(id,input.value);
-    else drafts.delete(id);
-    input.value = "";
-    quotes.delete(id);
-    localFlag("revise-" + id, false);
     localFlag("book-" + id, true);
     let pos = {};
     try { pos = JSON.parse(localStorage.getItem("reading-" + id)) || {}; } catch {}
-    lastAgent = pos.lastAgent === partner ? partner : "gpt";
-    currentMode = "book";
+    scribe = [pos.scribe,pos.lastAgent].find(who => everyone.includes(who)) || "gpt";
+    unsaved.clear();
+    try { for (const [key,words] of JSON.parse(localStorage.getItem("unsaved-" + room.project)) || []) unsaved.set(key,words); } catch {}
+    const read = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
+    opened = true;
     notation.configure(data);
     shell.classList.add("book-view");
     arrange();
-    $("paper").hidden = true;
     diff = true;
     size = Number(pos.size) || 0;
     article.style.setProperty("--adjust", size + "px");
     build(chapters);
-    const draft = draftsByRoom.get(id);
     const first = paragraphs.find(b => b.path.endsWith("/introduction.tex")) || paragraphs[0];
     following = first;
-    if (draft) input.value = draft.text;
     applyDraft(initial);
     if (pending.has(pos.at)) choose(locate(pos.at)); // Reloading keeps the change under review.
     sync();
     drawRoom(); grow();
     // The reader opens next to the chat, unless the author hid it there last time.
     chatHidden = !!pos.chatHidden;
-    if (chat && !draft && !chatHidden && split.matches) discuss(lastAgent,false);
+    if (chat && !chatHidden && split.matches) discuss(true,false);
     const start = pos.seen ? locate(pos.seen) || first : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
-    if (draft?.agent && (chat || split.matches)) discuss(draft.agent,false);
+    if (how === "typed" || !split.matches && (how === "chosen" || how === "reload" && pos.talking)) {
+      discussionOffset = read; // Somebody may have scrolled the chat while the text was loading.
+      discuss(true,false);
+    }
     if (Object.keys(initial.saved).some(k => !locate(k)) || Object.keys(initial.pending).some(k => !k.startsWith("comment:") && !pending.has(k))) {
       toast("The source changed. Earlier versions are in Drafts.");
     }
@@ -428,11 +420,12 @@ function makeReader() {
         b.node.dataset.block = b.key;
         if (b.kind === "prose") {
           // The number names the place. It stays out of the paragraph's selectable text and TeX offsets.
-          const number = el("span",{class:"book-number","data-number":b.mark});
+          const number = el("span",{class:"book-number","data-number":b.mark,title:"Edit this text"});
           // A caption works like any paragraph. It only looks different and stays with its figure.
           const place = b.caption == null ? el("div") : places[b.caption] || el("figcaption",{class:"book-float"});
           place.classList.add("book-line");
           place.replaceChildren(number,b.node);
+          place.classList.toggle("unsaved",unsaved.has(b.key));
           if (!place.parentNode) section.append(place);
         } else section.append(b.node);
       }
@@ -500,7 +493,9 @@ function makeReader() {
     const previous = shared, former = candidate(), oldProposal = former?.id, oldFocus = focus;
     const structural = next.chapters;
     let offset;
+    const editing = hand && {key:hand.b.key,was:hand.was,text:hand.field.value,sent:hand.sending,caret:hand.field === document.activeElement ? hand.field.selectionStart : null};
     if (structural) {
+      stopEditing(true);
       // Paragraphs can coalesce or separate on another device. Follow the
       // source keys, preserving scroll position and unsent notes.
       offset = following?.node.getBoundingClientRect().top;
@@ -544,12 +539,20 @@ function makeReader() {
       panel.scrollTop += following.node.getBoundingClientRect().top - offset;
       lastY = panel.scrollTop;
     }
+    if (editing) { // Editing goes on unless the paragraph itself changed.
+      const b = blocks.get(editing.key);
+      if (b?.kind === "prose" && !b.deleted && current(b) === editing.was) { if (!hand) edit(b,editing); }
+      else {
+        stopEditing(!editing.sent || !b || flat(current(b)) !== flat(editing.text));
+        if (!editing.sent) toast("The paragraph changed. Your words are kept. Tap its number to compare.");
+      }
+    }
     paint();
     // After a decision, continue with the change that took its place in the list.
     if (advance && ![...pending.values()].some(m => m.id === advance.id)) {
       const list = reviews(), next = list[advance.index] || list[0];
       advance = null;
-      if (next && (!agent || split.matches)) visit(next);
+      if (next && (!talking || split.matches)) visit(next);
     }
     if (journal.open && (page === menuPage || page === historyPage)) {
       const y = pages.scrollTop;
@@ -591,6 +594,7 @@ function makeReader() {
 
   // Put one change up for review, or none.
   function choose(scope) {
+    if (scope) stopEditing(true); // One bar at a time.
     if (focus !== scope) {
       const old = focus;
       mark(old,false);
@@ -604,13 +608,13 @@ function makeReader() {
 
   // While a change is under review, the next message is about it. The cross lets go of it.
   function context() {
-    if (!agent) return;
+    if (!talking) return;
     // Keep older messages in place when the line above the message box changes the height of the log.
     const scroll = $("scroll"), log = $("log");
     const offset = !stick ? scroll.scrollTop - log.offsetTop : 0;
-    const place = candidate() && action(el("strong",{},"This change"),jumpChange,"quote");
+    const place = candidate() && el("button",{type:"button",class:"quote",onclick:jumpChange},icon("edit"),el("strong",{},"This change"));
     if (place) place.title = "The next message is about this change. Tap to return to it";
-    $("book-context").replaceChildren(...(place ? [place,el("button",{type:"button",id:"book-release",title:"Write about something else",
+    $("book-context").replaceChildren(...(place ? [place,el("button",{type:"button",id:"book-release",class:"unquote",title:"Write about something else",
       "aria-label":"Write about something else",onclick:() => choose(null)},icon("close"))] : []));
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
     else follow();
@@ -650,8 +654,9 @@ function makeReader() {
     if (!m.book || !quote && !first) return quote;
     const link = action(first ? m.book.label : shortLabel(m.book),null,"place");
     link.title = "Go to " + m.book.label;
-    return el("div",{class:"quoted",onclick:e => {
+    return el("div",{class:"quoted",onclick:async e => {
       if (e.target.closest("summary") || !getSelection().isCollapsed) return;
+      if (!active() && !await ready()) return;
       const b = locate(m.book.at);
       if (!b) return toast("This passage is no longer in the text.");
       uncover();
@@ -659,24 +664,22 @@ function makeReader() {
     }},link,quote);
   }
 
+  // What the next message goes with: a reply to use, comments, or the change under review.
+  const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : candidate() && "change");
+
+  // Several can discuss the text, but one of them changes it: whoever answers here, or else wrote it last.
+  let pen; // Somebody else was chosen for the change under review.
+  const writer = () => asked !== BOTH ? asked : !using() && candidate() && (pen?.change === candidate().id ? pen.seat : author(candidate())) || scribe;
+  function setWriter(seat) {
+    scribe = seat;
+    pen = candidate() && {change:candidate().id,seat};
+    remember();
+    if (asked !== BOTH) ask(seat); else drawButtons();
+  }
+
   function composer() {
     if (!active()) return;
-    const sending = comments.attached().length;
-    input.placeholder = !agent ? "" : sending ? "Note for " + NAMES[agent] + " (optional)" : candidate() ? "What should be different?" :
-      "Ask or revise with " + NAMES[agent] + "…";
-    const send = $("send"), hasText = firstRead || !!input.value.trim();
-    // One button at a time: the arrow as soon as there is something to send, and comments go without a note.
-    const ready = hasText || !!sending;
-    send.hidden = !agent || !!room.busy || !ready;
-    input.form.classList.toggle("with-comments",!!sending);
-    if (agent) {
-      const to = firstRead ? firstReader() : agent;
-      send.dataset.agent = to;
-      send.setAttribute("aria-label",send.title = (firstRead ? "First read by " : "Send to ") + NAMES[to]);
-      $("book-model").hidden = !!room.busy || ready;
-      if ($("book-model").hidden) unfold(false);
-      comments.address(agent,!room.busy && !hasText && !!sending);
-    }
+    drawButtons();
     for (const button of $("book-actions").querySelectorAll("[data-idle]")) button.disabled = !!room.busy;
   }
 
@@ -686,7 +689,7 @@ function makeReader() {
     const several = proposal?.edits && focus.keys.size > 1; // Places a single request changed. Its line goes through them.
     area.replaceChildren();
     area.hidden = !proposal;
-    if (!area.hidden) {
+    if (proposal) {
       const list = reviews(), place = action(el("span",{},
         (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + (several ? "" : " · ") : "") + (several && list.length > 1 ? "" : shortLabel(focus))),
         jumpChange,"review-place");
@@ -716,7 +719,7 @@ function makeReader() {
         if (several) asked.append(el("small",{},count(focus.keys.size,"place")),icon("down"));
         area.append(asked);
       }
-      area.append(...reviewBar(by, () => discuss(by), [place,
+      area.append(...reviewBar(by, () => { if (asked !== BOTH) ask(by); discuss(true); }, [place,
         // A deletion has nothing left to preview.
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
         list.length > 1 ? go("left",-1,"Previous change") : null,
@@ -724,7 +727,7 @@ function makeReader() {
         discard, action("Accept", () => decide(true),"primary",true)));
     }
     context(); locationBar(); comments.draw();
-    if (agent) follow();
+    if (talking) follow();
   }
 
   // Binary search on actual laid-out blocks. Even a one-line paragraph can win.
@@ -807,56 +810,34 @@ function makeReader() {
     remember();
   }
 
-  // The logo opens into a strip with both speakers. It is only there while the message box is empty.
-  function unfold(open) {
-    $("book-switch")?.remove();
-    const logo = $("book-model");
-    logo?.setAttribute("aria-expanded",String(open));
-    if (!open || !logo) return;
-    const other = speakers.find(([,seat]) => seat !== agent)[1], label = "Switch to " + NAMES[other];
-    const pick = el("button",{type:"button",class:"face " + other,title:label,"aria-label":label,onclick:() => {
-      const keyboard = pick === document.activeElement;
-      discuss(other,false);
-      if (keyboard) $("book-model").focus({preventScroll:true});
-    }},...face(other).childNodes);
-    logo.before(el("div",{id:"book-switch"},pick));
-  }
-
-  function discuss(who, animate = true) {
+  // Show or hide the chat.
+  function discuss(on, animate = true) {
     if (!active()) return;
     unfold(false);
     comments.finish();
     comments.fold();
     settle();
-    if (!agent || split.matches) track(); // The text may have moved a moment ago.
-    const from = agent, moving = animate && !!who !== !!from && !split.matches && !still() && $("composer").offsetWidth;
+    if (!talking || split.matches) track(); // The text may have moved a moment ago.
+    const from = talking, moving = animate && on !== from && !split.matches && !still() && $("composer").offsetWidth;
     const chat = moving && from && dock();
     if (chat) shell.classList.add("sliding");
     // The text keeps its place while its pane changes size. On a portrait monitor the pane gets shorter, so a change
     // under review moves back into view.
-    const anchor = focus && who && split.matches && tall.matches ? blocks.get(focus.keys.values().next().value) : following;
+    const anchor = focus && on && split.matches && tall.matches ? blocks.get(focus.keys.values().next().value) : following;
     const place = () => anchor.node.getBoundingClientRect().top - panel.getBoundingClientRect().top, held = place();
     const review = $("book-actions").getBoundingClientRect();
-    const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = who && !agent;
+    const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = on && !from;
     // Keep the same line in the shared log when returning from the reader.
-    if (!who && agent) {
+    if (!on && from) {
       input.blur();
       discussionOffset = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
     }
-    agent = who;
-    if (split.matches) chatHidden = !who;
-    shell.classList.toggle("discuss",!!who);
+    talking = on;
+    if (split.matches) chatHidden = !on;
     arrange();
     showModels(false);
-    $("book-model")?.remove();
-    if (who) {
-      lastAgent = who;
-      remember();
-      const label = "Chatting with " + NAMES[who] + ". Switch partner";
-      const logo = el("button",{type:"button",id:"book-model",class:"face " + who,title:label,"aria-label":label,
-        "aria-expanded":"false",onclick:() => unfold(!$("book-switch"))},...face(who).childNodes);
-      $("stop").after(logo);
-    }
+    drawButtons();
+    remember();
     showBars();
     context(); locationBar(); comments.draw();
     if (panel.clientWidth !== oldWidth || (!paged.matches && panel.clientHeight !== oldHeight)) {
@@ -869,17 +850,16 @@ function makeReader() {
       foldLong();
       if (!stick) $("scroll").scrollTop = $("log").offsetTop + discussionOffset;
     }
-    if (who) follow();
-    else remember();
+    if (on) follow();
     if (moving) {
-      morph(chat || dock(),who || from,who ? 0 : 1,review);
-      glide(who ? 1 : 0);
+      morph(chat || dock(),on ? 0 : 1,review);
+      glide(on ? 1 : 0);
     }
   }
 
   // Beside the chat the text is already in view. Only a covered page has to close the chat first.
   function uncover() {
-    if (agent && !split.matches) discuss(null);
+    if (talking && !split.matches) discuss(false);
   }
 
   function jumpChange() {
@@ -894,6 +874,12 @@ function makeReader() {
     stop = (stop+1) % keys.length;
     uncover();
     go(blocks.get(keys[stop]));
+  }
+
+  // The chat stays when the text is closed. Its links open the text again.
+  async function ready() {
+    if (!active()) await open();
+    return active();
   }
 
   function changeLink(change) {
@@ -937,7 +923,7 @@ function makeReader() {
 
   // Match the exact proposal, including decisions made in another chat.
   // Keep the original note if this log doesn't contain that proposal.
-  function showDecisions(records = shared.history) {
+  function showDecisions(records = shared?.history || room.messages) {
     let decided = false;
     for (const m of records) {
       if (m.who !== "system" || !m.proposal || !m.revisions) continue;
@@ -959,6 +945,7 @@ function makeReader() {
   }
 
   async function view(message,outcome) {
+    if (!active() && !await ready()) return;
     // A reply can be on screen a moment before the draft knows of it.
     if (!outcome && !shared?.history.some(h => h.id === message.id)) await sync(true);
     if (!outcome && pending.get(message.book.at)?.id === message.id) {
@@ -978,24 +965,129 @@ function makeReader() {
     return el("span",{class:"hint"},label + (count !== values.length ? " → " + count + " ¶" : ""));
   }
 
-  // Turn a reply with advice into a change. What is typed already goes along.
-  async function useFeedback(message) {
-    if (room.busy) return toast("Wait for this turn to finish.");
-    const text = input.value.trim(), chat = room.id;
+  /* ---------- Editing by hand ---------- */
+
+  // A paragraph opens in place, and its new words go straight to the working draft. No model and no chat is involved.
+  // The words stand in one run. The host puts the line breaks of the source back.
+  const typed = text => /(^|[^\\])%/.test(text) ? text : flat(text);
+
+  const typedWords = () => hand.field.value !== hand.shown ? {was:hand.was,text:hand.field.value} : hand.older;
+
+  function keepWords() {
+    const words = new Map(unsaved), name = "unsaved-" + room.project, mine = hand && typedWords();
+    if (mine) words.set(hand.b.key,mine);
+    try { words.size ? localStorage.setItem(name,JSON.stringify([...words])) : localStorage.removeItem(name); } catch {}
+  }
+
+  // A paragraph that opens again after an update keeps its caret. On a touch screen the keyboard waits for a tap on
+  // the word in question.
+  function edit(b, again) {
+    const caret = again ? again.caret : matchMedia("(hover: hover)").matches ? 0 : null;
+    if (hand?.b === b) return hand.field.focus({preventScroll:true});
+    const waiting = [...pending.values()].find(m => locate(m.book.at)?.keys.has(b.key));
+    if (waiting) {
+      visit(waiting);
+      return toast("Accept or discard this change first.");
+    }
+    comments.finish();
+    stopEditing(true);
+    if (focus) choose(null);
+    const was = current(b), kept = unsaved.get(b.key), shown = typed(was), fits = kept?.was === was;
+    const field = el("textarea",{class:"by-hand",rows:1,spellcheck:true,autocomplete:"off","aria-label":"Text of " + b.label,value:fits ? kept.text : shown});
+    const line = b.node.parentElement, save = action("",saveEdit);
+    hand = {b,was,shown,field,line,save,older:fits ? null : kept};
+    unsaved.delete(b.key);
+    field.oninput = () => { fit(); nameSave(); keepWords(); };
+    field.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit(); }
+      if (e.key === "Escape") { e.stopPropagation(); if (field.value === shown) stopEditing(true); }
+    };
+    inPlace(line,() => {
+      line.classList.add("editing");
+      line.classList.remove("unsaved");
+      line.firstElementChild.append(el("span",{class:"hand-acts"},action("Cancel",() => stopEditing()),save));
+      line.append(field);
+      if (kept && !fits) line.append(el("p",{class:"hint by-hand"},"Your unsaved words: ",kept.text));
+      shell.classList.add("by-hand-open");
+      nameSave();
+      fit();
+    });
+    if (!again) { // The top bar comes back, and the line with the buttons stays in sight below it.
+      const hidden = readingArea().top + 4 - line.getBoundingClientRect().top;
+      if (hidden > 0) panel.scrollTop -= hidden;
+    }
+    showBars();
+    if (caret != null) {
+      field.focus({preventScroll:true});
+      field.setSelectionRange(caret,caret);
+    }
+  }
+
+  // Cancel and Save stand in the line of the number. The words keep their place on the screen when it grows for them.
+  function inPlace(line, change) {
+    const top = () => (line.querySelector("textarea") || line.querySelector(".book-para")).getBoundingClientRect().top;
+    const before = top();
+    change();
+    panel.scrollTop += top() - before;
+    lastY = panel.scrollTop;
+  }
+
+  function nameSave() {
+    const cut = !hand.field.value.trim();
+    hand.save.textContent = cut ? "Delete" : "Save";
+    hand.save.className = cut ? "danger" : "primary";
+    hand.save.disabled = !!hand.sending;
+  }
+
+  function fit() {
+    if (!hand || CSS.supports("field-sizing","content")) return;
+    const y = panel.scrollTop;
+    hand.field.style.height = "auto";
+    hand.field.style.height = hand.field.scrollHeight + "px";
+    panel.scrollTop = y;
+  }
+
+  // Leaving for something else keeps the words. Cancel throws them away.
+  function stopEditing(keep = false) {
+    if (!hand) return;
+    const {b,line} = hand, words = keep && typedWords();
+    hand = null;
+    if (words) unsaved.set(b.key,words);
+    keepWords();
+    inPlace(line,() => {
+      line.classList.remove("editing");
+      line.classList.toggle("unsaved",!!words);
+      for (const node of line.querySelectorAll(".by-hand,.hand-acts")) node.remove();
+      shell.classList.remove("by-hand-open");
+    });
+  }
+
+  async function saveEdit() {
+    const mine = hand;
+    if (!mine || mine.sending) return;
+    if (mine.field.value === mine.shown) return stopEditing();
+    mine.sending = true;
+    nameSave();
     try {
-      await call("-send",{comments:[],agent:agent || lastAgent,feedback:message.id,text,seen:seen(message.book.keys)});
-      if (!active() || room.id !== chat) return;
-      if (text && input.value.trim() === text) { input.value = ""; grow(); }
-      stick = true;
-      follow();
-    } catch (error) { toast(error.message); }
+      await call("-edit",{path:mine.b.path,at:mine.b.key,was:mine.was,text:mine.field.value});
+      await sync(true);
+      if (hand === mine) stopEditing();
+      unsaved.delete(mine.b.key);
+      keepWords();
+      blocks.get(mine.b.key)?.node.parentElement.classList.remove("unsaved");
+    } catch (error) {
+      mine.sending = false;
+      if (hand === mine) nameSave();
+      toast(error.message);
+    }
   }
 
   function showEdits(container,m,scope = m.book) {
     // Older suggestions only recorded their parent proposal. Follow the actual
     // chain, not the most recent text in a different chat.
     const parent = m.proposal && shared.history.find(p => p.id === m.proposal);
-    const by = m.who === "system" ? parent?.who : m.who;
+    const by = m.hand ? "user" : m.who === "system" ? parent?.who : m.who;
     for (const [k,text] of Object.entries(m.revisions || {})) {
       if (m.book.at !== scope.at && !scope.keys.includes(k)) continue;
       const prior = m.previous?.[k] ?? parent?.revisions[k] ??
@@ -1045,18 +1137,21 @@ function makeReader() {
     return own.length > 1 && rangeOf(own[0],own.at(-1)) || following;
   }
 
-  async function send(text, first = false) {
-    if (room.busy || !following) return;
-    if (first) {
-      const scope = section(), reader = firstReader();
-      if (!agent) discuss(reader);
-      return call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent:reader});
-    }
-    if (!agent) return false;
-    // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
-    const change = candidate(), ids = change ? (change.comments || []).filter(id => room.comments.some(c => c.id === id)) :
-      comments.attached().map(c => c.id);
-    await call("-send",{comments:ids,agent,text,change:change?.id,seen:seen(change && [...focus.keys])});
+  async function read() {
+    const scope = section(), agent = firstReader();
+    if (!talking) discuss(true);
+    await call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent});
+  }
+
+  // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
+  // What is said during a turn, or together with feedback, leaves both where they are.
+  async function send({mode,text,...message}) {
+    const alone = mode !== "ask" || room.busy || message.feedback, change = !alone && candidate(), ids = alone ? [] : change ?
+      (change.comments || []).filter(id => room.comments.some(c => c.id === id)) : comments.attached().map(c => c.id);
+    if (message.targets.length === 1 && (change || ids.length || message.feedback)) scribe = message.targets[0];
+    const i = room.messages.findIndex(m => m.id === message.feedback); // It is about what was on screen for the question.
+    const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : change && [...focus.keys];
+    await call("-send",{...message,mode,text,comments:ids,change:change ? change.id : undefined,seen:seen(place)});
     comments.sentOff(ids);
   }
 
@@ -1103,7 +1198,7 @@ function makeReader() {
   }
 
   function search() {
-    showPage("Search manuscript");
+    showPage("Search manuscript",null,true);
     const box = el("input",{type:"search",class:"book-query",placeholder:"Search text or headings", "aria-label":"Search text or headings"});
     const results = el("div",{class:"book-list"});
     function find() {
@@ -1165,7 +1260,7 @@ function makeReader() {
   // Someone who did not write the current wording reads it first.
   function firstReader() {
     const by = author([...section().keys].map(k => saved.get(k)).find(Boolean));
-    return by ? speakers.find(([,seat]) => seat !== by)[1] : agent || partner;
+    return by ? speakers.find(([,seat]) => seat !== by)[1] : asked === BOTH ? partner : asked;
   }
 
   function origin(m) {
@@ -1236,7 +1331,7 @@ function makeReader() {
     }
     if (!list.childElementCount) list.append(el("p",{class:"hint"},"Your revisions and discussions will appear here."));
     pages.append(list,el("div",{class:"more-drafts"},
-      action("Change manuscript",() => manuscriptForm(true)), action("Edit a passage",()=>{ journal.close(); openPassage(); }),
+      action("Change manuscript",manuscriptForm),
       split.matches ? null : action("Leave manuscript",() => { journal.close(); close(); })));
   }
 
@@ -1251,7 +1346,7 @@ function makeReader() {
     for (const m of timeline()) {
       if (m.book.at !== scope.at && !scope.keys.includes(m.book.at) &&
           !scope.keys.some(k => m.book.keys.includes(k) || k in (m.revisions || {}))) continue;
-      const label = m.who === "system" ? (Object.keys(m.revisions || {}).length ? "Accepted" : "Kept original")
+      const label = m.who === "system" ? (m.hand ? "Edited by hand" : Object.keys(m.revisions || {}).length ? "Accepted" : "Kept original")
         : m.revisions ? (pending.get(m.book.at)?.id === m.id ? "Pending" : "Earlier suggestion") + " · " + speakerName(m)
         : speakerName(m);
       const heading = el("summary",{},el("span",{},el("strong",{},label),el("br"),origin(m) + " · " + clock(m.ts)));
@@ -1273,20 +1368,19 @@ function makeReader() {
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // Where the message box and its button sit while the chat is open.
+  // Where the message box and the logos in it sit while the chat is open.
   function dock() {
-    const button = [...document.querySelectorAll("#composer .buttons > *")].find(n => n.offsetWidth);
-    return {box:input.closest(".entry").getBoundingClientRect(), icon:(button.id === "book-model" ? button : button.querySelector("svg")).getBoundingClientRect(),
-      logo:button.id === "book-model", below:shell.getBoundingClientRect().bottom - $("scroll").getBoundingClientRect().bottom};
+    const button = $("who"), logo = !!button.offsetWidth, logos = [...(logo ? button : $("stop").parentElement).querySelectorAll("svg")];
+    return {box:input.closest(".entry").getBoundingClientRect(), icons:logos.filter(n => n.getClientRects().length).map(n => n.getBoundingClientRect()), logo, below:shell.getBoundingClientRect().bottom - $("scroll").getBoundingClientRect().bottom};
   }
 
-  // Prepare the change between text (0) and chat (1). The chosen logo carries the
-  // message box with it. Where the chat covers the text, it slides in like a sheet. It comes from the left, where
-  // the arrow points and where it stands on a wide screen.
-  function morph(chat, who, at, before) {
+  // Prepare the change between text (0) and chat (1). The logo of whoever answers carries the
+  // message box with it, and lands in its lower row. Where the chat covers the text, it slides in like a sheet. It comes
+  // from the left, where the arrow points and where it stands on a wide screen.
+  function morph(chat, at, before) {
     shell.style.setProperty("--below",chat.below + "px");
     shell.classList.add("sliding");
-    const [[seat],[other]] = speakers.toSorted((a,b) => (b[1] === who) - (a[1] === who));
+    const both = asked === BOTH, [[seat],[other]] = speakers.toSorted((a,b) => (b[1] === asked) - (a[1] === asked));
     const bar = $("composer").getBoundingClientRect(), disc = seat.getBoundingClientRect(), actions = $("book-actions");
     const review = !actions.hidden && !split.matches && actions.getBoundingClientRect();
     const place = r => ({left:r.left-bar.left + "px", top:r.top-bar.top + "px", width:r.width + "px", height:r.height + "px"});
@@ -1294,20 +1388,27 @@ function makeReader() {
     // Old controls are gone before new ones appear in the same place.
     const leaving = [{opacity:1},{opacity:0,offset:.5},{opacity:0}], arriving = [{opacity:0},{opacity:0,offset:.75},{opacity:1}];
     seat.classList.add("chosen");
+    if (both) other.classList.add("chosen");
+    const middle = r => [r.left+r.width/2,r.top+r.height/2];
+    const travel = node => {
+      const place = both && chat.icons.length > 1 ? speakers.findIndex(([n]) => n === node) : 0;
+      const [x,y] = middle(node.getBoundingClientRect()), [left,top] = middle(chat.icons[place] || chat.box);
+      return [node,{transform:"none", opacity:review ? 0 : 1}, // The review bar has no large logos.
+        {transform:"translate(" + (left-x) + "px," + (top-y) + "px)", opacity:chat.logo && !both && $("who").dataset.seat === asked ? 1 : 0}];
+    };
     const width = shell.clientWidth, steps = [
       [$("book-pill"),
-        {...place(rim), borderRadius:review ? "18px" : "27px", background:review ? "var(--card)" : "var(--paper)",
+        {...place(rim), borderRadius:review ? "18px" : "26px", background:review ? "var(--card)" : "var(--paper)",
           borderColor:review ? "var(--line)" : "transparent", boxShadow:"var(--float-shadow)"},
-        {...place(chat.box), borderRadius:"27px", background:"var(--card)", borderColor:"var(--line)", boxShadow:"0 0 0 transparent"}],
+        {...place(chat.box), borderRadius:"26px", background:"var(--card)", borderColor:"var(--line)", boxShadow:"0 0 0 transparent"}],
       [$("book-shade"),{opacity:0},{opacity:1}],
-      [seat,{transform:"none", opacity:review ? 0 : 1}, // The review bar has no large logos.
-        {transform:"translate(" + (chat.icon.left-disc.left) + "px," + (chat.icon.top-disc.top) + "px)", opacity:chat.logo ? 1 : 0}],
-      [other,...(review ? [{opacity:0},{opacity:0}] : leaving)],
+      travel(seat),
+      both ? travel(other) : [other,...(review ? [{opacity:0},{opacity:0}] : leaving)],
       [actions,...(split.matches && before?.width ? shifted(actions,before) : leaving)],
       [input,...arriving],
-      [$("stop").parentElement,...(agent ? arriving : leaving)],
+      [$("stop").parentElement,...(talking ? arriving : leaving)],
     ];
-    if (agent) steps.push([$("first-read"),...arriving],[$("book-line"),...arriving]);
+    if (talking) steps.push(...["first-read","reply-preview","book-line"].map(id => [$(id),...arriving]));
     if (paged.matches) {
       const move = (node, from, to) => steps.push([node,{transform:"translateX(" + from + "px)"},{transform:"translateX(" + to + "px)"}]);
       for (const node of [header,$("scroll")]) move(node,-width,0);
@@ -1326,7 +1427,7 @@ function makeReader() {
     const now = node.getBoundingClientRect(), base = getComputedStyle(node).transform.replace("none","");
     const away = {transform:"translate(" + (before.left+before.width/2 - now.left-now.width/2) + "px," +
       (before.bottom-now.bottom) + "px) " + base}, here = {transform:base || "none"};
-    return agent ? [away,here] : [here,away];
+    return talking ? [away,here] : [here,away];
   }
 
   function show(at) {
@@ -1366,9 +1467,9 @@ function makeReader() {
     if (!swipe.moving) {
       swipe.moving = true;
       if (swipe.opening) {
-        discuss(lastAgent,false);
+        discuss(true,false);
       }
-      morph(dock(),agent,swipe.opening ? 0 : 1);
+      morph(dock(),swipe.opening ? 0 : 1);
     }
     show(Math.max(0,Math.min(1,(swipe.opening ? 0 : 1) + dx/shell.clientWidth)));
   }
@@ -1376,7 +1477,7 @@ function makeReader() {
   function release(start, commit) {
     const chat = start.opening === commit;
     glide(chat ? 1 : 0, () => {
-      if (!chat) discuss(null,false);
+      if (!chat) discuss(false,false);
     });
   }
 
@@ -1389,12 +1490,12 @@ function makeReader() {
   for (const pane of [panel,$("scroll")]) {
     pane.addEventListener("touchstart", e => {
       if (swipe) return cancelSwipe();
-      if (motion || !active() || pane !== (agent ? $("scroll") : panel) || e.touches.length !== 1 ||
+      if (motion || !active() || pane !== (talking ? $("scroll") : panel) || e.touches.length !== 1 ||
           !$("model-panel").hidden || journal.open ||
           e.target.closest("button:not(.book-image),a,summary,input,textarea,select,pre,.table,.tex-preview,.book-wide.pan")) return;
       const {clientX:x,clientY:y,identifier} = e.touches[0];
       if (x < 24 || x > innerWidth-24) return;
-      swipe = {pane,opening:!agent,x,y,identifier,time:e.timeStamp,last:x,lastTime:e.timeStamp,speed:0};
+      swipe = {pane,opening:!talking,x,y,identifier,time:e.timeStamp,last:x,lastTime:e.timeStamp,speed:0};
     },{passive:true});
     pane.addEventListener("touchmove", e => {
       if (!swipe) return;
@@ -1422,11 +1523,16 @@ function makeReader() {
       const flick = start.speed > .35 && e.timeStamp-start.lastTime < 90;
       const commit = far > shell.clientWidth*.35 || (flick && far > 40);
       if (start.moving) release(start,commit);
-      else if (far > 56) discuss(agent ? null : lastAgent);
+      else if (far > 56) discuss(!talking);
     });
   }
 
   article.addEventListener("click", e => {
+    const number = e.target.closest(".book-number");
+    if (e.target.closest(".hand-acts")) return;
+    if (number) return edit(blocks.get(number.nextElementSibling.dataset.block));
+    if (e.target.closest(".by-hand")) return;
+    if (hand && hand.field.value === hand.shown) stopEditing(true);
     if (!getSelection().isCollapsed) return;
     const node = e.target.closest(".book-para"), comment = node && comments.at(e.clientX,e.clientY,node);
     if (comment) {
@@ -1439,10 +1545,9 @@ function makeReader() {
   const comments = makeComments({active,locate,paragraphs,visit,split,still,call,
     inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
     change:id => pending.get("comment:" + id),
-    // The message is about something else for now: a first read, or a change under review.
-    aside:() => firstRead || !!candidate(),
-    speakers:speakers.map(([,seat]) => seat), switchTo:seat => discuss(seat,false),
-    release() { firstRead = false; drawFirstRead(); choose(null); },
+    // The message is about something else for now: a first read, a plan, a debate, feedback or a change under review.
+    aside:() => firstRead || currentMode !== "ask" || !!using() || !!candidate(), ready,
+    release() { if (using()) quotes.delete(room.id); firstRead = false; currentMode = "ask"; drawComposer(); choose(null); },
     show(b, spot) {
       uncover();
       if (!spot) return go(b);
@@ -1472,16 +1577,8 @@ function makeReader() {
       if (input.value) grow();
     }
   }).observe(input);
-  $("chat-hide").onclick = () => active() ? discuss(null) : open(false);
-  $("chat-show").onclick = () => discuss(lastAgent);
-  document.addEventListener("pointerdown",event => {
-    if ($("book-switch") && !event.target.closest("#book-switch, #book-model")) unfold(false);
-  });
-  document.addEventListener("keydown",event => { if (event.key === "Escape") unfold(false); });
-  // Keep the phone keyboard as it is while switching.
-  document.querySelector(".buttons").addEventListener("mousedown",event => {
-    if (event.target.closest("#book-switch, #book-model")) event.preventDefault();
-  });
+  $("chat-hide").onclick = () => active() ? discuss(false) : open(false);
+  $("chat-show").onclick = () => discuss(true);
   $("book-index").onclick = index;
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;
@@ -1489,8 +1586,9 @@ function makeReader() {
   $("book-exit").onclick = () => close();
   for (const [button,seat] of speakers) {
     button.append(face(seat));
-    button.onclick = () => discuss(seat);
+    button.onclick = () => { ask(seat); discuss(true); };
   }
-  return {open,close,arrange,sync,review,composer,send,addRevision,answers,showDecisions,useFeedback,quoted,firstReader,comments,
-    section:() => typeset((following.heading || following).title || shortLabel(following)), ready:() => active() && !!agent && comments.attached().length > 0};
+  return {active,talking:() => talking,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,showDecisions,setWriter,quoted,firstReader,
+    uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
+    section:() => typeset((following.heading || following).title || shortLabel(following))};
 }

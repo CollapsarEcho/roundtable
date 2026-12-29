@@ -64,9 +64,21 @@ class AgentError(Exception):
     pass
 
 
+class UsagePaused(Exception):
+    """Claude limits how often its own usage page may be opened, and names the time when it opens again."""
+
+    def __init__(self, until):
+        super().__init__("Usage is available again at %s" % time.strftime("%H:%M", time.localtime(until)))
+        self.until = until
+
+
 def one_line(text, limit=160):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# Each model condenses its own memory when it gets long, as set in its own program. This takes a minute.
+COMPACTING = "Condensing its memory"
 
 
 class LocalAgent:
@@ -82,6 +94,7 @@ class Claude(LocalAgent):
 
     def __init__(self, binary="claude", model=None):
         self.binary, self.model = binary, model
+        self.usage_back = 0
 
     def command(self, cwd, session, readable=(), choice=None):
         cmd = [
@@ -90,13 +103,13 @@ class Claude(LocalAgent):
         ]
         choice = choice or {}
         cmd += ["--permission-mode", "dontAsk"]
-        if choice.get("paper"):
-            cmd += ["--no-session-persistence"]
-        if choice.get("paper") == "readback":
-            cmd += ["--tools", ""]
+        if choice.get("alone"):  # A new reader keeps nothing and looks nothing up.
+            cmd += ["--no-session-persistence", "--tools", ""]
         else:
-            cmd += ["--tools", "Read,Grep,Glob,WebSearch", "--allowedTools", "WebSearch",
-                    "--settings", json.dumps({"permissions": {"additionalDirectories": list(readable)}})]
+            folders, names = self.skills(cwd)
+            cmd += ["--tools", "Read,Grep,Glob,WebSearch,Skill",
+                    "--allowedTools", ",".join(["WebSearch", *("Skill(%s)" % name for name in names)]),
+                    "--settings", json.dumps({"permissions": {"additionalDirectories": [*readable, *folders]}})]
         if choice.get("model") or self.model:
             cmd += ["--model", choice.get("model") or self.model]
         if choice.get("effort"):
@@ -104,6 +117,18 @@ class Claude(LocalAgent):
         if session:
             cmd += ["--resume", session]
         return cmd
+
+    @staticmethod
+    def skills(cwd):
+        """The user's own skills and those of the project, with the files that belong to them. The tools stay read-only."""
+        home = Path(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"))
+        folders, names = [], []
+        for folder in (home / "skills", Path(cwd) / ".claude" / "skills"):
+            found = sorted(f.parent.name for f in folder.glob("*/SKILL.md") if re.fullmatch(r"[\w-]+", f.parent.name))
+            if found:
+                folders.append(str(folder))
+                names += found
+        return folders, list(dict.fromkeys(names))
 
     def parse(self, event, turn):
         kind = event.get("type")
@@ -114,6 +139,8 @@ class Claude(LocalAgent):
         if kind == "system" and event.get("model") and event["model"] != turn.model:
             turn.model = event["model"]
             turn.on_live({"model": turn.model})
+        if kind == "system" and event.get("status") == "compacting":
+            turn.step(COMPACTING)
         if kind == "stream_event":
             inner = event.get("event") or {}
             if inner.get("type") == "message_start":
@@ -143,11 +170,12 @@ class Claude(LocalAgent):
 
     @staticmethod
     def describe(name, data):
-        for field in ("command", "file_path", "notebook_path", "pattern", "query", "path"):
+        for field in ("command", "file_path", "notebook_path", "pattern", "query", "path", "skill"):
             if data.get(field):
                 verb = {
                     "Read": "Read", "Edit": "Edit", "Write": "Write", "NotebookEdit": "Edit",
                     "Bash": "Run", "Grep": "Search", "Glob": "Find files", "WebSearch": "Search web",
+                    "Skill": "Use skill",
                 }.get(name, name)
                 return verb + " " + one_line(data[field])
         return name
@@ -178,9 +206,11 @@ class Claude(LocalAgent):
         short, week = None, None
         try:
             method, config = self._login_status(path)
-            if usage and method in subscriptions:
+            if usage and method in subscriptions and time.time() >= self.usage_back:
                 try:
                     short, week = claude_usage(path, config, projects)
+                except UsagePaused as pause:
+                    self.usage_back = pause.until
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
                 # Opening /usage may have triggered a failed token refresh.
@@ -191,6 +221,8 @@ class Claude(LocalAgent):
         note = "API billing" if "api_key" in method else method
         if method in subscriptions:
             note = f"5h {remaining(short)} · 7d {remaining(week)} left" if usage else "Checking limits…"
+            if usage and time.time() < self.usage_back:
+                note = "Usage back at " + time.strftime("%H:%M", time.localtime(self.usage_back))
         return {"online": True, "note": note or "Signed in", "warn": ""}
 
 
@@ -234,7 +266,7 @@ class Codex(LocalAgent):
             cmd += ["--model", choice.get("model") or self.model]
         if choice.get("effort"):
             cmd += ["-c", 'model_reasoning_effort="%s"' % choice["effort"]]
-        if choice.get("paper"):
+        if choice.get("alone"):
             cmd += ["--ephemeral"]
         if session:
             cmd += ["resume", session]
@@ -252,6 +284,8 @@ class Codex(LocalAgent):
                     turn.step("Note: " + one_line(turn.final))
                 turn.final = (item.get("text") or "").strip()
                 turn.set_text(turn.final)
+            elif what == "context_compaction" and not done:
+                turn.step(COMPACTING)
             elif what == "command_execution" and not done:
                 turn.step("Run " + one_line(item.get("command", "")))
             elif what == "command_execution" and item.get("exit_code") not in (0, None):
@@ -292,8 +326,27 @@ class Codex(LocalAgent):
         return {"online": True, "note": note, "warn": ""}
 
 
+def bare_screen(data):
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\s+", "", data).lower()
+
+
+def usage_pause(text):
+    """The time after "rate limited until 10:45am", or None."""
+    found = re.search(r"ratelimiteduntil(\d{1,2})(?::(\d\d))?([ap]m)?", text)
+    if not found:
+        return None
+    hour, minute = int(found[1]), int(found[2] or 0)
+    if found[3]:
+        hour = hour % 12 + 12 * (found[3] == "pm")
+    now = time.localtime()
+    until = time.mktime((*now[:3], hour, minute, 0, 0, 0, -1))
+    if until < time.time() - 43200:
+        until += 86400  # Named in the evening for the next morning.
+    return max(until, time.time() + 60)
+
+
 def claude_windows(screen):
-    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\s+", "", screen).lower()
+    text = bare_screen(screen)
 
     def used(label):
         match = re.search(label + r"(?:(?!current|resets).){0,150}?(?<![\d.])(\d{1,3})%used", text)
@@ -336,6 +389,12 @@ def claude_usage(path, config, projects):
                     data.extend(chunk)
                     if len(data) > 2_000_000:
                         break
+                    # The page may say at once that there is nothing to show.
+                    screen = bare_screen(data.decode("utf-8", "ignore"))
+                    if until := usage_pause(screen):
+                        raise UsagePaused(until)
+                    if "rtoretry" in screen:
+                        return windows
                     # Resize to request a full repaint before parsing the terminal.
                     if not redraw and b"%" in data and (b"week" in data or b"session" in data):
                         # Wait for the progress animation to settle.
@@ -435,6 +494,7 @@ class Turn:
     def __init__(self, on_live, choice, defaults):
         self.on_live = on_live
         self.session = None
+        self.reading = None  # The manuscript on the table, if the author has it open.
         self.choice = dict(choice)
         self.model = choice.get("model") or defaults["model"]
         self.effort = choice.get("effort") or ("" if choice.get("model") else defaults["effort"])
@@ -569,7 +629,7 @@ def compact_history(messages, plans, budget=48000):
 
 
 def build_prompt(agent, project, board, messages, stage, first, extra="", seats=AGENTS, reads_files=True,
-                 references=()):
+                 references=(), work=None):
     nonce = secrets.token_hex(3)
     parts = []
     if first:
@@ -587,7 +647,7 @@ def build_prompt(agent, project, board, messages, stage, first, extra="", seats=
         parts.append("=== %s %s%s ===\n%s" % (nonce, author, note, message["text"]))
     if extra:
         parts.append(extra)
-    task = STAGES[stage].format(other=NAMES[other(agent, seats)])
+    task = work or STAGES[stage].format(other=NAMES[other(agent, seats)])
     task += ("\nUse $...$ for inline math and $$...$$ for display math without backticks. Be concise. "
              "Write in the language the user writes in, unless they ask for another. Ignore the language of automatic action messages.")
     if reads_files:
@@ -884,14 +944,6 @@ class Room:
             self.emit({"type": "busy", "busy": stage, "writing": self.writing, "candidate": self.candidate(),
                        "summary_card": self.summary_card()})
 
-    def paper_target(self, current, suggestion):
-        if not suggestion:
-            return current
-        ref = self.message(suggestion)
-        if ref.get("passage_id") != current["id"] or not ref.get("suggestion"):
-            raise UserError("Choose a complete revision of this version.")
-        return dict(current, text=ref["suggestion"])
-
     def registered(self):
         if str(self.project) not in self.app.config["projects"] or os.path.realpath(self.project) != str(self.project):
             raise UserError("Add this project again before reading a chapter.")
@@ -915,7 +967,7 @@ class Room:
                     self.app.choose_manuscript(self.project, body.get("paths"))
                 return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
             if action in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review"):
+                          "book-send", "book-review", "book-edit"):
                 self.registered()
                 if action == "book-comment":
                     return self.comment(body)
@@ -942,6 +994,10 @@ class Room:
                         return snapshot
                 with self.lock, self.drafts.lock:
                     messages = self.data["messages"]
+                    if action == "book-send" and not (body.get("comments") or body.get("change")):
+                        return self.send_comments(body)  # The words count, not the version of the draft on screen.
+                    if action == "book-edit":  # The words count here too. A model that is answering does not get in the way.
+                        return {"id": self.post("system", **manuscript.edit_paragraph(self.project, body, self.drafts))["id"]}
                     if body.get("draft") != self.drafts.version:
                         raise UserError("The shared draft changed. Check the latest version or reload the reader.")
                     if action == "book-copy":
@@ -961,83 +1017,9 @@ class Room:
                     if body.get("agent") not in self.app.seats:
                         raise UserError("Choose a reader.")
                     meta = manuscript.first_read(self.project, messages, body, self.drafts)
-                    return self.send(passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta)
-            if action == "chapter":
-                self.registered()
-                if not body.get("path"):
-                    return {"files": passage.sources(self.project), **manuscript.preview(self.project)}
-                text = passage.read(self.project, body["path"])
-                return {"text": text, "paragraphs": passage.paragraphs(text)}
-            with self.lock:
-                current = next((m for m in reversed(self.data["messages"]) if m.get("kind") == "passage"), None)
-                base = current and current["id"]
-                if body.get("base") != base or (not base and action != "new-passage"):
-                    raise UserError("The draft changed. Check the latest version first.")
-                if action == "copy-passage":
-                    if current["source"]:
-                        self.registered()
-                    return {"text": passage.handoff(self.project, self.message(current["root"]), current)}
-                if self.busy:
-                    raise UserError("Wait for this turn to finish.")
-                if action == "revise":
-                    stage, agent = body.get("stage"), body.get("agent")
-                    if not isinstance(stage, str) or stage not in passage.STAGES or agent not in self.app.seats:
-                        raise UserError("Choose an editor or reader.")
-                    quote, span = body.get("quote"), body.get("span")
-                    proposal = body.get("proposal")
-                    target = self.paper_target(current, proposal)
-                    prompt = body.get("text")
-                    if stage == "readback":
-                        prompt, quote, span = passage.FIRST_READ, None, None
-                    if quote:
-                        ref = self.message(quote)
-                        if (ref.get("passage_id") != base or ref.get("status", "ok") != "ok"
-                                or (ref.get("proposal") != proposal and ref["id"] != proposal)):
-                            raise UserError("Choose a comment on this version.")
-                    meta = dict(writing=stage, passage_id=base, version=current["version"])
-                    if proposal:
-                        meta["proposal"] = proposal
-                    if span is not None:
-                        if not (stage == "rewrite" and isinstance(span, list) and len(span) == 2
-                                and all(type(i) is int for i in span) and 0 <= span[0] < span[1] <= len(target["text"])
-                                and target["text"][span[0]:span[1]].strip()):
-                            raise UserError("Select text in the current draft.")
-                        meta["span"] = span
-                    return self.send(passage.check_text(prompt), "ask", [agent], 1, reply=meta, quote=quote)
-                if action == "new-passage":
-                    text = passage.check_text(body.get("text"))
-                    if body.get("path"):
-                        self.registered()
-                    src = passage.source(self.project, body)
-                    mid = root = uuid.uuid4().hex[:12]
-                    version = 1
-                elif action == "save-passage":
-                    if body.get("restore"):
-                        restore = self.message(body["restore"])
-                        if restore.get("kind") != "passage":
-                            raise UserError("Choose a saved draft in this chat.")
-                        current = next(m for m in reversed(self.data["messages"]) if m.get("root") == restore["root"])
-                        text = restore["text"]
-                    elif body.get("proposal"):
-                        text = self.paper_target(current, body["proposal"])["text"]
-                    else:
-                        text = passage.check_text(body.get("text"))
-                    if current["id"] == base and text == current["text"]:
-                        raise UserError("This draft has not changed.")
-                    src, root, version = current["source"], current["root"], current["version"] + 1
-                    mid = uuid.uuid4().hex[:12]
-                else:
-                    raise UserError("Unknown passage action.")
-                label = Path(src["path"]).stem if src else "Passage"
-                if src:
-                    label += " · ¶%d" % src["first"]
-                    if src["last"] != src["first"]:
-                        label += "–%d" % src["last"]
-                self.post("system", text, id=mid, kind="passage", root=root, source=src, version=version,
-                          label=label + " · v%d" % version)
-                if self.data["title"] == "New chat" and not self.data.get("named"):
-                    self.rename(label if src else one_line(text, 24))
-                return {"id": mid}
+                    reading = meta.pop("extra")
+                    return self.send(passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
+            raise UserError("Unknown action")
         except ValueError as exc:
             raise UserError(str(exc)) from exc
 
@@ -1079,26 +1061,66 @@ class Room:
                 self.app.keep_comments(self, kept)
 
     def send_comments(self, body):
-        agent, wanted = body.get("agent"), body.get("comments")
+        """A message while the manuscript is open, with or without comments."""
+        wanted, mode, quote = body.get("comments") or [], body.get("mode", "ask"), body.get("quote")
+        targets = [a for a in self.app.seats if a in (body.get("targets") or [body.get("agent")])]
         chosen = [c for c in self.app.comments.get(self.data["project"], []) if isinstance(wanted, list) and c["id"] in wanted]
-        if agent not in self.app.seats:
-            raise UserError("Choose an editor.")
+        if not targets or mode == "plan" and len(targets) != 1:
+            raise UserError("Choose who should answer.")
         if not isinstance(wanted, list) or len(chosen) != len(wanted) or any(c["state"] == "sent" for c in chosen):
             raise UserError("The comments changed. Check them before sending.")
         note = str(body.get("text") or "").strip()
         message = {k: body.get(k) for k in ("seen", "change")}
+        source = None
         if body.get("feedback"):  # Put an earlier reply into the text.
             source = self.message(body["feedback"])
-            if source["who"] not in self.app.seats or not source.get("book") or source.get("status") != "ok":
+            if source["who"] not in self.app.seats or source.get("status") != "ok":
                 raise UserError("Choose a reply in this chat.")
             message["feedback"], note = source["text"], note or "Revise the text using this feedback."
         if not chosen and not note:
             raise UserError("Write something first")
-        reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note))
-        if not note:
-            reply["bare"] = True  # The chat shows only the comments.
-        self.send(passage.check_text(note or "Please address these comments."), "ask", [agent], 1, reply=reply)
+        edits = bool(chosen or body.get("change") or body.get("feedback"))
+        if edits and (len(targets) != 1 or mode != "ask"):
+            raise UserError("Choose one of them to change the text.")
+        reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note),
+                                 attach=not all(self.app.agents[a].reads_files for a in targets))
+        reading, note = reply.pop("extra"), passage.check_text(note or "Please address these comments.")
+        if self.busy and not edits:
+            return self.send(note, mode, targets, 1, quote=quote, seen=body["seen"])
+        if len(targets) > 1 or mode != "ask":  # They discuss the text. One of them can change it afterwards.
+            return self.send(note, mode, targets, body.get("rounds", 1), quote=quote, seen=body["seen"], reading=reading)
+        if not body.get("text"):
+            reply["bare"] = bool(chosen or source)  # The chat shows only the comments, or the reply to use.
+        if source:
+            reply["uses"] = source["id"]
+        self.send(note, "ask", targets, 1, reply={k: v for k, v in reply.items() if v is not False}, quote=quote, reading=reading)
         self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="") for c in chosen})
+
+    def look(self, request, agents):
+        """The manuscript as it is when a message that was added during a turn gets its answer."""
+        if not request.get("seen"):
+            return None
+        try:
+            with self.drafts.lock:
+                return comments.prepare(self.project, [], self.drafts, dict(seen=request["seen"], text=request["text"]),
+                                        attach=not all(self.app.agents[a].reads_files for a in agents))
+        except (OSError, ValueError):
+            return None  # Answer without it.
+
+    def table(self, pages):
+        """Lay the working draft out as files that both models can read. The project itself stays as it is."""
+        folder = self.app.home / "table" / hashlib.sha256(self.data["project"].encode()).hexdigest()[:16]
+        for path, page in pages.items():
+            target = folder / path
+            if ".." in target.parts:
+                continue
+            if not target.is_file() or target.read_text("utf-8") != page:
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                write_text(target, page, 0o600)
+        for old in folder.rglob("*.tex"):
+            if old.relative_to(folder).as_posix() not in pages:
+                old.unlink(missing_ok=True)
+        return folder
 
     def review_comments(self, body):
         """Decide on the change for one comment, or on several in a row."""
@@ -1121,7 +1143,7 @@ class Room:
         return {"done": done}
 
     # -- Entry points
-    def send(self, text, mode, targets, rounds, *, reply=None, quote=None):
+    def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None):
         if mode not in ("ask", "plan", "debate"):
             raise UserError("Unknown discussion mode.")
         text = text.strip()
@@ -1134,10 +1156,9 @@ class Room:
                 raise UserError("The project folder is missing: %s" % self.project)
             if self.busy and self.stop_flag.is_set():
                 raise UserError("Still stopping. Send your message when this finishes.")
-            if self.busy and (reply or mode != "ask" or self.writing):
+            if self.busy and (reply or mode != "ask"):
                 raise UserError("Wait for the current discussion to finish.")
-            fields = dict(reply or {})
-            extra = fields.pop("extra", None)  # Book source snapshot belongs only to the in-flight turn.
+            fields = dict(reply or {}, **({"seen": seen} if seen else {}))
             if quote is not None:
                 origin = self.message(quote)
                 if (origin.get("review_of") or origin.get("task_id") or origin.get("change")
@@ -1146,8 +1167,7 @@ class Room:
                     raise UserError("Choose a message, card or report in this chat.")
                 fields["quote"] = quote
             if self.busy:
-                if re.search(r"[@＠](?:gpt|codex|%s|all|全体|所有人)" % self.app.seats[0], text, re.I):
-                    fields["aside_targets"] = targets
+                fields["aside_targets"] = targets
                 self.post("user", text, aside=True, **fields)
                 return
             rename = self.data["title"] == "New chat" and not self.data.get("named")
@@ -1160,7 +1180,7 @@ class Room:
             self.writing = bool(fields.get("writing"))
             self.input_upto = len(self.data["messages"])
             self.set_busy("Getting ready")
-            self.worker = threading.Thread(target=self._work, args=(mode, targets, rounds, reply or {}), daemon=True)
+            self.worker = threading.Thread(target=self._work, args=(mode, targets, rounds, reply or {}, reading), daemon=True)
             self.worker.start()
 
     def respond(self, message_id, selection, comment):
@@ -1236,23 +1256,20 @@ class Room:
             self.stop_flag.set()
             self.set_busy("Stopping")
 
-    def _work(self, mode, targets, rounds, reply):
+    def _work(self, mode, targets, rounds, reply, reading=None):
         try:
-            if reply.get("writing"):
-                self._round(targets, reply["writing"], upto=self.input_upto, **reply)
-                return
             who = list(self.app.seats) if mode != "ask" else targets
-            stage = "paired_answer" if len(who) > 1 else "answer"
-            if mode == "debate":
-                stage = "independent"
+            if reply.get("writing") == "readback":
+                self._round(targets, "readback", upto=self.input_upto, reading=reading, **reply)
+            elif mode == "debate":
                 if reply.get("refresh_summary"):
                     self._summarize(self.message(reply["refresh_summary"]))
                 else:
-                    self._debate(rounds)
+                    self._debate(rounds, reading)
             elif mode == "plan":
-                self._plan(targets[0], reply)
+                self._plan(targets[0], reply, reading)
             else:
-                self._round(who, stage, upto=self.input_upto)
+                self._answer(who, self.input_upto, reading, reply)
             # Answer any interjection that arrived during the final turn.
             while True:
                 # The last check and handoff to an idle room are one decision.
@@ -1262,13 +1279,15 @@ class Room:
                         self._finish()
                         return
                     upto = len(self.data["messages"])
-                    if mode == "ask":
-                        requested = {a for m in pending for a in m.get("aside_targets", [])} or who
-                        who = [a for a in self.app.seats if a in requested]
-                        stage = "paired_answer" if len(who) > 1 else "answer"
-                answers = self._round(who, stage, upto=upto)
-                if mode == "debate" and len(answers) == 2:
-                    self._summarize()
+                if mode == "debate":
+                    if len(self._round(who, "independent", upto=upto)) == 2:
+                        self._summarize()
+                    continue
+                if mode == "ask":
+                    requested = {a for m in pending for a in m.get("aside_targets", [])} or who
+                    who = [a for a in self.app.seats if a in requested]
+                turn = self.look(pending[-1], who) or {}
+                self._answer(who, upto, turn.pop("extra", None), turn)
         except Stopped:
             pass
         except UserError as exc:
@@ -1298,8 +1317,15 @@ class Room:
         return [m for m in self.data["messages"][self.input_upto:] if m.get("aside")]
 
     # -- Workflow
-    def _debate(self, rounds):
-        ok = self._round(self.app.seats, "independent")
+    def _answer(self, who, upto, reading, reply):
+        """One of them can also change an open manuscript. Two answer independently and only discuss it."""
+        if reading and len(who) == 1 and reply.get("writing"):
+            self._round(who, "rewrite", upto=upto, reading=reading, **reply)
+        else:
+            self._round(who, "paired_answer" if len(who) > 1 else "answer", upto=upto, reading=reading)
+
+    def _debate(self, rounds, reading=None):
+        ok = self._round(self.app.seats, "independent", reading=reading)
         for number in range(rounds):
             if len(ok) != 2:
                 break
@@ -1320,7 +1346,7 @@ class Room:
             extra = self.revision_context(previous, "Previous summary") if previous else ""
         self._round([self.app.seats[turn % 2]], "summary", extra=extra, upto=upto)
 
-    def _round(self, agents, stage, number=0, extra="", *, upto=None, **meta):
+    def _round(self, agents, stage, number=0, extra="", *, upto=None, reading=None, **meta):
         """Collect successful replies from participants answering independently in parallel."""
         if self.stop_flag.is_set():
             raise Stopped()
@@ -1344,6 +1370,7 @@ class Room:
                 # The live label, invocation and saved reply share one selection for this turn.
                 choice = self.data.get("choices", {}).get(agent) or {}
                 turn = turns[agent] = Turn(lambda change, a=agent: self._live(a, change), choice, defaults[agent])
+                turn.reading = reading
                 self.live[agent] = {"group": group, "label": label, "stage": stage, "text": "", "steps": [],
                                     "started": time.time(), "model": turn.model, "effort": turn.effort}
             self.emit({"type": "live", "all": self.live})
@@ -1365,11 +1392,14 @@ class Room:
         start = source.get("draft_upto", source.get("summary_upto"))
         if start is None:
             start = messages.index(source) + 1
-        for m in messages[start:]:
+        for i, m in enumerate(messages[start:], start):
+            if m.get("writing") and (m.get("comments") or m.get("follows") or m["writing"] == "readback"
+                                     or any(a.get("proposals") for a in messages[i+1:i+2])):
+                continue
             if m.get("report_for"):
                 if not source.get("base_plan") or source["base_plan"] == m["report_for"]:
                     yield m
-            elif m["who"] == "user" and not (m.get("plan") or m.get("retry") or m.get("refresh_summary") or m.get("writing")):
+            elif m["who"] == "user" and not (m.get("plan") or m.get("retry") or m.get("refresh_summary")):
                 # Starting a draft is not new feedback on its own summary. A failed start can be retried.
                 if m.get("summary_of") != source["id"]:
                     yield m
@@ -1426,7 +1456,7 @@ class Room:
         changes = "Review the following user updates in chronological order for context.\n" + "\n".join(notes[-6:]) + "\n" if notes else ""
         return changes + label + " (reference only)\n" + source["text"]
 
-    def _plan(self, author, reply):
+    def _plan(self, author, reply, reading=None):
         # A requested revision keeps its original lineage. A new /plan is independent.
         meta = {k: reply[k] for k in ("base_plan", "reason", "summary_of") if reply.get(k)}
         if reply.get("retry"):
@@ -1441,7 +1471,7 @@ class Room:
             source = "Approved plan to update (reference only)\n" + self.message(base["message"])["text"]
         elif reply.get("summary_of"):
             source = "Debate summary (reference only)\n" + self.message(reply["summary_of"])["text"]
-        drafts = self._round([author], "final" if revision else "draft", extra=source, **meta)
+        drafts = self._round([author], "final" if revision else "draft", extra=source, reading=reading, **meta)
         if not drafts:
             return
         draft = drafts[author]
@@ -1606,16 +1636,16 @@ class Room:
             sys.stderr.write("Roundtable internal error: %r\n" % exc)
             status, text = "error", "Internal error: %r" % exc
         with self.lock:
-            if stage not in passage.STAGES:
+            if stage != "readback":
                 if turn.session:
                     self.data["sessions"][agent] = turn.session
                 self.data["failed"][agent] = status == "error"
                 if status == "ok":
                     self.data["seen"][agent] = upto
-            elif status == "ok" and comments.ours(meta):
-                text, changes, outcome = comments.revision(text, extra)
+            if status == "ok" and stage == "rewrite":
+                text, changes, outcome = comments.revision(text, turn.reading)
                 text = text or "The changes are ready to review."
-                meta = dict(meta, answers=outcome)
+                meta = dict(meta, answers=outcome, joined=True)
                 if changes:
                     meta["proposals"] = changes
                     meta["book"] = dict(meta["book"], keys=list(dict.fromkeys(k for c in changes for k in c["book"]["keys"])))
@@ -1626,12 +1656,6 @@ class Room:
                                     dict(state="changed") if o["id"] in waiting else
                                     dict(state="open", note=o["note"]) if o.get("note") else None
                                     for o in outcome if "id" in o})
-            elif status == "ok" and stage == "rewrite":
-                current = self.paper_target(self.message(meta["passage_id"]), meta.get("proposal"))
-                replacement = passage.suggestion(text, current["text"], meta.get("span"))
-                if replacement:
-                    meta["suggestion"] = replacement
-                    text = text.rsplit("```passage", 1)[0].strip() or "The revision is ready to compare."
             self.live.pop(agent, None)
             if text or status == "error" or meta.get("review_of"):
                 question = None
@@ -1640,7 +1664,7 @@ class Room:
                 message = self.post(agent, text, group=group, label=label, stage=stage, status=status, steps=turn.steps,
                                     **({"question": question} if question else {}),
                                     model=turn.model, effort=turn.effort,
-                                    secs=round(time.time() - started), **{k: v for k, v in meta.items() if k != "comments"})
+                                    secs=round(time.time() - started), **{k: v for k, v in meta.items() if k not in ("comments", "uses")})
                 if status == "ok":
                     results[agent] = message
             self.emit({"type": "live", "all": self.live})
@@ -1652,6 +1676,23 @@ class Room:
         if q := message.get("question"):
             choices = "\n".join("%d. %s" % pair for pair in enumerate(q["options"], 1))
             return dict(message, text=("%s\n%s\n%s" % (message["text"], q["question"], choices)).strip())
+        if message.get("kind") == "passage" or message.get("passage_id") or message.get("writing") in ("join", "split", "delete"):
+            return None  # Kinds of work that earlier versions had.
+        if message.get("book") and message["who"] == "system":  # What the author decided about a change.
+            if message.get("hand"):
+                return dict(message, kind="history", text="The author edited %s by hand. The working draft has the new words." % message["book"]["label"])
+            if not message.get("proposal"):
+                return None
+            change = next((p for m in self.data["messages"] for p in [m, *m.get("proposals", [])] if p["id"] == message["proposal"]), {})
+            return dict(message, kind="history", text="The author %s this change: %s%s" % (
+                "accepted" if message.get("revisions") else "turned down", message["book"]["label"],
+                " · " + comments.one(change["asked"], 300) if change.get("asked") else ""))
+        if message.get("writing") == "readback":
+            return None if message["who"] == "user" else dict(message, kind="history", text=(
+                "%s read %s for the first time, without this discussion, and said:\n%s" % (
+                    NAMES[message["who"]], message["book"]["label"], message["text"])))
+        if message.get("comments") or message.get("proposals"):
+            return dict(message, text=comments.said(message))
         if message["who"] != "system" or message.get("closed_for"):
             return message
         if message.get("kind") != "report":
@@ -1697,43 +1738,22 @@ class Room:
         def stopped():
             return self.stop_flag.is_set() or self.app.closing.is_set()
 
-        cwd, references, readable = self.project, [], []
-        if provider.reads_files and stage != "readback":
+        cwd, references, readable, reading = self.project, [], [], turn.reading
+        if stage == "readback":
+            # A new reader every time, who does not know what the author wants to say.
+            prompt = passage.first_read(reading["text"], NAMES[agent], self.author_in_chinese(self.data["messages"][:upto]))
+            with tempfile.TemporaryDirectory(prefix="roundtable-reader-") as empty:
+                return run_turn(provider, Path(empty), prompt, None, turn, register, stopped, [], dict(turn.choice, alone=True))
+        work = folder = None
+        if provider.reads_files:
             references = self.app.reference_projects(cwd)
             readable = [os.path.realpath(str(self.board)), *references]
-
-        if stage in passage.STAGES:
-            # Never resume a reader who already knows the author's intent. Keep the
-            # main chat's provider sessions and replay cursors completely separate.
-            with self.lock:
-                messages = self.data["messages"][:upto]
-                request = messages[-1]
-                if not request.get("book"):
-                    current = self.paper_target(self.message(request["passage_id"]), request.get("proposal"))
-            source = request.get("book")
-            if comments.ours(request):
-                prompt = comments.prompt(messages, request, extra, NAMES, agent)
-            elif source:
-                prompt = passage.prompt([], extra, request, NAMES[agent], self.author_in_chinese(messages))
-            else:
-                source = current.get("source") or {}
-                prompt = passage.prompt(messages, current, request, NAMES[agent], self.author_in_chinese(messages))
-            choice = dict(turn.choice, paper=stage)
-            if stage != "readback" and provider.reads_files:
-                if str(cwd) not in self.app.config["projects"] or os.path.realpath(cwd) != str(cwd):
-                    raise AgentError("Add this project again before reading project files.")
-                context = {"Current project":str(cwd), "Board directory":readable[0], "Read-only references for this turn":references}
-                if source.get("path"):
-                    context["Current chapter file"] = source["path"]
-                prompt = ("You can read project files to review this manuscript. Follow the project's AGENTS.md, CLAUDE.md "
-                          "and writing conventions. Edits stay in the text given below. Check other paragraphs, chapters, references, "
-                          "terminology and related projects when useful. Look up accessible material before asking the author to paste it. "
-                          "Use the current Roundtable draft as the baseline. The disk copy may be older. Do not modify files or execute "
-                          "project tasks. Use this turn's tools and access list even if older messages report access failures."
-                          "\n" + json.dumps(context, ensure_ascii=False) + "\n" + prompt)
-                return run_turn(provider, cwd, prompt, None, turn, register, stopped, readable, choice)
-            with tempfile.TemporaryDirectory(prefix="roundtable-reader-") as empty:
-                return run_turn(provider, Path(empty), prompt, None, turn, register, stopped, [], choice)
+        if reading:
+            if provider.reads_files:
+                folder = os.path.realpath(self.table(reading["pages"]))
+                readable.append(folder)
+            extra = "\n\n".join(filter(None, [comments.material(reading, folder), extra]))
+            work = comments.task(reading, folder) if stage == "rewrite" else None
 
         for attempt in (1, 2):
             with self.lock:
@@ -1741,13 +1761,15 @@ class Room:
                 start = self.data["seen"][agent] if session else 0
                 news = []
                 for message in self.data["messages"][start:upto]:
-                    if message.get("writing"):
-                        continue
                     if extra and message.get("stage") in (*PLAN_STAGES, "summary") and extra.endswith("\n" + message["text"]):
                         continue  # included in full at the end of the prompt
                     m = self.history_message(message)
-                    if not m or (session and m["who"] == agent and m.get("stage") != "execute"):
+                    # Earlier answers about the manuscript came from a separate session, so this one does not know them.
+                    known = session and (not message.get("writing") or message.get("joined"))
+                    if not m or (known and m["who"] == agent and m.get("stage") != "execute"):
                         continue
+                    if reading and message.get("comments") and message is self.data["messages"][upto-1]:
+                        m = message  # The task quotes its comments in full.
                     if m["who"] == "system" and len(m["text"]) > 12000:
                         m = dict(m, text=m["text"][:12000] + "\n[Excerpt. The full report is available in Roundtable.]")
                     news.append(m)
@@ -1773,7 +1795,7 @@ class Room:
                     index.append(journal.label(p) + (" · " + p["file"] if provider.reads_files else ""))
                 news = [dict(who="system", kind="history", text="\n".join(index)), *news]
             prompt = build_prompt(agent, self.project, self.board, news, stage, first=start == 0, extra=extra,
-                                  seats=self.app.seats, reads_files=provider.reads_files, references=references)
+                                  seats=self.app.seats, reads_files=provider.reads_files, references=references, work=work)
 
             try:
                 return run_turn(provider, cwd, prompt, session, turn, register, stopped, readable, turn.choice)
@@ -2394,9 +2416,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.app.check_agents(force=bool(body.get("force")), agent=body.get("agent"))
         if len(parts) == 4 and parts[:2] == ["api", "threads"]:
             room, action = self.room(parts[2]), parts[3]
-            if action in ("chapter", "new-passage", "save-passage", "revise", "copy-passage", "book-files", "book-source",
+            if action in ("book-files", "book-source",
                           "book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review"):
+                          "book-send", "book-review", "book-edit"):
                 return room.paper(action, body)
             if action == "send":
                 mode = body.get("mode")

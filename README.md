@@ -21,7 +21,7 @@ To pair GPT with Gemini, replace `claude` with `gemini` and enter your Gemini AP
 ## Review a paper
 
 1. Type `/revise` and choose your manuscript if prompted.
-2. Select any words and write a comment. Add as many as you like, then open the chat with Claude or GPT and send them together. You can also just ask, for example *“Where does the argument become hard to follow?”*
+2. Select any words and write a comment. Add as many as you like, then open the chat and send them together to Claude or GPT. You can also just ask, for example *“Where does the argument become hard to follow?”*
 3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
 4. Choose **Drafts → Copy accepted edits**. Paste the instructions into your project agent to update the files and compile the PDF.
 

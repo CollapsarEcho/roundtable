@@ -73,7 +73,8 @@ function placeFloats() {
     top = bar.getBoundingClientRect().top;
     bottom = (usingText ? body : $("composer")).getBoundingClientRect().bottom;
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
-  } else if (currentMode === "book") foot = Math.max(76,$("book-actions").offsetHeight + 26);
+  } else if (book.active()) foot = Math.max(76,$("book-actions").offsetHeight + 26);
+  else foot = $("composer").offsetHeight + 24;
   const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) set(box,name,value);
   set(note,"--at",(left+right)/2);
@@ -96,7 +97,7 @@ addEventListener("resize", placeFloats);
 function inline(text) {
   const out = document.createDocumentFragment();
   const pattern = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()，。；、）]+)|(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g;
-  const manuscript = currentMode === "book" || currentMode === "revise";
+  const manuscript = !!room?.has_book;
   const plain = s => manuscript && s.includes("\\") ? notation.parts(s) : [s];
   let last = 0;
   const tokens = new RegExp(pattern.source + "|(" + notation.formula.source + ")" +
@@ -428,7 +429,9 @@ async function checkAgent(item, force = false) {
     const agents = await request;
     if (item.request === request) overview.agents[key] = agents[key];
   } catch (error) {
-    if (force) toast(NAMES[key] + " · " + error.message);
+    // A phone drops a long request when the page leaves the screen. That says nothing about the connection.
+    const reached = !error.status && await refresh().then(() => true,() => false);
+    if (force) toast(NAMES[key] + " · " + (reached ? "The check was interrupted. Tap the logo to try again." : error.message));
   } finally {
     if (item.request === request) {
       item.request = null;
@@ -493,24 +496,26 @@ function resetSide() {
   // Move the button only across breakpoints to preserve its activity indicator.
   if (narrow.matches) document.querySelector(".top").prepend($("menu"));
   else document.querySelector(".side-head").append($("menu"));
-  if (currentMode === "book") book.arrange();
+  book.arrange();
   showSide(!narrow.matches && !localFlag("folded"));
 }
 
 /* ---------- Chat ---------- */
 
+// The list of plans is on screen. Other pages use the same window.
+const plansOpen = () => journal.open && !selectedPlan && $("journal-title").textContent === "Plans";
+
 // Open the first pending decision, one specific message, or the first manuscript change.
 function land(target) {
   if (target === "changes") return book.review();
-  if (currentMode === "book") book.close();
-  if ($("paper").classList.contains("reading")) setReading(false);
+  book.talk();
   const card = target === true ? $("log").querySelector(".decision:not(.optional)") : $("message-" + target);
   if (!card) return;
   stick = false;
   card.scrollIntoView({ block: "center" });
 }
 
-function openThread(id, pending = false) {
+function openThread(id, pending = false, how = "chosen") {
   closeDrawer();
   if (pending && room?.id === id) return land(pending);
   if (events) events.close();
@@ -521,11 +526,6 @@ function openThread(id, pending = false) {
     else drafts.delete(room.id);
   }
   room = null;
-  activeProposal = paperSpan = openingPassage = null;
-  $("paper").classList.remove("reading");
-  $("paper-expand").setAttribute("aria-pressed","false");
-  $("paper-expand").setAttribute("aria-label","Expand passage");
-  $("paper").hidden = true;
   $("log").replaceChildren();
   $("composer").hidden = $("plans").hidden = $("empty").hidden = true;
   $("send").disabled = true;
@@ -538,7 +538,7 @@ function openThread(id, pending = false) {
     if (events !== stream) return;
     const event = JSON.parse(data);
     if (event.type === "snapshot" ? event.room.id !== id : room?.id !== id) return;
-    receive(event, pending);
+    receive(event, pending, how);
     if (pending && event.type === "snapshot") {
       const target = pending;
       pending = false;
@@ -565,47 +565,23 @@ function syncCards(event) {
   }
 }
 
-function receive(event, landing = false) {
+function receive(event, landing = false, how) {
   if (event.type === "snapshot") {
     const fresh = !room || room.id !== event.room.id;
     const previousPage = selectedPlan;
-    const previousBase = passageBase()?.id;
     room = event.room;
-    if (currentMode !== "book" && journal.open && fallback.hidden && !pages.querySelector("textarea")) {
-      if (previousPage && room.plans[previousPage]) viewPlan(room.plans[previousPage]);
+    if (previousPage && room.plans[previousPage] ? fallback.hidden && !pages.querySelector("textarea") : plansOpen()) {
+      if (previousPage) viewPlan(room.plans[previousPage]);
       else plansMenu();
     }
     if (fresh) {
       stick = true;
-      currentMode = passageBase() && localFlag("revise-" + room.id) ? "revise" : "ask";
-      $("paper-role").selectedIndex = 0;
-      $("sheet").hidden = false;
+      currentMode = "ask";
+      asked = lastAsked();
       hidePicker();
       showModels(false);
     }
-    if (openingPassage && openingPassage === passageBase()?.id) {
-      openingPassage = null;
-      openPassage();
-    } else if (currentMode === "book") {
-      book.sync();
-    } else if (currentMode === "revise") {
-      // Reconnecting on the same draft must not drop a selection or a preview.
-      if (fresh || previousBase !== passageBase()?.id) {
-        if (!fresh) quotes.delete(room.id);
-        drawPassage();
-        if (fresh && room.has_book) {
-          // A restored excerpt skipped the chapter picker that normally loads these.
-          const stream = events;
-          paperApi("chapter").then(data => {
-            if (stream !== events || currentMode !== "revise") return;
-            notation.configure(data);
-            if (!paperSpan && getSelection().isCollapsed)
-              drawPassage(activeProposal,!$("paper-text").classList.contains("selectable"));
-          }).catch(() => {}); // The saved text stays readable without project access.
-        }
-      }
-      $("paper").querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
-    }
+    if (book.active()) book.sync();
     drawRoom();
     drawSide();
     if (!fresh) refresh().catch(() => {});
@@ -614,40 +590,24 @@ function receive(event, landing = false) {
       $("send").disabled = sending.has(room.id);
       grow();
       if (landing) return;
-      if (room.has_book && localFlag("book-" + room.id)) book.open();
+      if (room.has_book && localFlag("book-" + room.id)) book.open(true, $("text").value ? "typed" : how);
       else $("text").focus();
     }
   } else if (event.type === "comments") {
     room.comments = event.comments;
-    if (currentMode === "book") book.comments.draw();
+    if (book.active()) book.comments.draw();
   } else if (event.type === "draft") {
     room.draft_version = event.version;
-    if (currentMode === "book") book.sync();
+    if (book.active()) book.sync();
     refreshSide();
   } else if (event.type === "message") {
     if (room.messages.some(m => m.id === event.message.id)) return;
     room.messages.push(event.message);
-    if (event.message.kind === "passage") {
-      if (event.message.id === openingPassage) {
-        openingPassage = null;
-        openPassage();
-      } else if (currentMode === "revise") {
-        quotes.delete(room.id);
-        drawPassage();
-        drawComposer();
-      }
-      refresh().catch(() => {});
-    } else if (currentMode === "revise" && event.message.suggestion) {
-      $("sheet").hidden = false;
-      drawPassage(event.message);
-    }
     if (event.message.closed_for) refresh().catch(() => {});
     if (event.message.report_for || event.message.plan) {
       refresh().catch(() => {});
-      if (currentMode !== "book" && journal.open && !pages.querySelector("textarea")) {
-        if (!selectedPlan) plansMenu();
-        else if (selectedPlan === event.message.report_for) viewPlan(room.plans[selectedPlan]);
-      }
+      if (plansOpen()) plansMenu();
+      else if (selectedPlan && selectedPlan === event.message.report_for && !pages.querySelector("textarea")) viewPlan(room.plans[selectedPlan]);
     }
     appendMessage(event.message);
     syncCards(event);
@@ -675,6 +635,7 @@ function receive(event, landing = false) {
   } else if (event.type === "choices") {
     room.choices = event.choices;
     drawModels();
+    drawEmpty();
   } else if (event.type === "title") {
     room.title = event.title;
     $("title").textContent = room.title;
@@ -683,10 +644,10 @@ function receive(event, landing = false) {
   } else if (event.type === "busy") {
     const flipped = !room.busy !== !event.busy;
     room.busy = event.busy;
-    room.writing = event.writing;
     syncCards(event);
     drawComposer();
     if (flipped) {
+      if (book.active()) book.comments.draw();
       document.querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
       refresh().catch(() => {});
     }
@@ -708,7 +669,7 @@ function receive(event, landing = false) {
 /* Rename in place. Enter or blur saves the title. Escape cancels. */
 function chatMenu(open) {
   $("chat-menu").hidden = !open;
-  $("chat-leave").hidden = currentMode !== "book";
+  $("chat-leave").hidden = !book.active();
   $("title").setAttribute("aria-expanded",String(!!open));
 }
 
@@ -739,20 +700,28 @@ function drawRoom() {
   $("title").textContent = room.title;
   document.title = room.title + " · Roundtable";
   drawPlans();
-  if (currentMode !== "book") book.arrange();
+  book.arrange();
   $("composer").hidden = false;
   drawLog();
   drawComposer();
   drawModels();
 }
 
+// The line above an answer, before there is one. It shows what the first answer will use.
+function seatLine(who) {
+  const { model, effort } = overview.options[who], chosen = room.choices[who] || {};
+  return el("button", { type:"button", class:who, title:NAMES[who] + " · Model & effort", "aria-controls":"model-panel", onclick:() => showModels(true,who) },
+    face(who), speakerTag({ who, model:chosen.model || model, effort:chosen.effort || (chosen.model ? "" : effort) }));
+}
+
 function drawEmpty() {
   const box = $("empty");
-  box.hidden = currentMode === "book" || !!room?.messages.some(m => !m.book);
+  box.hidden = !!room?.messages.some(m => !m.hand);
   if (box.hidden) return;
   if (room) {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
-      el("p", {}, "Type / for commands or @ to mention someone."));
+      el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to mention someone."),
+      overview.options ? el("div", { class: "seats" }, ...everyone.map(seatLine)) : null);
   } else if (overview.projects.length) {
     const project = overview.projects.find((p) => p.exists);
     box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"),
@@ -1134,8 +1103,12 @@ const rec = (caption, text) => el("details", { class:"reference" }, el("summary"
 const reviewNote = m => rec("Review · " + speakerName(m), m.text || "Review stopped.");
 const projectReports = new Map();
 
-function showPage(title, id = null) {
+// A page that starts with typing comes down from the top on a phone. There its field stays clear of the keyboard.
+function showPage(title, id = null, typing = false) {
   page++;
+  if (journal.open && sheet.matches && typing !== journal.classList.contains("down") && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    journal.animate({translate:["0 " + (typing ? -100 : 100) + "%","none"]},{duration:320,easing:"cubic-bezier(.32,.72,0,1)"});
+  journal.classList.toggle("down",typing);
   selectedPlan = id;
   $("journal-title").textContent = title;
   $("journal-back").hidden = !id;
@@ -1190,7 +1163,6 @@ function plansMenu(shortcut = false) {
   const active = currentPlans();
   if (shortcut && active.length === 1) return viewPlan(active[0]);
   showPage("Plans");
-  if (!active.length) pages.append(el("p",{class:"hint"}, "Use /plan to draft a proposal, then approve it here in the chat."));
   for (const p of active) {
     const ts = p.ts || room.messages.find(m => m.plan === p.id)?.ts;
     const reports = reportsFor(p);
@@ -1239,7 +1211,7 @@ async function viewPlan(plan) {
 }
 
 function editEntry(plan, updating, report = null) {
-  const request = showPage(updating ? "Update plan" : "Add report",plan.id);
+  const request = showPage(updating ? "Update plan" : "Add report",plan.id,true);
   const key = room.id + "/" + plan.id + "/" + updating + "/" + (report?.id || "");
   const text = el("textarea", { class:"feedback", rows:updating ? 4 : 8, maxLength: updating ? 2000 : 100000,
     placeholder:updating ? "What changed, and why?" : "Paste results, evidence or a project report path",
@@ -1271,7 +1243,7 @@ function editEntry(plan, updating, report = null) {
 
 $("plans").onclick = () => plansMenu(true);
 $("journal-close").onclick = () => journal.close();
-/* A click outside closes a dialog. On phones it is a sheet that can also be pulled down.
+/* A click outside closes a dialog. On phones it is a sheet that can also be pulled back to its edge.
    Neither works once something has been typed. */
 const sheet = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), " + handheld); // As in style.css.
 const typed = box => box === $("profile-dialog") ? pendingPhoto !== undefined || $("nickname").value !== NAMES.user :
@@ -1282,6 +1254,7 @@ for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
     return event.target === box && (event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom);
   };
   let pressedOutside = false, pull = null;
+  const way = () => box.classList.contains("down") ? -1 : 1; // Up to the top edge, or down to the bottom.
   box.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
   box.addEventListener("click", event => {
     if (pressedOutside && outside(event) && !typed(box)) box.close();
@@ -1292,25 +1265,27 @@ for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
     if (pull) drop();
     if (!sheet.matches || event.touches.length !== 1 || outside(event.touches[0]) ||
         event.target.closest("textarea,select,input,label")) return;
-    // Text that is scrolled down scrolls back first.
-    if (box.scrollTop > 0) return;
-    for (let node = event.target; node !== box; node = node.parentElement) if (node.scrollTop > 0) return;
+    // Text that can still scroll the same way scrolls first.
+    const scrolls = node => way() > 0 ? node.scrollTop > 0 :
+      node.scrollHeight-node.clientHeight-node.scrollTop > 1 && getComputedStyle(node).overflowY !== "visible";
+    if (scrolls(box)) return;
+    for (let node = event.target; node !== box; node = node.parentElement) if (scrolls(node)) return;
     const {clientX:x,clientY:y} = event.touches[0];
     pull = {x,y,last:y,time:event.timeStamp,speed:0,by:0};
   },{passive:true});
   box.addEventListener("touchmove", event => {
     if (!pull) return;
     if (event.touches.length !== 1) return drop();
-    const {clientX:x,clientY:y} = event.touches[0], by = y-pull.y;
-    // Up, sideways or after a long press, the finger scrolls or selects text.
+    const {clientX:x,clientY:y} = event.touches[0], by = (y-pull.y)*way();
+    // The other way, sideways or after a long press, the finger scrolls or selects text.
     if (!pull.by && (by <= 0 || Math.abs(x-pull.x) > by || event.timeStamp-pull.time > 450)) return void (pull = null);
     event.preventDefault();
-    pull.speed = (y-pull.last) / Math.max(1,event.timeStamp-pull.time);
+    pull.speed = (y-pull.last)*way() / Math.max(1,event.timeStamp-pull.time);
     pull.last = y;
     pull.time = event.timeStamp;
     pull.by = Math.max(1,by);
     box.style.transition = "none";
-    box.style.translate = "0 " + (typed(box) ? pull.by/4 : pull.by) + "px";
+    box.style.translate = "0 " + way()*(typed(box) ? pull.by/4 : pull.by) + "px";
   },{passive:false});
   box.addEventListener("touchend", event => {
     if (!pull) return;
@@ -1322,12 +1297,13 @@ for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
   });
   box.addEventListener("touchcancel", () => pull && drop());
 }
-// Safari lays the keyboard over the page. A sheet with a text field then moves up by its height.
+// Safari lays the keyboard over the page and may push the page up. Sheets stay in the part that can be seen.
 function clearKeyboard() {
   const {height,offsetTop,scale} = visualViewport, page = document.documentElement.style;
   const full = Math.max(innerHeight,document.documentElement.clientHeight);
   const shown = scale < 1.01 && full-height > 100; // Smaller differences are the browser's own bars.
   page.setProperty("--keyboard",(shown ? Math.max(0,Math.round(full-height-offsetTop)) : 0) + "px");
+  page.setProperty("--above",(shown ? Math.round(offsetTop) : 0) + "px");
   page.setProperty("--seen",shown ? Math.round(height) + "px" : "100dvh");
 }
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
@@ -1430,6 +1406,7 @@ function placeCard(card, m, before = null) {
   round.append(card);
 }
 
+const ADVICE = ["answer","paired_answer","independent","critique","guidance","rewrite"];
 function turnCard(message) {
   const state = { stopped: "stopped, incomplete", error: "could not answer" }[message.status];
   const label = labelOf(message);
@@ -1444,20 +1421,19 @@ function turnCard(message) {
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
     [turnInfo(message), trouble(), stamp()]);
   const foot = card.querySelector(".foot");
+  let settled = false;
   if (message.status === "error") card.classList.add("error");
   if (message.book && message.status === "ok") {
     const list = message.answers && book.answers(message);
     const change = message.revisions ? message : single && message.proposals?.[0];
     if (list) foot.before(list);
     if (change) book.addRevision(foot,{...message,...change});
-    else if (!list && message.text && (message.answers ? !message.answers[0]?.id : ["guidance","rewrite"].includes(message.stage)))
-      foot.append(action("Use feedback", () => book.useFeedback(message),"",true));
-    if (foot.querySelector(".steps, .now, button")) foot.classList.add("book-response");
-  } else if (!message.book && message.writing && message.status === "ok") {
-    const button = message.suggestion ? action("Compare", () => openProposal(message)) :
-      message.stage !== "rewrite" ? action("Use feedback", () => useFeedback(message)) : null;
-    if (button) foot.append(actions(button));
+    settled = !!list || !!change;
   }
+  // While the text is open, any answer can be put into it.
+  if (book.active() && !settled && text && message.status === "ok" && !message.answers?.[0]?.id && ADVICE.includes(message.stage))
+    foot.append(action("Use feedback", () => setQuote(message.id,true),"",true));
+  if (foot.querySelector("button") || message.book && foot.querySelector(".steps, .now")) foot.classList.add("book-response");
   return card;
 }
 
@@ -1466,7 +1442,7 @@ function liveCard(agent, state) {
   const now = el("p", { class: "now" });
   const time = [0, 1].map(() => el("span", { class: "elapsed" }));
   liveNodes[agent] = { body, now, time, text: null };
-  const label = ["book","revise"].includes(currentMode) || state.paired ? "" : labelOf(state);
+  const label = state.stage === "rewrite" || state.paired ? "" : labelOf(state);
   const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null, time[0]],
     [body], [now, time[1]]);
   card.dataset.live = agent;
@@ -1510,52 +1486,53 @@ function jumpToSource(id) {
   setTimeout(() => node.classList.remove("referenced"), 1600);
 }
 
-function quoteSnippet(m) {
+// A message that another one is about: a reply to it, or "Use feedback", which puts it into the text.
+function quoteSnippet(m, use = false) {
   const plan = room.plans[m.report_for || approved.get(m.id)];
   const label = m.report_for ? "Report" : m.question ? "Feedback" : m.stage === "summary" ? "Summary" :
     isProposal(m) ? "Plan" : speakerModel(m);
   const excerpt = (m.question?.question || m.text).slice(0, 180).replace(/[#*>\x60]+/g, "").replace(/\s+/g," ").trim();
-  return el("button", {type:"button", class:"quote", title:"Go to original", onclick:()=>jumpToSource(m.id)},
-    el("strong", {}, plan ? label + " · " + version(plan) : label), el("span", {}, excerpt));
+  return el("button", {type:"button", class:"quote", title:"Go to original", onclick:()=>jumpToSource(m.id)}, icon(use ? "edit" : "reply"),
+    el("strong", {}, use ? "Use feedback" : plan ? label + " · " + version(plan) : label), el("span", {}, excerpt));
 }
 
-function setQuote(id) {
-  if (id && currentMode === "revise") {
-    const message = room.messages.find(m => m.id === id);
-    if (message?.passage_id !== passageBase()?.id)
-      return toast("Reply to this draft or close it to return to chat.");
-    if (id !== activeProposal?.id && message.proposal !== activeProposal?.id)
-      drawPassage(room.messages.find(m => m.id === message.proposal) || null);
-  }
-  if (id) quotes.set(room.id, id);
+/* What the next message goes with stands above the box as capsules. The purple ones go with it, the grey ones wait.
+   One message at a time, either to reply to or to use as feedback. Feedback goes alone: comments and a change under
+   review wait, and so does feedback during a turn, a first read, a plan or a debate, or while the text is closed. */
+function attachedQuote() {
+  const quote = room && quotes.get(room.id);
+  return quote && (!quote.use || book.active()) ? quote : null;
+}
+const using = () => { const quote = attachedQuote(); return quote?.use && !room.busy ? quote.id : null; };
+
+function setQuote(id, use = false) {
+  if (id) quotes.set(room.id, {id, use});
   else quotes.delete(room.id);
-  drawQuote();
-  $("text").focus({preventScroll:true});
-  follow();
+  if (use) { // The latest choice counts.
+    firstRead = false;
+    currentMode = "ask";
+  }
+  drawComposer(); grow();
+  // The words are optional with feedback, so no keyboard opens for them.
+  if (id && !use || matchMedia("(hover: hover)").matches) $("text").focus({preventScroll:true});
+  setAside();
 }
 
 function drawQuote() {
-  const preview = $("reply-preview");
-  const id = room && quotes.get(room.id);
-  const source = id && room.messages.find(m => m.id === id);
-  preview.hidden = !source;
-  preview.replaceChildren();
-  if (source) preview.append(quoteSnippet(source),
-    el("button", {type:"button", class:"unquote", "aria-label":"Cancel reply", onclick:()=>setQuote(null)}, icon("close")));
-}
-
-// A reader chat follows the room's append order, independently of the selected text.
-function inTimeline(m) {
-  return (currentMode === "book") === !!m?.book;
+  const quote = attachedQuote(), source = quote && room.messages.find(m => m.id === quote.id);
+  const line = $("reply-preview"), chip = line.firstElementChild;
+  line.hidden = !source;
+  chip.classList.toggle("off",firstRead || !!quote?.use && !(using() && currentMode === "ask"));
+  chip.replaceChildren(...(source ? [quoteSnippet(source,quote.use),
+    el("button", {type:"button", class:"unquote", title:quote.use ? "Cancel feedback" : "Cancel reply", "aria-label":quote.use ? "Cancel feedback" : "Cancel reply",
+      onclick:()=>setQuote(null)}, icon("close"))] : []));
 }
 
 function messageNode(m) {
   let card;
-  if (!inTimeline(m)) return null;
-  if (m.review_of || m.closed_for) return null;
-  if (m.kind === "passage") {
-    card = record("plan", "Manuscript · " + m.label, m.text.replace(/\s+/g," ").slice(0,98), m.ts,
-      el("div", {class:"raw-passage"}, m.text), actions(action("View draft", () => viewPassage(m))));
+  if (m.review_of || m.closed_for || m.hand) return null; // What the author changes by hand stays out of the chat.
+  if (m.kind === "passage") { // Earlier versions kept a pasted passage in the chat.
+    card = record("history", "Manuscript · " + m.label, m.text.replace(/\s+/g," ").slice(0,98), m.ts, el("div", {class:"raw-passage"}, m.text));
   } else if (m.report_for) card = reportCard(m);
   else if (m.task_id) {
     const t = room.tasks[m.task_id] || room.plans[m.source_plan]?.tasks?.find(t => t.id === m.task_id);
@@ -1573,14 +1550,16 @@ function messageNode(m) {
     card = record("history", "Earlier local work", item.status, m.ts,
       markdown([item.worktree,...(item.files || []).map(f=>f.path)].filter(Boolean).join("\n\n")));
   } else if (m.who === "user") {
-    const source = m.quote && room.messages.find(x => x.id === m.quote);
-    const about = m.aside ? "Interjection" : m.writing && !m.book ? version(m) : null;
+    const from = m.uses || m.quote, source = from && room.messages.find(x => x.id === from);
+    const origin = source && quoteSnippet(source,!!m.uses);
+    origin?.classList.add("quoted");
+    const about = m.aside ? "Interjection" : null;
     // The selected words stand above the note about them. Older notes left them to the answer.
     const quote = m.comments ? book.comments.sent(m) : m.book && (m.span || m.writing === "readback") && book.quoted(m.book_quote ? m :
       room.messages.slice(room.messages.indexOf(m) + 1).find(x => x.who !== "user") || m);
     card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",
       [about, el("b", {title:clock(m.ts)}, NAMES.user)], // The answers show the time. The author's own bubbles stay plain.
-      [quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, source ? quoteSnippet(source) : null, markdown(m.text))],
+      [origin || null, quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, markdown(m.text))],
       [about && el("span", {class:"about"}, about)]);
     if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) {
       const foot = card.querySelector(".foot");
@@ -1590,7 +1569,7 @@ function messageNode(m) {
   } else if (m.who === "system") {
     card = el("p", { class: "note" + (m.status === "error" ? " bad" : "") }, m.text);
   } else card = turnCard(m);
-  if (!m.book && !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for)) {
+  if (!(m.bare && m.who === "user") && !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for)) {
     const bar = card.querySelector("header, .record-body, .meta");
     if (bar) {
       const replyButton = () => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
@@ -1676,9 +1655,8 @@ function drawLive() {
   const log = $("log");
   log.querySelectorAll("[data-live]").forEach(node => node.remove());
   liveNodes = {};
-  const request = room.messages.findLast(m => m.who === "user");
   const speaking = Object.entries(room.live);
-  if (inTimeline(request)) for (const [agent, state] of speaking) {
+  for (const [agent, state] of speaking) {
     // A plan review also uses the critique stage, but has a single speaker.
     state.paired = inDebate(state) && (speaking.length > 1 || !!findRound(roundKey(state)));
     const card = liveCard(agent, state);
@@ -1720,7 +1698,7 @@ function drawLog() {
   }
   log.replaceChildren();
   blocks.forEach((block, i) => { if (block) placeCard(block, shown[i]); });
-  if (currentMode === "book") book.showDecisions();
+  book.showDecisions();
   drawEmpty();
   foldLong();
   drawLive();
@@ -1764,8 +1742,8 @@ function follow() {
 
 function drawModels() {
   if (!room || !overview.options) return;
-  const single = $("model-panel").dataset.agent;
-  $("model-fields").replaceChildren(...(single ? [single] : ["__partner__", "gpt"]).map((agent) => {
+  const first = $("model-panel").dataset.agent; // The one that was tapped.
+  $("model-fields").replaceChildren(...[...everyone].sort((a, b) => (b === first) - (a === first)).map((agent) => {
     const { models, model, effort } = overview.options[agent];
     const chosen = room.choices[agent] || {};
     const labels = models.map(m => [m.id, modelLabel(agent, m.name)]);
@@ -1782,9 +1760,7 @@ function drawModels() {
     };
     const active = models.find((m) => m.id === (chosen.model || model));
     const efforts = active ? active.efforts : ["low", "medium", "high", "xhigh", "max"];
-    const participants = single ? NAMES[agent] : el("label", { class:"answers" }, el("input", { type:"checkbox", id:"ask-" + agent,
-      checked:asked[agent], onchange:e=>ask(agent,e.target.checked) }), NAMES[agent]);
-    return el("fieldset", { class: agent }, el("legend", {class:single ? "sr" : ""}, participants),
+    return el("fieldset", { class: agent }, el("legend", {}, NAMES[agent]),
       pick("Model", chosen.model, defaultLabel, labels, (value) => {
         const next = models.find((m) => m.id === (value || model));
         save({ model: value, effort: !next || next.efforts.includes(chosen.effort) ? chosen.effort || "" : "" });
@@ -1793,58 +1769,26 @@ function drawModels() {
   }));
 }
 
-function ask(agent, on) {
-  asked[agent] = on;
-  if (!asked.__partner__ && !asked.gpt) asked[agent === "__partner__" ? "gpt" : "__partner__"] = true;  // Keep at least one participant.
-  drawComposer();
-  drawModels();
-}
-
-function showModels(open, agent = "") {
+function showModels(open, agent) {
   const panel = $("model-panel");
   panel.hidden = !open;
   if (open) {
     hidePicker();
     panel.dataset.agent = agent;
-    panel.querySelector("strong").textContent = agent ? NAMES[agent] + " · Model & effort" : "Models";
     drawModels();
     $("model-done").focus({ preventScroll: true });
   }
 }
 
-/* ---------- Passages. Save accepted versions and isolate first reads. ---------- */
-const passageBase = () => room?.messages.findLast(m => m.kind === "passage");
-const paperApi = (key, data = {}) => api("/api/threads/" + room.id + "/" + key, {base:passageBase()?.id, ...data});
-let openingPassage = null, activeProposal = null, paperSpan = null;
-const partnerOf = a => a === "gpt" ? "__partner__" : "gpt";
-function reader() {
-  const [role, agent] = $("paper-role").value.split(":");
-  return role === "rewrite" ? partnerOf(agent) : agent;
-}
-
-function openPassage(proposal = null) {
-  if (currentMode === "book") book.close();
-  if (!passageBase()) return passageForm(false, $("text").value);
-  if (currentMode !== "revise") quotes.delete(room.id);
-  currentMode = "revise";
-  localFlag("revise-" + room.id, true);
-  $("sheet").hidden = false;
-  drawPassage(proposal);
-  drawComposer();
-  grow();
-  foldLong();
-  follow();
-}
+/* ---------- Manuscript files and changes ---------- */
 
 // The first /revise in a project asks which files hold the manuscript.
-async function manuscriptForm(ask = false) {
+async function manuscriptForm() {
   const chat = room.id, call = (path, data) => api("/api/threads/" + chat + "/book-" + path, data);
   let data;
   try { data = await call("files", {}); }
-  catch (error) { return ask ? toast(error.message) : openPassage(); }
+  catch (error) { return toast(error.message); }
   if (room?.id !== chat) return;
-  // Nothing to choose from. The passage form can still open a file by its path.
-  if (!ask && !data.files.length) return openPassage();
   const request = showPage("Choose manuscript"), known = new Set(data.files.map(f => f.path));
   for (const path of data.chosen) if (!known.has(path)) data.files.unshift({path});
   // The folder in use comes first, then the most recently changed.
@@ -1868,7 +1812,7 @@ async function manuscriptForm(ask = false) {
       if (request !== page || room?.id !== chat) return;
       room.has_book = true;
       journal.close();
-      if (currentMode === "book") book.close();
+      book.close();
       await book.open();
     } catch (error) {
       if (request === page) { notice.textContent = error.message; update(); }
@@ -1876,114 +1820,11 @@ async function manuscriptForm(ask = false) {
   },"primary");
   const picked = () => [...list.querySelectorAll("input:checked")].map(box => box.value);
   function update() { open.disabled = !picked().length && !typed.value.trim(); }
-  pages.append(el("p",{class:"hint"},"Select the paper and, if you like, its supplement. Roundtable remembers this for the project and never changes the files."),
+  pages.append(el("p",{class:"hint"},data.files.length ? "Select the paper and, if you like, its supplement. Roundtable remembers this for the project and never changes the files." :
+      "No .tex file with a document was found in this project."),
     ...(data.files.length ? [list] : []),typed);
-  controls.append(action(passageBase() ? "Continue passage" : "Paste text instead",() => { journal.close(); openPassage(); },"quiet"),open);
+  controls.append(open);
   update();
-}
-
-function passageForm(edit = false, initial = "") {
-  const chat = room.id, base = passageBase()?.id;
-  const request = showPage(edit ? "Edit draft" : "Revise a passage");
-  const box = el("textarea", {class:"raw-passage", rows:9, maxLength:16000, spellcheck:false, value:initial,
-    placeholder:"Paste one or more paragraphs…", "aria-label":"Passage text"});
-  const path = el("select", {"aria-label":"Chapter"}, el("option", {value:""}, "Paste text"));
-  const start = el("select", {"aria-label":"First paragraph"}), end = el("select", {"aria-label":"Last paragraph"});
-  const range = el("div", {class:"paragraphs",hidden:true}, el("label", {}, "From", start),el("label", {}, "Through", end));
-  const save = action(edit ? "Save version" : "Open passage", async () => {
-    save.disabled = true;
-    try {
-      const result = await paperApi(edit ? "save-passage" : "new-passage",
-        {base, path:path.value, first:+start.value, last:+end.value, text:box.value});
-      if (request !== page || room?.id !== chat) return;
-      journal.close();
-      if (!edit && !path.value && initial && $("text").value === initial) {
-        $("text").value = "";
-        drafts.delete(chat);
-      }
-      if (passageBase()?.id !== base) openPassage();
-      else openingPassage = result.id; // The POST may beat its event.
-    } catch (error) {
-      if (request === page) { notice.textContent = error.message; save.disabled = false; }
-    }
-  }, "primary");
-  if (!edit) {
-    let paste = "", serial = 0;
-    pages.append(el("div",{class:"chapter"},path), range);
-    paperApi("chapter").then(data => {
-      if (room?.id !== chat || request !== page) return;
-      notation.configure(data);
-      for (const file of data.files) path.add(new Option(file, file));
-    }).catch(error => { if (request === page) notice.textContent = error.message; });
-    path.onchange = async () => {
-      const key = ++serial;
-      if (!box.readOnly) paste = box.value;
-      range.hidden = true;
-      box.readOnly = !!path.value;
-      box.value = path.value ? "" : paste;
-      save.disabled = !!path.value;
-      notice.textContent = "";
-      if (!path.value) return;
-      try {
-        const {text, paragraphs} = await paperApi("chapter",{path:path.value});
-        if (key !== serial || request !== page) return;
-        if (!paragraphs.length) throw Error("No paragraphs found. Paste text instead.");
-        const lines = text.split("\n");
-        for (const input of [start,end]) {
-          input.replaceChildren(...paragraphs.map(([i],n) => new Option("¶" + (n+1) + "  " + lines[i].slice(0,55), n+1)));
-        }
-        range.hidden = false;
-        start.onchange = end.onchange = e => {
-          if (+start.value > +end.value) {
-            if (e.target === start) end.value = start.value;
-            else start.value = end.value;
-          }
-          box.value = lines.slice(paragraphs[start.value-1][0], paragraphs[end.value-1][1]).join("\n");
-          box.scrollTop = 0;
-          save.disabled = [...box.value].length > 16000;
-          notice.textContent = save.disabled ? "Select fewer paragraphs (16,000 characters maximum)." : "";
-        };
-        start.onchange({target:start});
-      } catch (error) { if (key === serial && request === page) notice.textContent = error.message; }
-    };
-  }
-  pages.append(box, el("p",{class:"hint"},"Saved in this chat only. Your project stays unchanged."));
-  if (!edit) controls.append(action("Open a .tex file",() => manuscriptForm(true),"quiet"));
-  controls.append(save);
-}
-
-function viewPassage(m) {
-  const base = passageBase();
-  if (m.id === base.id) return openPassage();
-  showPage(m.label);
-  pages.append(el("div",{class:"raw-passage"},...notation.parts(m.text)));
-  controls.append(action("Copy text", () => copyText(m.text,"Text")),
-    action(m.root === base.root ? "Restore as new" : "Resume passage", e =>
-      saveVersion(e, {restore:m.id, base:base.id}), "", true));
-}
-
-async function saveVersion(event, data) {
-  const button = event.currentTarget, chat = room.id, currentPage = page;
-  button.disabled = true;
-  try {
-    const result = await paperApi("save-passage", data);
-    if (room?.id !== chat) return;
-    if (currentPage === page && journal.open) journal.close();
-    if (data.restore && currentMode !== "revise") {
-      if (passageBase().id === result.id) openPassage();
-      else openingPassage = result.id;
-    }
-    toast("Saved in Roundtable. Project unchanged.");
-  } catch (error) {
-    if (journal.open) notice.textContent = error.message;
-    else toast(error.message);
-    button.disabled = false;
-  }
-}
-
-async function copyPassage(base, instructions) {
-  const value = instructions ? paperApi("copy-passage", {base:base.id}).then(r => r.text) : Promise.resolve(base.text);
-  return copyChecked(value, instructions ? "Copied. Paste into your project chat." : "Text copied.");
 }
 
 async function copyChecked(value, success) {
@@ -2055,121 +1896,74 @@ function changes(before, after, format = prose) {
   return out;
 }
 
-function drawPassage(proposal = null, diff = !!proposal) {
-  const base = passageBase();
-  if (proposal?.id !== activeProposal?.id) {
-    quotes.delete(room.id);
-    drawQuote();
-  }
-  activeProposal = proposal;
-  const versions = room.messages.filter(m => m.root === base.root);
-  const shown = proposal?.suggestion || base.text;
-  const previous = proposal ? base : versions.at(-2);
-  const title = $("paper-toggle");
-  title.textContent = base.label;
-  title.setAttribute("aria-expanded", String(!$("sheet").hidden));
-  $("paper-new").disabled = !!room.busy;
-  const tabs = $("paper-tabs"), bar = $("paper-actions"), body = $("paper-text");
-  const history = el("select", {"aria-label":"Draft versions", onchange:()=>{
-    const saved = versions.find(m => m.id === history.value);
-    history.value = base.id;
-    viewPassage(saved);
-  }}, ...versions.slice().reverse().map(m => new Option(version(m) + (m === base ? " · Current" : ""),m.id)));
-  const show = changes => drawPassage(proposal,changes);
-  tabs.hidden = !!proposal;
-  tabs.replaceChildren(history, previous ? viewSwitch(diff,show,"Draft")
-    : el("small",{class:"hint"},"Select text to limit edits"));
-  // A saved version came from a suggestion or was typed by the user.
-  body.dataset.by = (proposal || previous && room.messages.find(m => m.passage_id === previous.id && m.suggestion === shown))?.who || "user";
-  body.replaceChildren(...(diff ? [changes(previous.text,shown)] : prose(shown)));
-  body.scrollTop = 0;
-  body.classList.toggle("selectable", !diff);
-  paperSpan = null;
-  $("paper-scope").hidden = true;
-  bar.className = proposal ? "review-bar" : "acts";
-  if (proposal) {
-    const jump = () => {
-      const change = body.querySelector("del,ins");
-      if (change) body.scrollTop += change.getBoundingClientRect().top - body.getBoundingClientRect().top
-        - Math.min(64,body.clientHeight/6);
-    };
-    const next = version({version:(base.version || 1) + 1});
-    const place = action(el("span",{},version(base) + " → " + next), jump, "review-place");
-    place.title = "Accept saves this as " + next + ". Return to the first change";
-    const discard = action("Discard", () => drawPassage(), "danger");
-    discard.title = "Keep " + version(base) + ". The suggestion stays in the chat";
-    bar.replaceChildren(...reviewBar(proposal.who, () => { setReading(false); jumpToSource(proposal.id); }, [place,viewSwitch(diff,show)],
-      discard, action("Accept", e => saveVersion(e, {proposal:proposal.id, base:base.id}), "primary", true)));
-    requestAnimationFrame(jump);
-  } else {
-    bar.replaceChildren(action("Edit", () => passageForm(true, base.text), "", true),
-      action("Copy text", () => copyPassage(base,false),"quiet"));
-    if (base.text !== versions[0].text)
-      bar.append(action("Copy for project", () => copyPassage(base,true), "primary"));
-  }
-}
-
-function openProposal(m) {
-  if (m.passage_id === passageBase().id) return openPassage(m);
-  showPage("Earlier suggestion · " + version(m));
-  const base = room.messages.find(x => x.id === m.passage_id);
-  pages.append(el("div",{class:"history-prose","data-by":m.who},changes(base.text,m.suggestion)));
-}
-
-function useFeedback(m) {
-  if (m.passage_id !== passageBase().id) return toast("This feedback is on an earlier draft.");
-  if (currentMode !== "revise" || m.proposal !== activeProposal?.id)
-    openPassage(room.messages.find(x => x.id === m.proposal) || null);
-  $("paper-role").value = "rewrite:" + partnerOf(m.who);
-  setQuote(m.id);
-  drawComposer();
-  $("text").placeholder = "Which points should the editor use?";
-}
-
-document.addEventListener("selectionchange", () => {
-  const text = $("paper-text"), selected = getSelection();
-  if (currentMode !== "revise" || !text.classList.contains("selectable") || !selected.rangeCount || selected.isCollapsed) return;
-  const range = selected.getRangeAt(0);
-  if (!text.contains(range.commonAncestorContainer) || !range.toString().trim()) return;
-  const selection = notation.selection(text,activeProposal?.suggestion || passageBase().text,range);
-  if (!selection) return;
-  paperSpan = selection.span;
-  $("paper-scope").replaceChildren("Only “",...notation.parts(notation.excerpt(selection.text.trim(),36)),"”",icon("close"));
-  $("paper-scope").hidden = !$("paper-role").value.startsWith("rewrite:");
-});
-$("paper-scope").onclick = () => { paperSpan = null; $("paper-scope").hidden = true; getSelection().removeAllRanges(); };
-$("paper-close").onclick = () => { setReading(false); activateCommand("chat"); foldLong(); follow(); };
-$("paper-new").onclick = () => passageForm();
-function setReading(expanded) {
-  $("paper").classList.toggle("reading",expanded);
-  $("paper-expand").setAttribute("aria-pressed",String(expanded));
-  $("paper-expand").setAttribute("aria-label",expanded ? "Show discussion" : "Expand passage");
-  $("sheet").hidden = false;
-  $("paper-toggle").setAttribute("aria-expanded","true");
-  if (!expanded) follow();
-}
-$("paper-expand").onclick = () => setReading(!$("paper").classList.contains("reading"));
-const splitPaper = matchMedia("(min-width: 1160px)");
-function sizePaper() {
-  $("paper-toggle").disabled = splitPaper.matches;
-  if (splitPaper.matches) setReading(false);
-}
-splitPaper.addEventListener("change",sizePaper);
-sizePaper();
-$("paper-toggle").onclick = () => {
-  if ($("paper").classList.contains("reading")) return setReading(false);
-  $("sheet").hidden = !$("sheet").hidden;
-  $("paper-toggle").setAttribute("aria-expanded", String(!$("sheet").hidden));
-  follow();
-};
-
 /* ---------- Composer ---------- */
 
+// What the next message starts: an answer, a plan or a debate. The manuscript can be open during all of them.
 let currentMode = "ask";
-// A first read takes the passage alone. Its capsule stands above the message box, and words already typed wait.
+// Who answers: one of them or both. Each chat remembers it.
+const BOTH = "both", everyone = ["__partner__","gpt"];
+let asked = "gpt";
+// A first read takes the section alone. Its capsule stands above the message box, and words already typed wait.
 let firstRead = false;
-const hasPassage = () => currentMode === "book" || currentMode === "revise";
 const book = makeReader();
+
+function lastAsked() {
+  try {
+    const kept = localStorage.getItem("asked-" + room.id) || JSON.parse(localStorage.getItem("reading-" + room.id))?.lastAgent;
+    return [BOTH,...everyone].includes(kept) ? kept : "gpt";
+  } catch { return "gpt"; }
+}
+
+function ask(who) {
+  asked = who;
+  try { localStorage.setItem("asked-" + room.id,who); } catch {}
+  drawComposer();
+}
+
+// The button at the left of the lower row shows who gets the message. It opens into a strip with the other choices.
+// Several can discuss, but one of them writes a change, so there it offers the other one.
+const crowd = who => who === BOTH ? "both" : NAMES[who];
+const seatFace = who => who === BOTH ? [...everyone.flatMap(seat => [...face(seat).childNodes])] : [...face(who).childNodes];
+let seated;
+function drawWho(who, change, named) {
+  const button = $("who"), label = named ? "Named in the message" : change ? NAMES[who] + " writes the change" : "Talking with " + crowd(who);
+  button.disabled = named;
+  if (seated !== who + !!change + named) unfold(false);
+  seated = who + !!change + named;
+  if (button.dataset.seat !== who) {
+    button.dataset.seat = who;
+    button.className = "face " + who;
+    button.replaceChildren(...seatFace(who));
+  }
+  button.dataset.change = change ? "yes" : "";
+  button.title = named ? label : label + (change ? ". Let the other one write" : ". Change who answers");
+  button.setAttribute("aria-label",button.title);
+}
+function unfold(open) {
+  $("who-strip")?.remove();
+  const logo = $("who"), change = !!logo.dataset.change;
+  logo.setAttribute("aria-expanded",String(open));
+  if (!open) return;
+  logo.before(el("div",{id:"who-strip"},...[...(change ? [] : [BOTH]),...everyone].filter(who => who !== logo.dataset.seat).map(who => {
+    const label = change ? "Let " + NAMES[who] + " write" : "Talk with " + crowd(who);
+    const pick = el("button",{type:"button",class:"face " + who,"data-seat":who,title:label,"aria-label":label,onclick:() => {
+      const keyboard = pick === document.activeElement;
+      if (change) book.setWriter(who); else ask(who);
+      unfold(false);
+      if (keyboard) logo.focus({preventScroll:true});
+    }},...seatFace(who));
+    return pick;
+  })));
+}
+$("who").onclick = () => unfold(!$("who-strip"));
+document.addEventListener("pointerdown",event => {
+  if ($("who-strip") && !event.target.closest("#who-strip, #who")) unfold(false);
+});
+document.addEventListener("keydown",event => { if (event.key === "Escape") unfold(false); });
+// Keep the phone keyboard as it is while switching.
+document.querySelector(".buttons").addEventListener("mousedown",event => {
+  if (event.target.closest("#who-strip, #who")) event.preventDefault();
+});
 
 function setFirstRead(on) {
   firstRead = on;
@@ -2182,37 +1976,32 @@ function setFirstRead(on) {
 
 // Comments stay behind during a first read, and their capsule shows it.
 function setAside() {
-  if (currentMode === "book") book.comments.draw();
+  if (book.active()) book.comments.draw();
   follow();
 }
 
 function drawFirstRead() {
-  firstRead &&= hasPassage();
+  firstRead &&= book.active();
   $("first-read").hidden = $("first-hint").hidden = !firstRead;
   $("text").hidden = firstRead;
   if (!firstRead) return;
-  const who = currentMode === "book" ? book.firstReader() : reader();
+  const who = book.firstReader();
   $("first-read").className = who;
   $("first-read").setAttribute("aria-label","First read by " + NAMES[who]);
   $("first-read").firstElementChild.replaceWith(face(who));
   // It reads the section in view.
-  $("first-note").replaceChildren(...(currentMode === "book" ? book.section() : []));
+  $("first-note").replaceChildren(...book.section());
 }
 
 async function sendFirstRead() {
-  const chat = room.id, mode = currentMode;
-  if (room.busy || room.writing) return;
+  const chat = room.id;
+  if (room.busy) return;
   $("send-error").textContent = "";
   $("send").disabled = true;
   sending.add(chat);
   try {
-    if (mode === "book") await book.send("",true);
-    else {
-      const agent = reader();
-      await paperApi("revise",{stage:"readback",agent,proposal:activeProposal?.id});
-      if (room?.id === chat && currentMode === mode) $("paper-role").value = "guidance:" + agent;
-    }
-    if (room?.id !== chat || currentMode !== mode) return;
+    await book.firstRead();
+    if (room?.id !== chat) return;
     firstRead = false;
     drawComposer(); grow();
     stick = true; setAside();
@@ -2227,77 +2016,73 @@ async function sendFirstRead() {
 function drawComposer() {
   drawQuote();
   drawFirstRead();
-  const busy = !!(room && room.busy);
-  const current = currentMode;
-  const writing = current === "revise";
-  $("paper").hidden = !writing;
-  $("paper-options").hidden = !writing || busy;
-  const single = asked.__partner__ && asked.gpt ? "" : (asked.__partner__ ? "__Partner__" : "GPT");
-  $("text").placeholder = busy ? "Add a message" : current === "ask"
-    ? (single ? "Message " + single : "Message") + " · / for commands"
-    : current === "debate" ? "What should they debate?" : "What should the plan cover?";
-  document.querySelectorAll(".opt").forEach((node) => { node.hidden = busy || node.dataset.for !== current; });
-  $("options").hidden = busy || current === "ask" || writing || current === "book";
-  $("clear-mode").firstElementChild.textContent = "/" + current;
+  const busy = !!room?.busy;
+  document.querySelectorAll(".opt").forEach((node) => { node.hidden = busy || node.dataset.for !== currentMode; });
+  $("options").hidden = busy || currentMode === "ask";
+  $("clear-mode").firstElementChild.textContent = "/" + currentMode;
+  $("book-context").classList.toggle("off",busy || firstRead || currentMode !== "ask" || !!using());
   drawButtons();
-  if (writing) {
-    const [stage, agent] = $("paper-role").value.split(":");
-    const edit = stage === "rewrite";
-    $("paper-role").className = agent;
-    $("paper-scope").hidden = !edit || !paperSpan;
-    $("text").placeholder = edit ? "What should change?" : "Explain your intent or ask a question";
-  }
 }
 
-// One place for send and stop. Typing during a turn turns stop into an interjection.
+// The lower row of the message box: who gets the message at the left, the arrow at the right. The arrow is pale while there
+// is nothing to send. During a turn it is stop, until something is typed that can still join in.
 function drawButtons() {
-  const busy = !!room?.busy, typed = !firstRead && !!$("text").value.trim();
-  if (currentMode === "book") {
-    $("stop").hidden = !busy;
-    return book.composer();
-  }
-  const quiet = currentMode === "revise" || !!room?.writing;
-  $("stop").hidden = !busy || (typed && !quiet);
-  $("send").hidden = busy && !$("stop").hidden;
-  const label = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan",
-    revise: firstRead ? "First read" : $("paper-role").value.startsWith("rewrite:") ? "Revise" : "Review" }[currentMode] || "Send";
-  $("send").title = label;
-  $("send").setAttribute("aria-label", label);
+  const busy = !!room?.busy, words = $("text").value, typed = !firstRead && !!words.trim(), plain = busy || currentMode === "ask";
+  const about = !busy && plain && !firstRead && book.about(); // Feedback, comments or a change that the message belongs to.
+  const direct = ["feedback","comments"].includes(about), ready = busy ? typed : firstRead || typed || direct;
+  const away = book.active() && !book.talking(); // Only the text is on screen. A running answer can still be stopped.
+  $("stop").hidden = !busy || ready && !away;
+  $("send").hidden = away || busy && !ready;
+  $("send").classList.toggle("idle",!ready);
+  $("who").hidden = away || firstRead || !plain;
+  if ($("who").hidden) unfold(false);
+  const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(words), who = to.length > 1 ? BOTH : to[0];
+  $("send").dataset.agent = who;
+  $("send").title = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan" }[currentMode] ||
+    (firstRead ? "First read by " : "Send to ") + crowd(who);
+  $("send").setAttribute("aria-label",$("send").title);
+  $("text").placeholder = busy ? "Add a message" : currentMode === "debate" ? "What should they debate?" :
+    currentMode === "plan" ? "What should the plan cover?" : direct ? "Note for " + crowd(who) + " (optional)" :
+    about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
+    (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + " · / for commands";
+  // A name in the message decides by itself.
+  const named = mentioned(words).length;
+  if (!$("who").hidden) drawWho(who,about,named === 1 || named > 1 && !about);
 }
 
-/* Mentions in this message override the default speakers. */
-const asked = { __partner__: true, gpt: true };
-
-function targetsOf(text) {
+/* Mentions in a message override the choice in the box. */
+function mentioned(text) {
   text = text.replace(/＠/g, "@");
-  const all = /@(全体|所有人|all)/i.test(text);
-  const named = { __partner__: /@__partner__/i.test(text), gpt: /@(gpt|codex)/i.test(text) };
-  if (all) return ["__partner__", "gpt"];
-  return ["__partner__", "gpt"].filter((a) => (named.__partner__ || named.gpt ? named : asked)[a]);
+  if (/@(全体|所有人|all)/i.test(text)) return everyone;
+  const named = { __partner__: /@__partner__/i, gpt: /@(gpt|codex)/i };
+  return everyone.filter(who => named[who].test(text));
+}
+// Several can discuss, but one of them writes a change.
+function recipients(text) {
+  const named = mentioned(text), to = named.length ? named : asked === BOTH ? everyone : [asked];
+  return to.length > 1 && !room?.busy && book.about() ? [book.writer()] : to;
 }
 
 function grow() {
   const box = $("text");
-  if (currentMode !== "book") drawButtons();
-  if (firstRead) return box.form.classList.remove("long-note");
-  // Keep the wide writing area until the note is cleared. Measuring the
-  // wrapped note again at its new width would switch layouts on every input.
-  if (currentMode !== "book" || !box.value) box.form.classList.remove("long-note");
-  if (currentMode === "book" && !box.clientWidth) return;
+  drawButtons();
+  if (firstRead || !box.clientWidth) return;
   box.style.height = "auto";
-  if (currentMode === "book" && box.value && !box.form.classList.contains("long-note") &&
-      box.scrollHeight > box.clientHeight + 2) box.form.classList.add("long-note");
-  box.style.height = (box.scrollHeight + (currentMode === "book" ? 0 : 2)) + "px";
+  box.style.height = box.scrollHeight + "px";
 }
 
 /* Slash commands and mentions share keyboard and touch handling. */
 const commands = {
-  model: ["Models & effort", "models"],
   plan: ["Draft a plan", "plan"],
   debate: ["Compare views", "debate"],
-  delegate: ["Copy an approved plan", "delegate"],
   revise: ["Revise manuscript", "edit"],
   read: ["First read, no notes", "read"],
+};
+// Earlier names. Someone may still type them.
+const retired = {
+  run: "Local Run has retired. Use /plan, then copy the plan once it is approved.",
+  model: "Tap a model's logo or name to change its settings.",
+  delegate: "Approved plans open from the icon at the top right.",
 };
 function hidePicker() {
   $("mention").hidden = true;
@@ -2309,34 +2094,21 @@ function activateCommand(command) {
   hidePicker();
   showModels(false);
   $("send-error").textContent = "";
-  if (command === "revise") return room.has_book ? book.open() : manuscriptForm();
+  drawButtons();
+  if (command === "revise") return book.active() ? book.uncover() : room.has_book ? book.open() : manuscriptForm();
   if (command === "read") {
-    if (hasPassage()) setFirstRead(true);
-    else $("send-error").textContent = "Open the text with /revise first.";
-    return;
+    if (!book.active()) return $("send-error").textContent = "Open the text with /revise first.";
+    currentMode = "ask";
+    return setFirstRead(true);
   }
   firstRead = false;
-  if (currentMode === "book") {
-    if (command === "model") {
-      book.composer();
-      grow();
-      return showModels(true);
-    }
-    book.close();
-  }
-  if (currentMode !== "revise" || !["model","delegate"].includes(command)) {
-    if (currentMode === "revise") {
-      setReading(false);
-      localFlag("revise-" + room.id, false);
-      quotes.delete(room.id);
-    }
-    currentMode = { plan: "plan", debate: "debate" }[command] || "ask";
-  }
+  currentMode = ["plan","debate"].includes(command) ? command : "ask";
+  // Whoever is chosen drafts the plan.
+  if (command === "plan" && asked !== BOTH) document.querySelector("input[name=author][value=" + asked + "]").checked = true;
+  if (book.active()) book.comments.draw();
   drawComposer();
   grow();
-  if (command === "model") showModels(true);
-  else if (command === "delegate") plansMenu(true);
-  else $("text").focus({ preventScroll: true });
+  $("text").focus({ preventScroll: true });
 }
 
 let picked = 0;
@@ -2348,8 +2120,8 @@ function mentionAt() {
   const slash = before.match(/(?:^|\s)[/／]([a-z]*)$/i);
   if (slash) {
     const word = slash[1].toLowerCase();
-    const who = Object.keys(commands).filter(key => key.startsWith(word) &&
-      (!room?.busy || key === "model" || key === "delegate") && (key !== "read" || hasPassage()));
+    // The text is either still to be opened or there to be read.
+    const who = room?.busy ? [] : Object.keys(commands).filter(key => key.startsWith(word) && key !== (book.active() ? "revise" : "read"));
     return who.length ? { slash: true, who, from: box.selectionStart - word.length - 1, to: box.selectionStart } : null;
   }
   if (currentMode !== "ask") return null;
@@ -2422,21 +2194,21 @@ async function send(event) {
   if (firstRead && room && !$("send").disabled) return sendFirstRead();
   const box = $("text");
   let text = box.value;
-  if (!room || !(text.trim() || currentMode === "book" && book.ready()) || $("send").disabled) return;
-  if (currentMode === "book" && !box.closest(".discuss")) return;
-  if (/^\s*[/／]run(?:\s|$)/i.test(text)) {
-    $("send-error").textContent = "Local Run has retired. Use /plan to discuss or /delegate to copy an approved plan.";
+  if (!room || $("send").disabled || !box.closest(".discuss") || !(text.trim() || currentMode === "ask" && ["feedback","comments"].includes(book.about()))) return;
+  const gone = text.match(/^\s*[/／](run|model|delegate)(?:\s|$)/i);
+  if (gone) {
+    $("send-error").textContent = retired[gone[1].toLowerCase()];
     return;
   }
-  const command = text.match(/^\s*[/／](model|plan|debate|delegate|revise|read)(?:\s+|$)/i);
-  if (!command && /^\s*[/／][a-z]*$/i.test(text) && mentionAt()?.slash) {
+  const command = text.match(/^\s*[/／](plan|debate|revise|read)(?:\s+|$)/i) || text.match(/^\s*[/／]([a-z]*)$/i);
+  const key = command && Object.keys(commands).find(name => name.startsWith(command[1].toLowerCase()));
+  if (key && key !== command[1].toLowerCase() && mentionAt()?.slash) {
     box.focus({ preventScroll: true });
     drawMention();
     return;
   }
-  if (command) {
-    const key = command[1].toLowerCase();
-    if (room.busy && !["model", "delegate"].includes(key)) {
+  if (key) {
+    if (room.busy) {
       $("send-error").textContent = "Wait for this turn to finish before starting another.";
       return;
     }
@@ -2445,38 +2217,33 @@ async function send(event) {
     if (!text.trim() || !["plan", "debate"].includes(key)) return;
   }
   const id = room.id;
-  const current = currentMode;
-  if (room.writing || (["book","revise"].includes(current) && room.busy)) return;
-  const quote = quotes.get(id);
-  const targets = current === "plan" ? [document.querySelector("input[name=author]:checked").value]
-    : targetsOf(text);
+  const mode = room.busy ? "ask" : currentMode, kept = quotes.get(id), use = mode === "ask" && using();
+  // Feedback that has to wait stays where it is.
+  const goes = kept && (use || !kept.use), done = () => { if (goes) quotes.delete(id); };
+  const message = { text, mode, quote:kept && !kept.use ? kept.id : undefined, feedback:use || undefined, rounds:Number($("rounds").value), targets:mode === "debate" ? everyone :
+    mode === "plan" ? [document.querySelector("input[name=author]:checked").value] : recipients(text) };
   $("send-error").textContent = "";
   $("send").disabled = true;
   sending.add(id);
   try {
-    if (current === "book") {
-      if (await book.send(text) === false) return;
-      if (currentMode !== current || room?.id !== id) return;
-    } else if (current === "revise") {
-      const [stage, agent] = $("paper-role").value.split(":");
-      await paperApi("revise", {stage, agent, text, quote, proposal:activeProposal?.id,
-        span:stage === "rewrite" ? paperSpan : null});
-    } else await api("/api/threads/" + id + "/send", { text, mode: current, targets, quote, rounds: Number($("rounds").value) });
-    if (quotes.get(id) !== quote && (current !== "revise" || quotes.has(id))) return;
+    if (book.active()) await book.send(message);
+    else await api("/api/threads/" + id + "/send", message);
+    if (quotes.get(id) !== kept) return;
     if (room?.id !== id) {
-      if (drafts.get(id) === text) { drafts.delete(id); quotes.delete(id); }
+      if (drafts.get(id) === text) { drafts.delete(id); done(); }
       return;
     }
     if (box.value !== text) return;
-    quotes.delete(id);
+    done();
     drafts.delete(id);
     box.value = "";
     hidePicker();
     grow();
     stick = true;
     follow();
-    if (current !== "revise" && current !== "book") currentMode = "ask";
+    currentMode = "ask";
     drawComposer();
+    if (book.active()) book.comments.draw();
   } catch (error) {
     if (room?.id === id) $("send-error").textContent = error.message;
   } finally {
@@ -2515,7 +2282,7 @@ async function start() {
   $("login").hidden = true;
   $("app").hidden = false;
   const wanted = location.hash.slice(1);
-  if (overview.threads.some((t) => t.id === wanted)) openThread(wanted);
+  if (overview.threads.some((t) => t.id === wanted)) openThread(wanted, false, "reload");
   refreshVisibleLimits();
 }
 
@@ -2621,16 +2388,16 @@ $("composer").addEventListener("keydown", event => {
 document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
-  if (currentMode === "book") book.composer();
+  unfold(false);
   grow(); drawMention();
 });
 $("text").addEventListener("click", () => drawMention());
 $("text").addEventListener("blur", hidePicker);
 $("text").addEventListener("keydown", (event) => {
   if (mentionKey(event)) return;
-  if (event.key === "Escape" && !event.isComposing && currentMode !== "book") { // The manuscript stays open.
+  if (event.key === "Escape" && !event.isComposing) { // The manuscript stays open.
     if (currentMode !== "ask") activateCommand("chat");
-    else if (room && quotes.has(room.id)) setQuote(null);
+    else if (attachedQuote()) setQuote(null);
   }
   // Let the IME handle Enter during composition.
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) send(event);

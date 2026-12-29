@@ -39,6 +39,36 @@ class Limits(unittest.TestCase):
             self.assertEqual("5h — · 7d — left", r.Claude().status(True)["note"])
             self.assertNotIn("auth login", r.Claude().status(True)["note"])
 
+    def test_a_paused_usage_page_is_named_and_left_alone(self):
+        soon = time.localtime(time.time() + 1800)
+        for clock in (time.strftime("%I:%M%p", soon).lower().lstrip("0"), time.strftime("%H:%M", soon)):
+            screen = "\x1b[2CThe usage page is\x1b[1C rate limited until %s. r to retry" % clock
+            self.assertEqual(time.strftime("%H:%M", soon), time.strftime("%H:%M", time.localtime(r.usage_pause(r.bare_screen(screen)))))
+        self.assertIsNone(r.usage_pause(r.bare_screen("Current session 3% used")))
+        past = time.strftime("%H:%M", time.localtime(time.time() - 600))
+        self.assertGreater(r.usage_pause("ratelimiteduntil" + past), time.time())
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / ".claude.json").write_text(json.dumps({"projects": {root: {"hasTrustDialogAccepted": True}}}))
+            def shown(text):
+                return patch.object(r, "read_chunks", return_value=[text.encode()])
+            with patch.object(r, "owned_process"), patch.object(r, "kill_group"):
+                with shown("Could not load usage. r to retry"):
+                    self.assertEqual((None, None), r.claude_usage("example", root, [root]))
+                with shown("rate limited until " + clock), self.assertRaises(r.UsagePaused):
+                    r.claude_usage("example", root, [root])
+        claude = r.Claude()
+        with patch.object(r, "find_binary", return_value="/usr/bin/fake"), \
+                patch.object(r, "quick", return_value=(0, '{"loggedIn":true,"authMethod":"claude.ai"}')), \
+                patch.object(r, "claude_usage", side_effect=r.UsagePaused(time.time() + 600)) as usage:
+            for _ in range(3):
+                state = claude.status(True)
+            usage.assert_called_once()
+            self.assertTrue(state["online"])
+            self.assertRegex(state["note"], r"^Usage back at \d\d:\d\d$")
+            claude.usage_back = 0
+            usage.side_effect = [(10, 20)]
+            self.assertEqual("5h 90% · 7d 80% left", claude.status(True)["note"])
+
     def test_usage_keeps_cli_profile_and_respects_trust(self):
         with tempfile.TemporaryDirectory() as root:
             config = Path(root) / "config"
@@ -155,6 +185,9 @@ class Base(unittest.TestCase):
             f.write_text(FAKE)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
         os.environ["FAKE_DIR"] = str(self.top)
+        own = patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.top / "claude-home"))  # Not the skills of whoever runs this.
+        own.start()
+        self.addCleanup(own.stop)
         self.app = r.App(str(self.top / "home"), {"claude": r.Claude(str(self.top / "claude")), "gpt": r.Codex(str(self.top / "codex"))}, self.top / "board")
         self.room = self.app.rooms[self.app.new_room(self.app.add_project(str(self.p)))]
 
@@ -209,7 +242,7 @@ class Paper(Base):
     def turn(self, ch, block, text):
         fence = "[C1 P%d]\n<<<<<<<\n%s\n=======\n%s\n>>>>>>>\n"
         self.room._call = lambda agent, stage, upto, extra, turn: "Shorter.\n```edits\n" + fence % (
-            next(n for n, k in extra["places"].items() if k == block["key"]), extra["words"][block["key"]], text) + "```"
+            next(n for n, k in turn.reading["places"].items() if k == block["key"]), turn.reading["words"][block["key"]], text) + "```"
         self.room.paper("book-send", dict(comments=[], agent="gpt", text="shorter", seen=[block["key"]]*2,
                                           draft=self.room.drafts.version))
         self.room.worker.join(20)
@@ -335,9 +368,6 @@ Private details of the entry.
 \bibitem[1]{numbered}""")
         labels = {"test2024":["Le Test and Gödel","2025a"],"sample":["Doe et al.","2026"]}
         self.assertEqual(self.room.paper("book",{})["citations"],labels)
-        self.assertEqual(self.room.paper("chapter",{})["citations"],labels)
-        with self.assertRaises(r.UserError):
-            self.room.paper("chapter",{"path":"latex/build/main.bbl"})
         outside = self.top / "other.bbl"
         bbl.rename(outside)
         bbl.symlink_to(outside)
@@ -362,9 +392,6 @@ Private details of the entry.
         (aux.parent / "other.aux").write_text(r"\newlabel{outside}{{42}{1}}")
         labels = {"sec:demo":"2.3.3", "fig:demo":"B.1", "tab:demo":"2.1", "eq:test":"3.4a"}
         self.assertEqual(self.room.paper("book",{})["crossrefs"],labels)
-        self.assertEqual(self.room.paper("chapter",{})["crossrefs"],labels)
-        with self.assertRaises(r.UserError):
-            self.room.paper("chapter",{"path":"latex/build/main.aux"})
         outside = self.top / "other.aux"
         aux.rename(outside)
         aux.symlink_to(outside)
@@ -545,9 +572,8 @@ Fit \& more & $-0.21$ \\
         self.assertIsNone(r.passage.in_chinese([said(r.passage.FIRST_READ)]))
         self.assertTrue(r.passage.in_chinese([said("Shorter"), auto, said(r.passage.FIRST_READ), dict(who="gpt", text="Done.")]))
         self.assertFalse(r.passage.in_chinese([auto, said("Shorter, please")]))
-        reading = r.passage.prompt([], dict(text="Text."), dict(writing="readback"), "Claude", True)
-        self.assertIn("Answer in Chinese.", reading)
-        self.assertNotIn("Answer in Chinese.", r.passage.prompt([], dict(text="Text."), dict(writing="readback"), "Claude"))
+        for chinese, language in ((True, "in Chinese."), (False, "in English.")):
+            self.assertIn("feedback " + language, r.passage.first_read("Text.", "Claude", chinese))
         self.assertFalse(self.room.author_in_chinese([]))
         self.room.data["messages"].append(said("先读这一节"))
         self.assertTrue(self.app.rooms[self.app.new_room(str(self.p))].author_in_chinese([]))
@@ -558,18 +584,10 @@ Fit \& more & $-0.21$ \\
         for new in ("Body.","Part I: Learned estimators.\nBody.",title.replace("\\noindent","")):
             self.assertFalse(r.comments.allowed(title,new,False))
 
-    def test_empty_replacement_needs_valid_selection_and_complete_fences(self):
-        empty = "Remove.\n```passage\n```"
-        suggest = r.passage.suggestion
-        self.assertEqual(suggest(empty,"One small step.",[4,9]),"One step.")
-        self.assertEqual(suggest("```passage\r\n\r\n```","First. Second.",[0,6]),"Second.")
-        self.assertEqual(suggest(empty,"First. Second.",[7,14]),"First.")
-        self.assertEqual(suggest(empty,"甲乙丙",[1,2]),"甲丙")
-        self.assertEqual(suggest(empty,"One.\n\nTwo.\n\nThree.",[6,10]),"One.\n\nThree.")
-        for span in (None,[0,3],[2,5],[2,2]):
-            self.assertIsNone(suggest(empty,"abc",span))
-        for reply in ("Delete it.",empty[:-1],empty+"\nExtra.",empty+"\n"+empty):
-            self.assertIsNone(suggest(reply,"abc",[1,2]))
+    def test_words_around_a_deletion_close_up(self):
+        for text,(a,b),left in (("One small step.",(4,9),"One step."),("First. Second.",(0,6),"Second."),("First. Second.",(7,14),"First."),
+                                ("甲乙丙",(1,2),"甲丙"),("One.\n\nTwo.\n\nThree.",(6,10),"One.\n\nThree.")):
+            self.assertEqual(r.passage._delete_selection(text,a,b),left)
 
     def test_an_old_failed_deletion_reads_as_words(self):
         edit = self.revise(self.first,"One small step.")
@@ -599,7 +617,7 @@ Fit \& more & $-0.21$ \\
         self.run_it()
         self.assertNotIn("measured step",self.calls()[-1]["prompt"])
 
-    def test_project_readers_share_context_without_resuming_or_writing(self):
+    def test_both_keep_one_memory_and_find_the_draft_on_the_table(self):
         extra = self.top / "related"
         extra.mkdir()
         self.app.add_project(str(extra))
@@ -608,7 +626,7 @@ Fit \& more & $-0.21$ \\
         r.write_json(self.app.home / "read-roots.json", [str(local)])
         self.settle(self.at(0,4),self.revise(self.at(0,4),"Updated wording."))
         self.first_read(self.mini,"Use this phrasing later")
-        reach = [str(extra),str(local),"Updated wording.","Use this phrasing later","Next section."]
+        reach = [str(extra),str(local),"Use this phrasing later"]
         for agent in ("claude","gpt",None):
             if agent:
                 self.room.paper("book-send",dict(self.cursor(),comments=[],agent=agent,text="Check the chapter",seen=[self.first["at"]]*2))
@@ -627,16 +645,31 @@ Fit \& more & $-0.21$ \\
             self.assertEqual(call["cwd"],str(self.p))
             for item in [self.first["path"],*reach]:
                 self.assertIn(item,prompt)
+            table = next((self.app.home/"table").iterdir())
+            draft = table/self.first["path"]
+            self.assertIn(str(draft),prompt)
+            for words in ("Updated wording.","Next section.","[P2] ¶2"):
+                self.assertIn(words,draft.read_text())
+            self.assertNotIn("Next section.",prompt)  # Only what is on the screen goes along.
+            self.assertEqual(stat.S_IMODE(draft.stat().st_mode),0o600)
             if agent == "claude":
-                self.assertEqual(args[args.index("--tools")+1],"Read,Grep,Glob,WebSearch")
-                self.assertEqual([str(self.room.board),str(extra),str(local)],
+                self.assertEqual([str(self.room.board),str(extra),str(local),str(table)],
                                  json.loads(args[args.index("--settings")+1])["permissions"]["additionalDirectories"])
-                self.assertIn("--no-session-persistence",args)
+                self.assertNotIn("--no-session-persistence",args)
             else:
                 self.assertEqual(args[args.index("--sandbox")+1],"read-only")
-                self.assertIn("--ephemeral",args)
+                self.assertNotIn("--ephemeral",args)
         self.assertEqual(self.room.drafts.snapshot()["pending"],{})
-        self.assertEqual(self.room.data["sessions"],{})
+        self.assertEqual(self.room.data["sessions"],{"claude":"c-test","gpt":"g-test"})
+        # The next message without the manuscript goes on in the same memory. A first read never entered it.
+        self.room.send("And now?","ask",["claude"],1)
+        self.room.worker.join(10)
+        last = self.calls()[-1]
+        self.assertEqual(last["argv"][last["argv"].index("--resume")+1],"c-test")
+        self.assertEqual(last["prompt"].count("Check the chapter"),1)  # Only the one that went to the other.
+        self.assertIn("gpt response",last["prompt"])
+        self.assertIn("without this discussion, and said:\nclaude response",last["prompt"])
+        self.assertNotIn("on the table",last["prompt"])
 
     def test_sections_multi_chapter_handoff_and_rework(self):
         first = self.revise(self.mini,"Short.","Another point.")
@@ -833,7 +866,7 @@ Fit \& more & $-0.21$ \\
         for text,part,result in [("These, including A, work.","including A","These work."),
                                  ("A, B, C","B","A, C")]:
             start=text.index(part)
-            self.assertEqual(r.passage.suggestion("```passage\n```",text,[start,start+len(part)]),result)
+            self.assertEqual(r.passage._delete_selection(text,start,start+len(part)),result)
 
     def test_a_section_can_be_read_and_an_old_range_decided(self):
         start, end = self.at(0,3), self.at(0,4)
@@ -1046,8 +1079,8 @@ class Comments(Base):
 
     def ask(self, reply, *ids, room=None, **more):
         room, prompts = room or self.room, []
-        room._call = lambda agent, stage, upto, extra, turn: prompts.append(
-            r.comments.prompt(room.data["messages"][:upto], room.data["messages"][upto-1], extra, r.NAMES, agent)) or reply
+        room._call = lambda agent, stage, upto, extra, turn: prompts.append("\n\n".join(
+            make(turn.reading, "/table") for make in (r.comments.material, r.comments.task))) or reply
         room.paper("book-send", dict(comments=list(ids), agent="gpt", draft=room.drafts.version, **more))
         room.worker.join(20)
         self.assertIsNone(room.busy)
@@ -1065,7 +1098,7 @@ class Comments(Base):
         seen = [self.blocks[0]["key"], self.blocks[1]["key"]]
         self.add("Later.", self.part(2, "which is long,"))
         reply, prompt = self.ask("It is measured noise.", text="What is noise here?", seen=seen)
-        self.assertIn("## C1 · the message below\nOn the author's screen: P1–P2", prompt)
+        self.assertIn("## C1 · the author's latest message\nOn the author's screen: P1–P2", prompt)
         self.assertNotIn("Later.", prompt)
         self.assertEqual((reply["answers"], reply.get("proposals"), reply["book"]["label"]), ([{}], None, "First · ¶1–¶2"))
         self.assertEqual([c["state"] for c in self.held().values()], ["open"])
@@ -1084,7 +1117,11 @@ class Comments(Base):
         # An earlier answer can be turned into a change.
         _, prompt = self.ask("Done.", seen=seen, feedback=reply["id"])
         self.assertIn("put into the text:\nIt is measured noise.", prompt)
-        self.assertTrue(prompt.endswith("Revise the text using this feedback."))
+        asked, answer = self.room.data["messages"][-2:]
+        self.assertEqual((asked["text"], asked["uses"], asked["bare"], "uses" in answer),
+                         ("Revise the text using this feedback.", reply["id"], True, False))
+        self.ask("Done.", text="Only the first point.", seen=seen, feedback=reply["id"])
+        self.assertEqual([self.room.data["messages"][-2].get(k) for k in ("text", "uses", "bare")], ["Only the first point.", reply["id"], None])
         # Where one file ends and the next begins, both are on the screen.
         reply, prompt = self.ask("Fine.", text="Does this follow?", seen=[self.blocks[3]["key"], self.blocks[2]["key"]])
         self.assertIn("On the author's screen: P3–P4", prompt)
@@ -1093,6 +1130,164 @@ class Comments(Base):
         for wrong in (dict(text="Hello", seen=["nowhere", "nowhere"]), dict(text=" ", seen=seen), dict(text="Hello", seen=seen, feedback="x")):
             with self.assertRaises(r.UserError):
                 self.ask("No.", **wrong)
+
+    def test_the_author_edits_a_paragraph_by_hand(self):
+        def text():
+            now = r.comments.Text(self.room.project, self.room.drafts)
+            return [(k, now.blocks[k][0]["path"], now.words(k)) for k in now.blocks]
+
+        def edit(words, n=0, was=None):
+            key, path, now = text()[n]
+            return self.room.paper("book-edit", dict(path=path, at=key, was=was or now, text=words))
+        words = lambda: [w for _, _, w in text()]
+        (key, _, first), (_, _, second) = text()[:2]
+        start, ident = len(self.room.data["messages"]), self.add("Which one?", self.part(1, second.split()[0]))
+        edit(first.replace(first.split()[0], "Now", 1))
+        note = self.room.data["messages"][-1]
+        self.assertEqual((len(self.room.data["messages"]), note["who"], note["hand"], note["previous"]), (start + 1, "system", True, {key: first}))
+        self.assertEqual(words()[:2], [first.replace(first.split()[0], "Now", 1), second])
+        self.assertEqual(self.held()[ident]["state"], "open")
+        self.assertIn("Now", self.room.paper("book-copy", dict(draft=self.room.drafts.version, base=note["id"]))["text"])
+        # Nobody overwrites words they have not seen, and a slip does not break the LaTeX.
+        for new, was in (("New.", first), ("An open {brace.", None), ("One $ sign.", None), ("\\section{New}", None), (None, None)):
+            with self.assertRaises(r.UserError):
+                edit(new, was=was)
+        self.assertEqual(len(self.room.data["messages"]), start + 1)
+        # A blank line splits the paragraph. An empty one is deleted, and Drafts brings it back.
+        edit("One.\n\nTwo.")
+        self.assertEqual(words()[:3], ["One.", "Two.", second])
+        edit(" ", n=2)
+        self.assertNotIn(second, words())
+        latest = self.room.data["messages"][-1]
+        self.room.paper("book-restore", dict(path=latest["book"]["path"], stamp=latest["book"]["stamp"], at=latest["book"]["at"],
+                                             draft=self.room.drafts.version, base=latest["id"]))
+        self.assertEqual(words()[:3], ["One.", "Two.", second])
+        # A model that is answering does not get in the way, and hears about it afterwards.
+        self.room.busy = "Working"
+        edit("One again.")
+        self.room.busy = None
+        self.assertEqual(words()[0], "One again.")
+        told = [m["text"] for m in map(self.room.history_message, self.room.data["messages"]) if m]
+        self.assertEqual(told[-1], "The author edited %s by hand. The working draft has the new words." % self.room.data["messages"][-1]["book"]["label"])
+        _, prompt = self.ask("Fine.", text="Is this clear?", seen=[text()[0][0]] * 2)
+        self.assertIn("One again.", prompt)
+
+    def test_an_edit_by_hand_wins_over_a_change_that_is_still_being_written(self):
+        first = self.blocks[0]
+        def hand(old, new):
+            text = r.comments.Text(self.room.project, self.room.drafts).words(first["key"])
+            self.room.paper("book-edit", dict(path=self.INTRO, at=first["key"], was=text, text=text.replace(old, new)))
+        def answer(ident, old, new, during):
+            def call(agent, stage, upto, extra, turn):
+                during()
+                return "Done.\n\n```edits\n" + self.edit("C1", 1, old, new) + "```"
+            self.room._call = call
+            self.room.paper("book-send", dict(comments=[ident], agent="gpt", draft=self.room.drafts.version))
+            self.room.worker.join(20)
+            return r.comments.Text(self.room.project, self.room.drafts).fitted()
+        # Elsewhere in the paragraph: both stay.
+        ident = self.add("Say how large.", self.part(0, "The noise is large."))
+        found = answer(ident, "The noise is large.", "The noise is 5%.".replace("%", "\\%"), lambda: hand("every scan", "each scan"))
+        text = next(iter(found.values()))[first["key"]]
+        self.assertTrue("5\\%" in text and "each scan" in text, text)
+        self.decide(True, *found)
+        # The same words: what the author typed stays, and the late change is not offered.
+        ident = self.add("Shorter.", self.part(0, "in each scan"))
+        self.assertEqual(answer(ident, "in each scan", "always", lambda: hand("in each scan", "in all scans")), {})
+        self.assertIn("in all scans", r.comments.Text(self.room.project, self.room.drafts).words(first["key"]))
+
+    def test_an_edit_by_hand_keeps_the_line_breaks_of_the_source(self):
+        import manuscript
+        old = "  The first line has\nmany words that\nstay as they are.\n"
+        flat = " ".join(old.split())
+        self.assertEqual(manuscript.rewrap(old, flat), old)
+        self.assertEqual(manuscript.rewrap(old, flat.replace("many", "several")), old.replace("many", "several"))
+        self.assertEqual(manuscript.rewrap(old, flat.replace("that stay", "that always stay")), old.replace("that\n", "that always\n"))
+        self.assertEqual(manuscript.rewrap(old, flat.replace("has many", "has.\n\nMany")), "  The first line has.\n\nMany words that\nstay as they are.\n")
+        self.assertEqual(manuscript.rewrap("a % note\nb", "a % note\nc"), "a % note\nc")
+        self.assertEqual(manuscript.rewrap(old, " "), "")
+
+    def test_the_partner_learns_what_was_changed_and_decided(self):
+        one = self.add("Too vague.", self.part(0, "large"))
+        first, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "The noise is large.", "The noise is 5\\%.") + "```", one)
+        self.decide(True, first["proposals"][0]["id"])
+        del self.room._call
+        self.room.data["sessions"]["gpt"] = "g-test"  # The simulated answer above left none.
+        for agent, times in (("claude", 1), ("gpt", 0)):
+            self.room.send("What do you think?", "ask", [agent], 1)
+            self.room.worker.join(10)
+            prompt = self.calls()[-1]["prompt"]
+            self.assertEqual(prompt.count("Suggested change, First · ¶1:"), times)  # The writer remembers it.
+            self.assertIn("The author accepted this change: First · ¶1 · “Too vague.”", prompt)
+        self.assertIn("C1. “large”: Too vague.", self.calls()[-2]["prompt"])
+
+    def test_exact_words_count_more_than_a_wrong_number(self):
+        one = self.add("Shorter.", self.part(2, "which is long,"))
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "A last thought, which is long, ends here.", "The end.") + "```", one)
+        self.assertEqual(reply["proposals"][0]["edits"][0]["key"], self.blocks[2]["key"])
+        two = self.add("Which one?", self.part(0, "noise"))
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 4, "noise", "scatter") + "```", two)
+        self.assertEqual(self.held()[two]["state"], "changed")  # The number is right, so the short word is found there.
+        three = self.add("Other.", self.part(1, "drift"))
+        self.ask("Done.\n```edits\n" + self.edit("C1", 3, "noise", "scatter") + "```", three)
+        self.assertEqual((self.held()[three]["state"], self.held()[three]["note"]), ("open", r.comments.UNFIT))
+
+    def test_both_discuss_the_open_text_and_one_can_change_it(self):
+        seen = [self.blocks[0]["key"], self.blocks[1]["key"]]
+        self.room.paper("book-send", dict(targets=["claude", "gpt"], text="Is this clear?", seen=seen))
+        self.room.worker.join(10)
+        answers = self.room.data["messages"][-2:]
+        self.assertEqual({m["who"] for m in answers}, {"claude", "gpt"})
+        self.assertTrue(all(m["stage"] == "paired_answer" and "answers" not in m for m in answers))
+        for call in self.calls()[-2:]:
+            self.assertIn("The paragraphs on the author's screen", call["prompt"])
+            self.assertNotIn("```edits", call["prompt"])
+        # Any answer can be put into the text, by one of them.
+        _, prompt = self.ask("Done.", seen=seen, feedback=next(m["id"] for m in answers if m["who"] == "claude"))
+        self.assertIn("put into the text:\nclaude response", prompt)
+        one = self.add("Shorter.", self.part(0, "large"))
+        for wrong in (dict(comments=[one], targets=["claude", "gpt"]), dict(comments=[one], targets=["gpt"], mode="debate"),
+                      dict(targets=[], text="Hello", seen=seen), dict(targets=["claude", "gpt"], mode="plan", text="Plan", seen=seen)):
+            with self.assertRaises(r.UserError):
+                self.room.paper("book-send", dict(wrong, draft=self.room.drafts.version))
+        # A debate and a plan start from the text as well.
+        for mode, targets in (("debate", ["claude", "gpt"]), ("plan", ["gpt"])):
+            before = len(self.calls())
+            del self.room.__dict__["_call"]
+            self.room.paper("book-send", dict(targets=targets, mode=mode, text="Restructure this?", seen=seen))
+            self.room.worker.join(20)
+            calls = self.calls()[before:]
+            self.assertIn("The paragraphs on the author's screen", calls[0]["prompt"])
+            self.assertNotIn("The paragraphs on the author's screen", calls[-1]["prompt"])
+            self.room._call = None
+
+    def test_a_message_added_during_a_change_is_answered_afterwards(self):
+        seen, prompts = [self.blocks[0]["key"]]*2, []
+        one = self.add("Shorter.", self.part(2, "which is long,"))
+        def answer(agent, stage, upto, extra, turn):
+            prompts.append((agent, stage, bool(turn.reading)))
+            if len(prompts) == 1:
+                self.room.paper("book-send", dict(targets=["gpt"], text="And the first one?", seen=seen))
+                with self.assertRaises(r.UserError):
+                    self.room.paper("book-send", dict(comments=[self.add("Late.", self.part(1, "drift"))], targets=["gpt"], draft=self.room.drafts.version))
+                return "Done.\n```edits\n" + self.edit("C1", 3, "which is long, ") + "```"
+            return "It is fine.\n```edits\n" + self.edit("C1", 1, "is large", "is high") + "```"
+        self.room._call = answer
+        self.room.paper("book-send", dict(comments=[one], targets=["gpt"], draft=self.room.drafts.version))
+        self.room.worker.join(10)
+        self.assertEqual(prompts, [("gpt", "rewrite", True)]*2)
+        self.assertEqual(self.held()[one]["state"], "changed")
+        self.assertEqual([m["edits"][0]["new"] for m in self.room.drafts.state()[1].values()], ["", "is high"])
+
+    def test_words_about_the_text_leave_a_plan_as_it_is(self):
+        draft = self.reviewed()
+        seen = [self.blocks[0]["key"]]*2
+        self.assertEqual(self.room.candidate()["state"], "reviewed")
+        self.ask("Shorter.\n```edits\n" + self.edit("C1", 1, "is large", "is high") + "```", text="Shorten it.", seen=seen)
+        self.ask("Done.", self.add("Vague.", self.part(1, "drift")))
+        self.assertEqual(self.room.candidate()["state"], "reviewed")
+        self.ask("I see.", text="Step 2 should come first.", seen=seen)
+        self.assertEqual((self.room.candidate()["message"], self.room.candidate()["state"]), (draft["id"], "outdated"))
 
     def test_a_follow_up_without_a_new_change_keeps_the_earlier_one(self):
         one = self.add("Too vague.", self.part(0, "large"))
@@ -1146,10 +1341,11 @@ class Comments(Base):
             self.edit("C4", 3, ", which is long,") + self.edit("C5", 4, "6\\%", "5.1\\%") + "```",
             far, last, why, size, term, text="Keep it brief.")
         self.assertIn("[P1] ¶1\nThe noise is large. The noise \\cite{a} hides the signal\nin every scan.", prompt)
-        self.assertIn("(Read-only)\n\\begin{equation}", prompt)
+        table = self.room.table(r.comments.prepare(self.p, [], self.room.drafts, dict(text="?", seen=[self.blocks[0]["key"]]*2))["extra"]["pages"])
+        self.assertIn("(Read-only)\n\\begin{equation}", (table/self.INTRO).read_text())
         self.assertIn("## C1 · P1\nMarked text:\nnoise\nComment:\nCall it scatter everywhere.", prompt)
         self.assertIn("## C5 · P4", prompt)
-        self.assertTrue(prompt.endswith("Keep it brief."))
+        self.assertEqual(self.room.data["messages"][-2]["text"], "Keep it brief.")
         self.assertEqual(reply["text"], "**1, 3–5.** Done.")
         self.assertIn("starts with its number in bold" if len(reply["answers"]) > 1 else "without a number", prompt)
         self.assertNotIn("comments", reply)
@@ -1187,8 +1383,6 @@ class Comments(Base):
         self.add("Drop the clause but keep the comma.", self.part(2, "which is long,"), id=last)
         _, again = self.ask("**1.** No.", last)
         self.assertIn("Earlier suggestion, not accepted:\n- , which is long,\n+ (deleted)", again)
-        self.assertIn("C2. “is large”: Give a number.", again)
-        self.assertIn("The scatter is 3", again)
 
     def test_an_answer_settles_a_comment_and_silence_does_not(self):
         one, two, three = [self.add(t, self.part(0, "large")) for t in ("What is this?", "And this?", "Shorter.")]
@@ -1305,158 +1499,33 @@ class Comments(Base):
         self.assertEqual(self.held()[one]["state"], "open")
 
 
-class Passage(Base):
-    def setUp(self):
-        super().setUp()
-        self.path = "latex/chapters/introduction.tex"
-        self.chapter = self.p / self.path
-        self.chapter.parent.mkdir(parents=True)
-        self.raw = "An 🪐 old phrase.\\cite{source}\nMore here.\n\nSecond paragraph."
-        self.doc = "\\chapter{Intro}\n\\label{ch:intro}\n\n" + self.raw + "\n\nAnother paragraph.\n"
-        self.chapter.write_bytes(self.doc.replace("\n","\r\n").encode())
+class Harness(Base):
+    """Each model comes with its own skills, memory and settings."""
+    def test_claude_brings_the_skills_of_its_user_and_project(self):
+        for name in ("house-style", "Checks_2", "odd name"):
+            folder = self.top/"claude-home"/"skills"/name
+            folder.mkdir(parents=True)
+            (folder/"SKILL.md").write_text("Rules")
+        (self.top/"claude-home"/"skills"/"empty").mkdir()
+        (self.p/".claude"/"skills"/"units").mkdir(parents=True)
+        (self.p/".claude"/"skills"/"units"/"SKILL.md").write_text("Rules")
+        args = r.Claude().command(self.p, None, ["/board"], {})
+        self.assertEqual(args[args.index("--allowedTools")+1], "WebSearch,Skill(Checks_2),Skill(house-style),Skill(units)")
+        self.assertEqual(json.loads(args[args.index("--settings")+1])["permissions"]["additionalDirectories"],
+                         ["/board", str(self.top/"claude-home"/"skills"), str(self.p/".claude"/"skills")])
+        alone = r.Claude().command(self.p, None, [], {"alone": True})
+        self.assertEqual(alone[alone.index("--tools")+1], "")
+        self.assertNotIn("--allowedTools", alone)
+        self.assertFalse([a for a in [*args, *r.Codex().command(self.p, None, [], {})] if "compact" in a.lower()])
 
-    def load(self):
-        return self.room.paper("new-passage", dict(path=self.path,first=1,last=2,text=self.raw))["id"]
-
-    def speak(self, mid, stage, who="claude", **fields):
-        self.room.paper("revise", dict(base=mid,stage=stage,agent=who,**fields))
-        self.room.worker.join(10)
-        self.assertIsNone(self.room.busy)
-        answer = self.room.data["messages"][-1]
-        self.assertEqual(answer.get("status"),"ok",answer)
-        self.assertEqual(answer["passage_id"],mid)
-        return answer
-
-    def test_scoped_sources_and_stale_preview(self):
-        self.chapter.with_name("link.tex").symlink_to(self.chapter)
-        (self.p/"chapters").symlink_to(self.chapter.parent)
-        self.assertEqual(self.room.paper("chapter",{})["files"], [self.path])
-        self.assertEqual(self.room.paper("chapter",dict(path=self.path))["paragraphs"], [[3,5],[6,7],[8,9]])
-        for invalid in ("../outside.tex","chapters/introduction.tex",str(self.chapter),
-                        "latex/chapters/link.tex","latex/chapters/parked/intro.tex"):
-            with self.assertRaises(r.UserError):
-                self.room.paper("chapter",dict(path=invalid))
-        self.chapter.write_text(self.doc.replace("old","edited"))
-        with self.assertRaisesRegex(r.UserError,"changed"):
-            self.load()
-        self.app.remove_project(str(self.p))
-        with self.assertRaises(r.UserError):
-            self.room.paper("chapter",{})
-        self.assertEqual([],self.room.data["messages"])
-
-    def test_independent_read_then_author_intent(self):
-        self.room.post("user","prior chat")
-        self.room.data["sessions"]["claude"]="regular-session"
-        self.room.data["seen"]["claude"]=1
-        mid=self.load()
-        self.speak(mid,"guidance",text="my private hypothesis")
-        first=self.speak(mid,"readback",text="leaked note",quote=mid)
-        call=self.calls()[-1]
-        self.assertIn(self.raw,call["prompt"])
-        for excluded in ("my private hypothesis","prior chat","leaked note",self.path,str(self.p),"Another paragraph"):
-            self.assertNotIn(excluded,call["prompt"])
-        self.assertNotEqual(call["cwd"],str(self.p))
-        self.assertNotIn("--resume",call["argv"])
-        self.assertIn("--no-session-persistence",call["argv"])
-        self.assertEqual(call["argv"][call["argv"].index("--tools")+1],"")
-        self.speak(mid,"guidance",text="Now compare the intended message.")
-        prompt=self.calls()[-1]["prompt"]
-        self.assertIn(first["text"],prompt)
-        self.assertIn("Now compare",prompt)
-        self.assertEqual(self.room.data["sessions"],{"claude":"regular-session"})
-        self.assertEqual(self.room.data["seen"]["claude"],1)
-        self.assertFalse(self.room.waiting())
-        self.run_it()
-        chat=self.calls()[-1]
-        self.assertIn("regular-session",chat["argv"])
-        self.assertNotIn("my private hypothesis",chat["prompt"])
-
-    def test_review_selection_handoff_and_reconnect(self):
-        original=self.chapter.read_bytes()
-        mid=self.load()
-        comment=self.speak(mid,"guidance",text="How does this read?")
-        start=self.raw.index("old")
-        with patch.object(r,"run_turn",return_value="Only the adjective.\n```passage\nprecise\n```") as run:
-            proposal=self.speak(mid,"rewrite","gpt",text="only the first change",quote=comment["id"],span=[start,start+3])
-        self.assertIn(comment["text"],run.call_args.args[2])
-        self.assertIn('"Selected text to replace": "old"',run.call_args.args[2])
-        self.assertIsNone(run.call_args.args[3])
-        self.assertNotIn("```",proposal["text"])
-        after=self.raw.replace("old","precise")
-        self.assertEqual(after,proposal["suggestion"])
-        self.assertEqual(1,sum(m.get("kind")=="passage" for m in self.room.view()["messages"]))
-        readback=self.speak(mid,"readback",proposal=proposal["id"])
-        blind=self.calls()[-1]["prompt"]
-        self.assertIn(after,blind)
-        for excluded in [self.raw,comment["text"],"only the first change",proposal["text"]]:
-            self.assertNotIn(excluded,blind)
-        with patch.object(r,"run_turn",return_value="```passage\nupdated\n```"):
-            revised=self.speak(mid,"rewrite","gpt",text="refine",quote=readback["id"],proposal=proposal["id"],
-                               span=[start,start+7])
-        self.assertEqual(after.replace("precise","updated"),revised["suggestion"])
-        saved=self.room.paper("save-passage",dict(base=mid,proposal=proposal["id"]))["id"]
-        self.restart()
-        copy=self.room.paper("copy-passage",dict(base=saved))["text"]
-        for expected in [self.path,"v2",self.raw,after,"PDF"]:
-            self.assertIn(expected,copy)
-        for other in ("How does this read?","only the first","Another paragraph"):
-            self.assertNotIn(other,copy)
-        self.assertEqual(original,self.chapter.read_bytes())
-        self.assertEqual(2,self.room.message(saved)["version"])
-        self.assertIn(after,Path(self.room.export()).read_text())
-        with self.assertRaises(r.UserError):
-            self.room.paper("save-passage",dict(base=saved,proposal=proposal["id"]))
-        for changed in [self.doc.replace("old","outside"),self.doc+self.raw,self.doc.replace("old","precise"),
-                        self.doc.replace("Second paragraph.","Second paragraph.\nA new line.")]:
-            self.chapter.write_text(changed)
-            with self.assertRaises(r.UserError):
-                self.room.paper("copy-passage",dict(base=saved))
-
-    def test_no_accidental_versions(self):
-        mid=self.load()
-        for span in ([-1,3],[0,90000],[0,0],[1,False],"all"):
-            with self.assertRaises(r.UserError):
-                self.room.paper("revise",dict(base=mid,text="fix",agent="gpt",stage="rewrite",span=span))
-        for partial in ("Looks fine.", "```passage\nHalf an answer","\n```passage\nx\n```\n```passage\ny\n```"):
-            with patch.object(r,"run_turn",return_value=partial):
-                response=self.speak(mid,"rewrite","gpt",text="fix")
-            self.assertNotIn("suggestion",response)
-        new=self.room.paper("new-passage",dict(base=mid,text="Independent manuscript"))["id"]
-        self.speak(new,"rewrite","gpt",text="rewrite this")
-        self.assertNotIn("Second paragraph",self.calls()[-1]["prompt"])
-        self.assertIn("--ephemeral",self.calls()[-1]["argv"])
-        self.assertEqual(self.room.message(new)["version"],1)
-        self.speak(new,"guidance",text="unrelated suggestion")
-        restored=self.room.paper("save-passage",dict(base=new,restore=mid))["id"]
-        self.speak(restored,"guidance",text="continuing the original")
-        self.assertNotIn("unrelated suggestion",self.calls()[-1]["prompt"])
-        self.assertIn("Second paragraph",self.calls()[-1]["prompt"])
-
-    def test_two_devices_and_busy_room(self):
-        mid=self.load()
-        def save(word):
-            try:
-                return self.room.paper("save-passage",dict(base=mid,text=word))["id"]
-            except r.UserError:
-                return None
-        with ThreadPoolExecutor(2) as pool:
-            accepted=list(filter(None,pool.map(save,["desktop","mobile"])))
-        self.assertEqual(1,len(accepted))
-        with self.assertRaises(r.UserError):
-            self.room.paper("revise",dict(base=mid,stage="readback",agent="claude"))
-        waiting=threading.Event()
-        with patch.object(r,"run_turn",side_effect=lambda *args: waiting.wait(5) and "ok"):
-            self.room.paper("revise",dict(base=accepted[0],stage="readback",agent="claude"))
-            try:
-                self.assertTrue(self.room.view()["writing"])
-                with self.assertRaises(r.UserError):
-                    self.room.send("do not mix","ask",["gpt"],1)
-                with self.assertRaises(r.UserError):
-                    self.room.paper("save-passage",dict(base=accepted[0],text="different"))
-            finally:
-                waiting.set()
-                self.room.worker.join(10)
-        self.assertFalse(self.room.view()["writing"])
+    def test_condensing_the_memory_is_shown(self):
+        for agent, event in ((r.Claude(), {"type": "system", "subtype": "status", "status": "compacting"}),
+                             (r.Codex(), {"type": "item.started", "item": {"type": "context_compaction"}})):
+            shown = []
+            turn = r.Turn(shown.append, {}, {"model": "", "effort": ""})
+            agent.parse(event, turn)
+            agent.parse({"type": "system", "subtype": "status", "status": None} if agent.key == "claude" else dict(event, type="item.completed"), turn)
+            self.assertEqual((turn.steps, shown), (["Condensing its memory"], [{"step": "Condensing its memory"}]))
 
 
 class Flow(Base):
@@ -1477,7 +1546,7 @@ class Flow(Base):
             claude, gpt = calls["claude"]["argv"], calls["gpt"]["argv"]
             self.assertEqual("read-only", gpt[gpt.index("--sandbox") + 1])
             self.assertEqual("dontAsk", claude[claude.index("--permission-mode") + 1])
-            self.assertEqual("Read,Grep,Glob,WebSearch", claude[claude.index("--tools") + 1])
+            self.assertEqual("Read,Grep,Glob,WebSearch,Skill", claude[claude.index("--tools") + 1])
             permissions = json.loads(claude[claude.index("--settings") + 1])["permissions"]
             self.assertEqual([str(self.room.board)] + ([path] if added else []), permissions["additionalDirectories"])
         self.assertIn("--resume", claude)
@@ -1954,7 +2023,9 @@ class FollowUps(Base):
                 return "OK"
             with patch.object(self.room, "_call", side_effect=answer):
                 self.run_it("ask", ["gpt"])
-            self.assertEqual([("gpt", "answer"), ("claude", "answer"), ("gpt", "answer")], calls)
+            # Two more messages wait, one for the partner and one for both.
+            self.assertEqual([("gpt", "answer"), ("claude", "paired_answer"), ("gpt", "paired_answer"), ("gpt", "answer")],
+                             [calls[0], *sorted(calls[1:3]), *calls[3:]])
 
     def test_quote_survives_restart_and_model_cursor_without_duplicate_body(self):
         msg = self.room.post("claude", "Left edge" + "x" * 55000 + "Right edge", status="ok")
@@ -2674,11 +2745,17 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
                          self.top / "gem-board")
         self.room = self.app.rooms[self.app.new_room(self.app.add_project(str(self.p)))]
 
-    def test_partner_first_read(self):
-        mid=self.room.paper("new-passage",dict(text="A sentence."))["id"]
-        self.room.paper("revise",dict(base=mid,stage="readback",agent="gemini"))
-        self.room.worker.join(10)
-        self.assertEqual(self.room.data["messages"][-1]["text"],"Gemini answer")
+    def test_a_text_only_partner_gets_the_open_chapter(self):
+        (self.p/"main.tex").write_text("\\section{One}\nFirst words.\n\nSecond words.\n")
+        keys = [b["key"] for b in self.room.paper("book",{})["chapters"][0]["blocks"] if b["kind"] == "prose"]
+        with patch.object(r, "run_turn", return_value="Fine.") as run:
+            self.room.paper("book-send",dict(targets=["gemini"],text="Does it follow?",seen=[keys[0]]*2))
+            self.room.worker.join(10)
+        prompt = run.call_args.args[2]
+        self.assertIn("===== main.tex",prompt)
+        self.assertIn("Second words.",prompt)
+        self.assertNotIn(str(self.app.home),prompt)
+        self.assertFalse((self.app.home/"table").exists())
 
     def test_no_project_list_sent_to_text_only_partner(self):
         other = self.top / "other-project"
@@ -2726,9 +2803,7 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
             self.assertNotIn('id="delegate"', html)
             self.assertIn('let currentMode = "ask"', js)
             menu = js.split("const commands = {", 1)[1].split("};", 1)[0]
-            for name in ("model", "plan", "debate", "delegate"):
-                self.assertIn(name + ": [", menu)
-            self.assertNotIn("run:", menu)
+            self.assertEqual(["plan", "debate", "revise", "read"], re.findall(r"(\w+): \[", menu))
             for name in (key, "gpt"):
                 self.assertIn('id="logo-' + name + '"', page)
                 self.assertIn(r.LOGOS[name], page)
