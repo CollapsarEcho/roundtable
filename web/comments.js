@@ -3,18 +3,19 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still} = reader;
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still, foot} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
   const places = new Map(), choices = new Map(), removed = new Map();
-  let editing, field, timer, pending, waiting;
+  let editing, field, timer, pending, waiting, picked; // `picked`: the paragraphs of the words selected last.
 
   const all = () => active() ? (room.comments || []).filter(c => inScope(c.path)) : [];
   // A change that no longer fits, or that somebody took back, leaves its comment open.
-  const state = c => c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
+  // One whose change waits for the rest of its batch is still with the model.
+  const state = c => c.held ? "sent" : c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
   const unsent = () => all().filter(c => state(c) === "open");
-  const attached = () => room.busy ? [] : inOrder(unsent().filter(going())); // They wait for the running answer.
+  const attached = () => inOrder(unsent().filter(going())); // Also while an answer runs. They are next in line then.
   // Which comments go with the next message. Feedback takes those along that it answers. Once both have given their
   // feedback on a comment, it waits until the author picks one of the two, or ticks it again.
   function going() {
@@ -23,20 +24,21 @@ function makeComments(reader) {
     return c => source ? given.has(c.id) && choices.get(c.id) !== false : choices.get(c.id) ?? !given.has(c.id);
   }
   const both = m => m.stage === "paired_answer" && m.status === "ok";
+  // The comments that a message answers. Others may have been sent in between.
+  function asked(i) {
+    const {asks} = room.messages[i], before = room.messages.slice(0,i);
+    return (asks ? before.filter(m => asks.includes(m.id)) : [before.findLast(m => m.who === "user" && !m.aside)]).flatMap(m => m?.comments || []);
+  }
   function answered(id) {
     const i = room.messages.findIndex(m => m.id === id);
-    const question = i >= 0 && both(room.messages[i]) && room.messages.slice(0,i).findLast(m => m.who === "user" && !m.aside);
-    return new Set((question?.comments || []).map(c => c.id));
+    return new Set((i >= 0 && both(room.messages[i]) ? asked(i) : []).map(c => c.id));
   }
   function heard() {
     const words = new Map();
-    let question;
-    for (const m of room.messages) {
-      if (m.who === "user" && !m.aside) {
-        question = m.comments;
-        for (const c of question || []) words.delete(c.id); // Asked again. Only the latest answer counts.
-      } else if (question && both(m)) for (const c of question) words.set(c.id,c.text);
-    }
+    room.messages.forEach((m,i) => {
+      if (m.who === "user" && !m.aside) for (const c of m.comments || []) words.delete(c.id); // Asked again. Only the latest answer counts.
+      if (both(m)) for (const c of asked(i)) words.set(c.id,c.text);
+    });
     return new Set(unsent().filter(c => words.get(c.id) === c.text).map(c => c.id)); // Not when it was rewritten since.
   }
 
@@ -150,14 +152,14 @@ function makeComments(reader) {
   function offer() {
     clearTimeout(timer);
     const range = selected(), picked = range && pick(range);
-    if (picked === null) toast("Choose Preview before selecting changed text.");
+    if (picked === null) toast(reader.looking() ? "Tap Done before selecting this text." : "Choose Preview before selecting changed text.");
     if (!picked || (editing && (editing.id || field.value.trim()))) return;
     open({text:"",...picked},range.getBoundingClientRect());
   }
   document.addEventListener("selectionchange",() => {
-    if (!touch.matches || !selected() || document.activeElement === field) return;
+    if (!touch.matches) return;
     clearTimeout(timer);
-    timer = setTimeout(offer,450);
+    if (selected() && document.activeElement !== field) timer = setTimeout(offer,260);
   });
   article.addEventListener("pointerdown",() => clearTimeout(timer));
   document.addEventListener("pointerup",event => {
@@ -213,7 +215,8 @@ function makeComments(reader) {
 
   function open(c, near) {
     if (editing) finish();
-    if (c.id && state(c) === "sent") return toast(NAMES[sender(c)] + " is working on this comment.");
+    if (!c.id) picked = c.parts.map(p => p.key);
+    if (c.id && state(c) === "sent") return toast(busyWith(c));
     if (!c.id && document.activeElement === $("text")) $("text").blur();
     editing = c;
     form(c);
@@ -226,7 +229,8 @@ function makeComments(reader) {
       field.focus({preventScroll:true});
     }
   }
-  const sender = c => Object.keys(room.live || {})[0] || "gpt";
+  const busyWith = c => c.held ? "This change comes together with the others." : c.queued ? "This comment is next in line." :
+    NAMES[Object.keys(room.live || {})[0] || "gpt"] + " is working on this comment.";
 
   // Next to the text with a mouse. It scrolls along with its words.
   function float(near) {
@@ -234,7 +238,7 @@ function makeComments(reader) {
     const left = near ? near.left + near.width/2 - width/2 : area.left + area.width/2 - width/2;
     box.style.width = width + "px";
     box.style.left = Math.max(16,Math.min(area.width-width-16,left-area.left)) + "px";
-    const under = near ? near.bottom+10 : area.top+area.height/3, room = area.bottom-16-under;
+    const under = near ? near.bottom+10 : area.top+area.height/3, room = foot()-16-under;
     const over = near && box.offsetHeight > room && near.top-10-box.offsetHeight > area.top+60;
     box.style.top = (over ? near.top-10-box.offsetHeight : under) - area.top + panel.scrollTop + "px";
     if (!over && box.offsetHeight > room) panel.scrollBy({top:box.offsetHeight-room,behavior:still() ? "auto" : "smooth"});
@@ -336,7 +340,7 @@ function makeComments(reader) {
   function row(c, goes, given) {
     if (removed.has(c.id)) return el("li",{class:"gone"},el("span",{},"Comment deleted"),action("Undo",() => restore(c)));
     const now = state(c), waits = now === "open", on = waits && goes(c);
-    const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? "Being answered" :
+    const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? c.held ? "Change ready. Comes with the others" : c.queued ? "Next in line" : "Being answered" :
       [c.state === "changed" ? UNFIT : c.note || given.has(c.id) && "Both gave feedback",outdated(c) && CHANGED].filter(Boolean).join(" · ");
     const tick = waits ? el("button",{type:"button",class:"tick",role:"checkbox","aria-checked":String(on),
       "aria-label":on ? "Goes with the message" : "Left out of the message",title:on ? "Goes with the message" : "Left out of the message",
@@ -349,7 +353,7 @@ function makeComments(reader) {
       }},icon("check")) : el("span",{class:"tick"},icon(now === "sent" ? "history" : "edit"));
     const body = el("button",{type:"button",class:"comment-text",onclick:() => {
       if (now === "changed") { fold(); return visit(change(c.change)); }
-      if (now === "sent") return toast(NAMES[sender(c)] + " is working on this comment.");
+      if (now === "sent") return toast(busyWith(c));
       edit(c,line);
     }},el("small",{},...excerpt(quoteOf(c),90)),el("span",{},c.text),
       about ? el("em",{},about) : null);
@@ -391,7 +395,7 @@ function makeComments(reader) {
     const shown = inOrder([...all(),...[...removed.values()].filter(c => !room.comments.some(x => x.id === c.id))]);
     if (!shown.length) list.hidden = true;
     const y = list.scrollTop;
-    const goes = room.busy ? () => false : going(), given = heard();
+    const goes = going(), given = heard();
     list.replaceChildren(el("ol",{},...shown.map(c => row(c,goes,given))));
     list.scrollTop = y;
     redraw();
@@ -440,15 +444,15 @@ function makeComments(reader) {
           return edit(now,line);
         }
         if (now && state(now) === "changed") return visit(change(now.change));
-        if (now) return toast(NAMES[sender(now)] + " is working on this comment.");
+        if (now) return toast(busyWith(now));
         const b = locate(c.at);
         if (b) show(b);
         else toast("This passage is no longer in the text.");
       })))));
   }
 
-  return {all,attached,at,open,edit,draw,mark,refresh,finish,fold,sent,pick,
+  return {all,attached,at,open,edit,writing:() => !!editing,picked:() => picked,draw,mark,refresh,finish,fold,sent,pick,
     count:() => unsent().length,
     sentOff(ids) { for (const id of ids) choices.delete(id); fold(); },
-    reset() { shut(); list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
+    reset() { shut(); picked = null; list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
 }

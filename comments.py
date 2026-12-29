@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import manuscript
 import passage
@@ -58,7 +59,7 @@ def follow(items, records):
         parts = []
         for p in c["parts"]:
             for m in records:
-                before, now = m.get("previous", {}).get(p["key"]), m.get("revisions", {}).get(p["key"])
+                before, now = m.get("back", {}).get(p["key"]) or (m.get("previous", {}).get(p["key"]), m.get("revisions", {}).get(p["key"]))
                 if before and now and now.count(p["text"]) > 1:
                     a = nearest(now, p["text"], moved(before, now, p["span"][0]))
                     p = dict(p, span=[a, a + len(p["text"])])
@@ -97,27 +98,85 @@ class Text:
         others = [k for k, (ch, _) in self.blocks.items() if ch["path"] == path and all(w in self.words(k) for w in wanted)]
         return others[0] if len(others) == 1 else None
 
-    def fit(self, change):
-        """The changed paragraphs on today's text, or None once the words to change are gone."""
+    def homes(self, change):
+        """Today's paragraphs for those that a change was written for, or None once the words to change are gone."""
         groups, result = {}, {}
         for edit in change["edits"]:
             groups.setdefault((edit["path"], edit["key"]), []).append(edit)
         for (path, key), edits in groups.items():
             here = self.find(path, key, [e["old"] for e in edits])
-            text = here and replaced(self.words(here), edits, change["previous"].get(key))
-            if text is None or here in result:
+            found = here and located(self.words(here), edits, change["previous"].get(key))
+            if not found or here in result:
                 return None
-            result[here] = text
+            result[here] = key, found
         return {k: result[k] for k in sorted(result, key=self.order)}
+
+    def spots(self, change):
+        """What a change replaces in today's paragraphs."""
+        homes = self.homes(change)
+        return homes and {k: found for k, (_, found) in homes.items()}
+
+    def fit(self, change):
+        """The changed paragraphs on today's text, or None once the words to change are gone."""
+        spots = self.spots(change)
+        return spots and {k: put(self.words(k), found) for k, found in spots.items()}
 
     def fitted(self):
         """Waiting changes that still fit, in reading order."""
         found = {i: fit for i, m in self.pending.items() if (fit := self.fit(m))}
         return dict(sorted(found.items(), key=lambda item: self.order(next(iter(item[1])))))
 
+    def linked(self, idents):
+        """The places of waiting changes that are decided together, as paragraphs of today's text."""
+        result = {}
+        for i in idents:
+            if groups := together(self.pending[i]):
+                here = {key: k for k, (key, _) in self.homes(self.pending[i]).items()}
+                result[i] = [[here[k] for k in group] for group in groups]
+        return result
 
-def replaced(text, edits, before=None):
-    """The text after these edits, or None if they do not fit. Other edits may have moved the words since."""
+
+def tokens(text):
+    return re.findall(r"[A-Za-z0-9]+|[^\W_]", text)
+
+
+@lru_cache(maxsize=512)
+def moves(before, after):
+    """What leaves a paragraph and what arrives in it, as runs of six words."""
+    a, b = tokens(before), tokens(after)
+    runs = lambda words: {tuple(words[i:i+6]) for i in range(len(words)-5)}
+    gone, new, fresh = set(), set(), []
+    for tag, i, j, k, l in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag != "equal":
+            gone |= runs(a[i:j])
+            new |= runs(b[k:l])
+            fresh += b[k:l]
+    return gone, new, set(fresh)
+
+
+def together(change):
+    """Places of a change that only make sense together, by the paragraphs that its edits were written for: words that
+    leave one and arrive in another, or a paragraph that another one takes in."""
+    keys = change["book"]["keys"]
+    if len(keys) < 2:
+        return []
+    owner, before, after = {k: k for k in keys}, change["previous"], change["revisions"]
+    parts = {k: moves(before[k], after[k]) for k in keys}
+    for one in keys:
+        others = [k for k in keys if k != one]
+        linked = [k for k in others if len(parts[one][0] & parts[k][1]) > 2]
+        if not linked and not after[one].strip():
+            words = {w for w in tokens(before[one]) if len(w) > 4 or not w.isascii()}
+            best = max(others, key=lambda k: len(words & parts[k][2]))
+            linked = [best] if len(words) > 2 and 2*len(words & parts[best][2]) >= len(words) else []
+        for k in linked:
+            owner = {i: owner[one] if o == owner[k] else o for i, o in owner.items()}
+    groups = [[k for k in keys if owner[k] == o] for o in dict.fromkeys(owner.values())]
+    return [g for g in groups if len(g) > 1]
+
+
+def located(text, edits, before=None):
+    """Where these edits go in the text, or None if they do not fit. Other edits may have moved the words since."""
     spots = []
     for e in edits:
         shifted = before and before != text and text.count(e["old"]) > 1
@@ -126,11 +185,19 @@ def replaced(text, edits, before=None):
             return None
         spots.append((a, a + len(e["old"]), e["new"]))
     spots.sort()
-    if any(b > c for (_, b, _), (c, _, _) in zip(spots, spots[1:])):
-        return None
+    return None if any(b > c for (_, b, _), (c, _, _) in zip(spots, spots[1:])) else spots
+
+
+def put(text, spots):
     for a, b, new in reversed(spots):
         text = text[:a] + new + text[b:] if new.strip() else passage._delete_selection(text, a, b)
     return text if text.strip() else ""
+
+
+def replaced(text, edits):
+    """The text after these edits, or None if they do not fit."""
+    spots = located(text, edits)
+    return spots and put(text, spots)
 
 
 def back(comment):
@@ -147,7 +214,7 @@ def reviewable(project, drafts):
             found += [text.pending[i] for i in text.fitted()]
         except (OSError, ValueError):
             pass
-    return found
+    return [m for m in found if m["id"] not in drafts.held]
 
 
 def place(text, comment):
@@ -187,9 +254,10 @@ def on_screen(text, seen):
     return keys, {ch["path"] for ch in text.chapters[first:last+1]}
 
 
-def prepare(project, chosen, drafts, message=None, attach=False):
+def prepare(project, chosen, drafts, message=None, attach=False, beside=()):
     """Everything one turn needs: numbered comments, the paragraphs around them, and the working draft of every file.
-    A message without comments counts as one comment on the paragraphs in view."""
+    A message without comments counts as one comment on the paragraphs in view. `beside` names changes of the same batch
+    that the author has not seen yet."""
     text = Text(project, drafts)
     files = {ch["path"] for ch in text.chapters}
     if any(c["path"] not in files for c in chosen):
@@ -201,7 +269,7 @@ def prepare(project, chosen, drafts, message=None, attach=False):
     paths = [ch["path"] for ch in text.chapters]
     placed.sort(key=lambda item: (paths.index(item[0]["path"]), text.order(item[1][0]) if item[1] else -1,
                                   item[0]["parts"][0]["span"][0] if item[0]["parts"] else 0))
-    listed, notes = [], []
+    listed, notes, ids = [], [], {c["id"] for c in chosen}
     # One line of numbers runs through all files, so a place never needs its file name.
     numbers, pages = {}, {}
     for ch in text.chapters:
@@ -219,7 +287,7 @@ def prepare(project, chosen, drafts, message=None, attach=False):
     if attach and len(whole) > MATERIAL:
         raise ValueError("This is too much text for one turn. Send the comments of one chapter at a time.")
     # What the author already turned down, or has not decided, tells the model what was missing.
-    earlier = {i: m for m in drafts.records if m.get("edits") for i in m["comments"]}
+    earlier = {i: m for changes in (drafts.records, text.pending.values()) for m in changes if m.get("edits") for i in m["comments"]}
     follows = message and next((m for m in drafts.state()[1].values() if m["id"] == message.get("change")), None)
     if follows:
         earlier[None] = follows
@@ -242,6 +310,18 @@ def prepare(project, chosen, drafts, message=None, attach=False):
     if listed and message and message.get("feedback"):
         notes.insert(0, "The author asked for feedback on these comments before and chose this reply. Change the text along its lines, "
                         "unless the author's latest message says otherwise:\n" + message["feedback"])
+    # The author talked on about a change instead of deciding on it, and now wants the outcome in the text.
+    waiting = [(m, spots) for m in text.pending.values() if message and message.get("feedback") and m["chat"] == message["chat"]
+               and not ids & set(m["comments"]) and (spots := text.spots(m))]
+    if waiting:
+        notes.insert(0, undecided(waiting, text, numbers))
+    others = [f"[{'P' + str(numbers[e['key']]) if e['key'] in numbers else e['path']}]\n- {e['old']}\n+ {e['new'] or '(deleted)'}"
+              for m in drafts.records if m["id"] in beside for e in m.get("edits", [])]
+    if others:
+        notes.insert(0, "The author sent these comments while earlier ones were being answered, and reviews all changes together. These are "
+                        "already suggested. The draft does not have them yet:\n" + "\n".join(others) + "\nDo not repeat them, and stay clear of the "
+                        "words they replace. If a comment needs the same words changed again, write a replacement that also does what the "
+                        "earlier one does, so that the author can take yours alone, and say so.")
     count = len(listed)
     keys = list(dict.fromkeys(k for _, found, _ in placed for k in found))
     if not chosen and len(keys) > 1:  # Everything between the first and the last paragraph is on the screen too.
@@ -257,7 +337,8 @@ def prepare(project, chosen, drafts, message=None, attach=False):
                  stamps={ch["path"]: ch["stamp"] for ch in text.chapters},
                  marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
                  labels={k: label(text, [k], "") for k in numbers},
-                 captions=[k for k in numbers if "caption" in text.blocks[k][1]])
+                 captions=[k for k in numbers if "caption" in text.blocks[k][1]],
+                 waiting={m["id"]: spots for m, spots in waiting})
     return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
                 **({"follows": follows["id"]} if follows else {}))
 
@@ -288,6 +369,33 @@ def around(text, numbers, keys, neighbours):
             last = k
         return "\n\n".join(lines)
     return ""
+
+
+def undecided(waiting, text, numbers):
+    """Suggestions of this discussion that the author has not decided on."""
+    lines = []
+    for n, (change, spots) in enumerate(waiting, 1):
+        lines.append(f"Suggestion {n}" + (": " + one(change["asked"], 200) if change.get("asked") else ""))
+        for key, found in spots.items():
+            for a, b, new in found:
+                old = text.words(key)[a:b]
+                if sum(map(len, lines)) + len(old) + len(new) > NEAR:
+                    old, new = one(old, 240), one(new, 240) if new.strip() else ""
+                lines.append(f"[P{numbers[key]}]\n- {old}\n+ {new or '(deleted)'}")
+    return ("These suggestions from this discussion still wait for the author's decision. The draft does not have them:\n" + "\n".join(lines) +
+            "\nIf you change words that one of them replaces, yours takes its place. So start from that suggestion, keep what is still good in "
+            "it, cover all of its places, and write your replacements from the words of the draft. Do not repeat or mention the others.")
+
+
+def takes_over(changes, waiting):
+    """The waiting suggestions that a new change replaces: it rewrites words in every place they touch."""
+    for change in changes:
+        mine = [(e["key"], e["at"], e["at"] + len(e["old"])) for e in change["edits"]]
+        found = [i for i, spots in waiting.items() if all(any(k == key and c < b and a < d for k, c, d in mine)
+                                                          for key, places in spots.items() for a, b, _ in places)]
+        if found:
+            change["replaces"] = found
+            waiting = {i: spots for i, spots in waiting.items() if i not in found}
 
 
 def tried(change):
@@ -520,24 +628,40 @@ def revision(reply, reading, cut=False):
                             book=dict(path=path, stamp=reading["stamps"][path], at=AT + ident, keys=keys, label=name),
                             previous={k: reading["words"][k] for k in keys}, revisions={k: after[k] for k in keys}))
         outcome.update({n: dict(change=ident) for n in members})
+    takes_over(changes, reading.get("waiting", {}))
     return text.strip(), changes, result(outcome)
 
 
-def decide(project, idents, accept, drafts, post):
+def decide(project, idents, accept, drafts, post, places=None):
     """Decide on changes in a row, each on the text that the ones before it left. Returns those done and those that
-    no longer fit because another change rewrote their words. Each file gets its own record."""
-    if type(accept) is not bool:
+    no longer fit because another change rewrote their words. Each file gets its own record. A decision about one change
+    can be limited to some of its places, given as paragraphs of today's text. The others go on waiting."""
+    if type(accept) is not bool or places is not None and not (len(idents) == 1 and places and isinstance(places, list)):
         raise ValueError("Choose a change.")
     pending = drafts.state()[1]
-    text, done, unfit, records = None, [], [], []
+    text, done, unfit, records, step = None, [], [], [], uuid.uuid4().hex[:12]
     for ident in idents:
         change = pending.pop(AT + str(ident), None)
         if not change:
             continue  # Decided on another device in the meantime.
-        name = change["book"]["label"]
+        name, part = change["book"]["label"], {}
+        if places is not None or change.get("of"):
+            text = text or Text(project, drafts)
+            homes, keys = text.homes(change), change["book"]["keys"]
+            if places is not None:
+                if not homes or not all(k in homes for k in places):
+                    raise ValueError("The text changed. Check this change again.")
+                keys = {homes[k][0] for k in places}
+                keys |= {k for group in together(change) if keys & set(group) for k in group}
+                here = [k for k in homes if homes[k][0] in keys]
+                name = label(text, here[:1], "") + (f" +{len(here)-1}" if len(here) > 1 else "")
+            # The rest waits. How many that are tells the reader whether the change is settled.
+            part = dict(step=step, left=len(change["book"]["keys"]) - len(keys))
+            change = manuscript.only(change, keys)
+            part["places"] = change["book"]["keys"]
         if not accept:
-            records.append(dict(book=dict(change["book"], keys=[], layout=[]), writing="decision", proposal=change["id"],
-                                revisions={}, previous={}, text=name + " · Kept current text"))
+            records.append(dict(book=dict(change["book"], keys=[], layout=[], label=name), writing="decision", proposal=change["id"],
+                                revisions={}, previous={}, text=name + " · Kept current text", **part))
             done.append(ident)
             continue
         text = text or Text(project, drafts)
@@ -545,12 +669,15 @@ def decide(project, idents, accept, drafts, post):
         if not fit:
             unfit.append(ident)
             continue
-        mine = {}
+        mine, homes = {}, text.homes(change)
         for key, after in fit.items():
             ch = text.blocks[key][0]
             record = mine.setdefault(ch["path"], dict(
                 book=dict(path=ch["path"], stamp=ch["stamp"], at=AT + change["id"], keys=[], layout=[], label=name),
-                writing="decision", proposal=change["id"], revisions={}, previous={}, text=name + " · Revision accepted"))
+                writing="decision", proposal=change["id"], revisions={}, previous={}, text=name + " · Revision accepted",
+                **(dict(part, places=[]) if part else {})))
+            if part:
+                record["places"].append(homes[key][0])
             record["book"]["keys"].append(key)
             record["previous"][key] = text.words(key)
             parts = manuscript.fragments(after)

@@ -25,6 +25,8 @@ To pair GPT with Gemini, replace `claude` with `gemini` and enter your Gemini AP
 3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
 4. Choose **Drafts → Copy accepted edits**. Paste the instructions into your project agent to update the files and compile the PDF.
 
+Swipe sideways on a wide table or equation to see the rest. The reader includes [XCharter Math](web/XCharter-Math-LICENSE.txt) and keeps the original TeX when you select a formula.
+
 For discussion, use `/debate` to compare views or `/plan` to draft a proposal.
 
 ## Privacy and updates

@@ -764,6 +764,9 @@ class Room:
         self.clients = set()
         self.busy = None
         self.writing = False
+        self.queue = []  # Comments that were sent during a turn and wait for theirs.
+        self.batch = None  # Set while comments wait. Answers of one batch show their changes together, after the last one.
+        self.made = []  # The changes of this turn and of those that wait for it.
         self.live = {}
         self.procs = {}
         self.stop_flag = threading.Event()
@@ -799,7 +802,7 @@ class Room:
                 "choices": dict(self.data.get("choices", {})),
                 "deferred": self.data.get("deferred", []),
                 "candidate": self.candidate(), "summary_card": self.summary_card(),
-                "busy": self.busy, "writing": self.writing, "live": json.loads(json.dumps(self.live)),
+                "busy": self.busy, "writing": self.writing, "batch": self.batch, "live": json.loads(json.dumps(self.live)),
                 "archived": bool(self.data.get("archived")),
             }
 
@@ -950,7 +953,7 @@ class Room:
     def set_busy(self, stage):
         with self.lock:
             self.busy = stage
-            self.emit({"type": "busy", "busy": stage, "writing": self.writing, "candidate": self.candidate(),
+            self.emit({"type": "busy", "busy": stage, "writing": self.writing, "batch": self.batch, "candidate": self.candidate(),
                        "summary_card": self.summary_card()})
 
     def registered(self):
@@ -976,7 +979,7 @@ class Room:
                     self.app.choose_manuscript(self.project, body.get("paths"))
                 return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
             if action in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review", "book-edit"):
+                          "book-send", "book-review", "book-edit", "book-undo"):
                 self.registered()
                 if action == "book-comment":
                     return self.comment(body)
@@ -987,23 +990,25 @@ class Room:
                         if str(self.project) in manuscript.CHOSEN:
                             edits = self.drafts.state()
                             for field, group in zip(("saved", "pending"), edits):
-                                snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items()}
+                                snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items() if m["id"] not in self.drafts.held}
                             snapshot["only"] = manuscript.contents(self.project)
                         if any(m.get("edits") for m in self.drafts.state()[1].values()):
-                            snapshot["fitted"] = comments.Text(self.project, self.drafts).fitted()
+                            text = comments.Text(self.project, self.drafts)
+                            snapshot["fitted"] = {k: v for k, v in text.fitted().items() if k not in self.drafts.held}
+                            snapshot["linked"] = text.linked(snapshot["fitted"])
                         if action == "book":
                             return {"chapters": floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts)),
                                     **manuscript.preview(self.project), "drafts": snapshot}
                         # A finished edit now comes from the source, so an open reader needs the new text.
                         applied = "landed" in body and body["landed"] != snapshot["landed"]
                         if applied or "draft" in body and any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
-                                                   or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
+                                                   or m.get("reshapes") or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
                                                    for m in snapshot["history"]):
                             snapshot["chapters"] = floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts))
                         return snapshot
                 with self.lock, self.drafts.lock:
                     messages = self.data["messages"]
-                    if action == "book-send" and not (body.get("comments") or body.get("change")):
+                    if action == "book-send" and (self.busy or not (body.get("comments") or body.get("change"))):
                         return self.send_comments(body)  # The words count, not the version of the draft on screen.
                     if action == "book-edit":  # The words count here too. A model that is answering does not get in the way.
                         return {"id": self.post("system", **manuscript.edit_paragraph(self.project, body, self.drafts))["id"]}
@@ -1017,6 +1022,8 @@ class Room:
                         return self.send_comments(body)
                     if action == "book-review":
                         return self.review_comments(body)
+                    if action == "book-undo":
+                        return self.take_back(str(body.get("change") or ""))
                     if action == "book-decision":
                         decision = manuscript.decide(self.project, messages, body, self.drafts)
                         return {"id": self.post("system", **decision)["id"]}
@@ -1026,8 +1033,10 @@ class Room:
                     if body.get("agent") not in self.app.seats:
                         raise UserError("Choose a reader.")
                     meta = manuscript.first_read(self.project, messages, body, self.drafts)
-                    reading = meta.pop("extra")
-                    return self.send(passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
+                    reading, wish = meta.pop("extra"), str(body.get("text") or "").strip()
+                    if wish:
+                        meta["wish"] = reading["wish"] = wish
+                    return self.send(wish or passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
             raise UserError("Unknown action")
         except ValueError as exc:
             raise UserError(str(exc)) from exc
@@ -1069,6 +1078,25 @@ class Room:
             if kept != items:
                 self.app.keep_comments(self, kept)
 
+    def take_over(self, changes, bare, held):
+        """A new change that replaces waiting ones answers their comments too. Returns what these comments become."""
+        with self.drafts.lock:
+            pending = {m["id"]: m for m in self.drafts.state()[1].values()}
+            items = self.app.comments.get(self.data["project"], [])
+        moved = {}
+        for change in changes:
+            old = [pending[i] for i in change.pop("replaces", []) if i in pending]  # The author may have decided meanwhile.
+            if not old:
+                continue
+            change["replaces"] = [m["id"] for m in old]
+            if bare and not change["comments"]:  # The author thinks of the change by its first request.
+                change["asked"] = "\n".join(dict.fromkeys(m["asked"] for m in old if m.get("asked"))) or change["asked"]
+            for c in items:  # A comment that the author rewrote since then still waits for its own answer.
+                if c.get("change") in change["replaces"] and "changed" in (c["state"], c["state"] == "sent" and comments.back(c)):
+                    moved[c["id"]] = dict(change=change["id"], **(held if c["state"] == "changed" else {}))
+                    change["comments"] += [c["id"]] if c["id"] not in change["comments"] else []
+        return moved
+
     def send_comments(self, body):
         """A message while the manuscript is open, with or without comments."""
         wanted, mode, quote = body.get("comments") or [], body.get("mode", "ask"), body.get("quote")
@@ -1091,7 +1119,7 @@ class Room:
         writes = bool(body.get("change") or body.get("feedback"))
         if (chosen or writes) and mode != "ask" or writes and len(targets) != 1:
             raise UserError("Choose one of them to change the text.")
-        reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note),
+        reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note, chat=self.data["id"]),
                                  attach=not all(self.app.agents[a].reads_files for a in targets))
         reading, note = reply.pop("extra"), passage.check_text(
             note or ("Please give your feedback on these comments." if len(targets) > 1 else "Please address these comments."))
@@ -1099,6 +1127,12 @@ class Room:
             return self.send(note, mode, targets, 1, quote=quote, seen=body["seen"])
         if not str(body.get("text") or "").strip():
             reply["bare"] = bool(chosen or source)  # The chat shows only the comments, or the reply to use.
+        if self.busy and chosen and not writes and mode == "ask":  # They wait for the running answer.
+            about = {k: reply[k] for k in ("comments", "bare", *(("book", "writing") if len(targets) == 1 else ())) if reply.get(k)}
+            self.send(note, "ask", targets, 1, reply=about, quote=quote, seen=body.get("seen"), waits=True)
+            if len(targets) == 1:
+                self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="", queued=True) for c in chosen})
+            return
         if len(targets) > 1 or mode != "ask":  # They discuss the text or the comments. One of them can change it afterwards.
             about = {k: reply[k] for k in ("comments", "bare") if reply.get(k)}
             return self.send(note, mode, targets, body.get("rounds", 1), reply=about, quote=quote, seen=body.get("seen"), reading=reading)
@@ -1106,6 +1140,29 @@ class Room:
             reply["uses"] = source["id"]
         self.send(note, "ask", targets, 1, reply={k: v for k, v in reply.items() if v is not False}, quote=quote, reading=reading)
         self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="") for c in chosen})
+
+    def address(self, group, upto):
+        """Answer the comments that waited, all at once, on the draft as it is now. False if that is not possible."""
+        targets, ids = group[0]["targets"], {i for sent in group for i in sent["comments"]}
+        try:
+            with self.lock, self.drafts.lock:
+                chosen = [c for c in self.app.comments.get(self.data["project"], []) if c["id"] in ids]
+                if not chosen:
+                    return False  # Feedback from both leaves them open, so the author may have removed them.
+                reply = comments.prepare(self.project, chosen, self.drafts, dict(seen=group[-1]["seen"], text=""), beside=self.made,
+                                         attach=not all(self.app.agents[a].reads_files for a in targets))
+                self.writing = self.writing or len(targets) == 1
+                if len(targets) == 1:
+                    self.mark_comments({i: dict(queued=False) for i in ids})
+        except (OSError, ValueError) as exc:
+            with self.lock:
+                self.mark_comments({c["id"]: dict(state=comments.back(c), queued=False) for c in self.app.comments.get(self.data["project"], [])
+                                    if c["id"] in ids and c["state"] == "sent"})
+                self.post("system", str(exc), status="error")
+            return False
+        reading = dict(reply.pop("extra"), asks=[sent["id"] for sent in group])
+        self._answer(targets, upto, reading, reply if len(targets) == 1 else {})
+        return True
 
     def look(self, request, agents):
         """The manuscript as it is when a message that was added during a turn gets its answer."""
@@ -1135,19 +1192,51 @@ class Room:
 
     def review_comments(self, body):
         """Decide on the change for one comment, or on several in a row."""
-        ids, accept = body.get("changes"), body.get("accept")
+        ids, accept, places = body.get("changes"), body.get("accept"), body.get("places")
         if not isinstance(ids, list) or not 0 < len(ids) <= comments.MOST:
             raise UserError("Choose a change.")
-        done, unfit = comments.decide(self.project, ids, accept, self.drafts, lambda records: self.post_all("system", records))
+        done, unfit = comments.decide(self.project, ids, accept, self.drafts, lambda records: self.post_all("system", records), places)
         if not done:
             raise UserError("The text of this change is different now. Its comment is open again." if unfit else "This change was already decided.")
+        # While some places of a change wait, so does its comment. In the end one accepted place settles it.
+        waiting = {m["id"] for m in self.drafts.state()[1].values()}
+        used = {m["proposal"] for m in manuscript.standing(self.drafts.records) if m["who"] == "system" and m.get("proposal") in done and m["revisions"]}
         # A comment rewritten since then still waits for its answer.
-        self.mark_comments({c["id"]: None if accept else dict(state="open", change=None) for c in self.app.comments.get(self.data["project"], [])
-                            if c.get("change") in done and c["state"] == "changed"})
-        return {"done": len(done), "unfit": len(unfit)}
+        mine = {c["id"]: None if c["change"] in used else dict(state="open", change=None) for c in self.app.comments.get(self.data["project"], [])
+                if c.get("change") in done and c["change"] not in waiting and c["state"] == "changed"}
+        self.mark_comments(mine)
+        return {"done": len(done), "unfit": len(unfit), **({"open": True} if any(mine.values()) else {})}
+
+    def take_back(self, ident):
+        """Undo what was decided about a change. It waits for a decision again, and so do its comments."""
+        note = manuscript.take_back(self.project, ident, self.drafts)
+        change = next((m for m in self.drafts.records if m["id"] == note["reopens"]), {})
+        mine, items = set(change.get("comments") or []), self.app.comments.get(self.data["project"], [])
+        if any(c["id"] in mine and c["state"] == "sent" for c in items):
+            raise UserError("Its comment is being answered. Undo this after the reply.")
+        if any(mine & set(m.get("comments") or []) for m in self.drafts.state()[1].values() if m["id"] != note["reopens"]):
+            raise UserError("A newer change for this comment waits. Decide on that one first.")
+        undone = [m for m in self.drafts.records if m["id"] in note["undoes"]]
+        if change and not any(m["revisions"] for m in undone):  # A discarded one.
+            places = [k for m in undone for k in m.get("places", ())]
+            if not change.get("edits") or not comments.Text(self.project, self.drafts).fit(manuscript.only(change, places) if places else change):
+                raise UserError("The text of this change is different now.")
+        done = self.post("system", **note)["id"]
+        if mine:
+            sent = {c["id"]: c for m in (self.app.rooms[change["chat"]].data["messages"] if change["chat"] in self.app.rooms else [])
+                    if m["who"] == "user" for c in m.get("comments", []) if c["id"] in mine and c.get("parts")}
+            waits = dict(state="changed", change=change["id"])
+            with self.drafts.lock:
+                items = self.app.comments.get(self.data["project"], [])
+                here = {c["id"] for c in items}
+                # A comment that the author rewrote since then stays as it is.
+                self.app.keep_comments(self, [dict(c, **waits) if c["id"] in sent and c["state"] == "open" and c["text"] == sent[c["id"]]["text"] else c
+                                              for c in items] + [dict({k: c[k] for k in ("id", "path", "parts", "text")}, ts=time.time(), **waits)
+                                                                 for i, c in sent.items() if i not in here])
+        return {"id": done, "change": note["reopens"]}
 
     # -- Entry points
-    def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None):
+    def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None, waits=False):
         if mode not in ("ask", "plan", "debate"):
             raise UserError("Unknown discussion mode.")
         text = text.strip()
@@ -1160,7 +1249,7 @@ class Room:
                 raise UserError("The project folder is missing: %s" % self.project)
             if self.busy and self.stop_flag.is_set():
                 raise UserError("Still stopping. Send your message when this finishes.")
-            if self.busy and (reply or mode != "ask"):
+            if self.busy and (reply and not waits or mode != "ask"):
                 raise UserError("Wait for the current discussion to finish.")
             fields = dict(reply or {}, **({"seen": seen} if seen else {}))
             if quote is not None:
@@ -1171,17 +1260,29 @@ class Room:
                     raise UserError("Choose a message, card or report in this chat.")
                 fields["quote"] = quote
             self.archive(False)  # Whoever writes in an archived chat goes on with it.
+            if self.busy and waits:
+                sent = self.post("user", text, **fields)
+                self.queue.append(dict(id=sent["id"], comments=[c["id"] for c in fields["comments"]], targets=targets, seen=seen))
+                self.batch = self.batch or uuid.uuid4().hex[:12]
+                self.set_busy(self.busy)
+                return
             if self.busy:
                 fields["aside_targets"] = targets
                 self.post("user", text, aside=True, **fields)
+                if self.writing and seen and len(targets) == 1:  # It may ask for a change as well.
+                    self.batch = self.batch or uuid.uuid4().hex[:12]
+                    self.set_busy(self.busy)
                 return
             rename = self.data["title"] == "New chat" and not self.data.get("named")
             if rename:
                 self.data["title"] = one_line(fields["comments"][0]["text"] if fields.get("bare") else text, 24)
-            self.post("user", text, **fields)
+            sent = self.post("user", text, **fields)
+            if reading and fields.get("comments"):
+                reading = dict(reading, asks=[sent["id"]])  # Others may write before the answer comes.
             if rename:
                 self.emit({"type": "title", "title": self.data["title"]})
             self.stop_flag.clear()
+            self.made = []
             self.writing = bool(fields.get("writing"))
             self.input_upto = len(self.data["messages"])
             self.set_busy("Getting ready")
@@ -1289,11 +1390,25 @@ class Room:
             while True:
                 # The last check and handoff to an idle room are one decision.
                 with self.lock:
-                    pending = self._unanswered()
-                    if self.stop_flag.is_set() or not pending:
+                    pending, group = self._unanswered(), []
+                    if self.stop_flag.is_set() or not (pending or self.queue):
                         self._finish()
                         return
+                    if self.queue and (mode == "ask" or not pending):
+                        to = self.queue[0]["targets"]
+                        group = [sent for sent in self.queue if sent["targets"] == to]
+                        self.queue = [sent for sent in self.queue if sent["targets"] != to]
                     upto = len(self.data["messages"])
+                if group:
+                    # Messages without comments for the same model get their answer in this turn too.
+                    if not self.address(group, upto):
+                        continue
+                    with self.lock:
+                        pending = [m for m in pending if not set(m.get("aside_targets") or who) <= set(to)]
+                        if not pending:
+                            continue
+                        pending += self._unanswered()
+                        upto = len(self.data["messages"])
                 if mode == "debate":
                     if len(self._round(who, "independent", upto=upto)) == 2:
                         self._summarize()
@@ -1316,11 +1431,15 @@ class Room:
                     self._finish()
 
     def _finish(self):
-        if self.writing:
+        if self.writing or self.batch:
             with self.drafts.lock:
                 # Stopped or failed: these comments can be sent again.
-                self.mark_comments({c["id"]: dict(state=comments.back(c)) for c in self.app.comments.get(self.data["project"], [])
-                                    if c["state"] == "sent" and c.get("chat") == self.data["id"]})
+                self.mark_comments({c["id"]: dict(state=comments.back(c) if c["state"] == "sent" else c["state"], queued=False, held=False)
+                                    for c in self.app.comments.get(self.data["project"], [])
+                                    if (c["state"] == "sent" or c.get("held")) and c.get("chat") == self.data["id"]})
+                if self.drafts.show(self.made):
+                    self.broadcast(self.drafts.clients, {"type": "draft", "version": self.drafts.version})
+        self.queue, self.batch = [], None
         self.live.clear()
         self.writing = False
         self.set_busy(None)
@@ -1670,14 +1789,23 @@ class Room:
                 if changes:
                     meta["proposals"] = changes
                     meta["book"] = dict(meta["book"], keys=list(dict.fromkeys(k for c in changes for k in c["book"]["keys"])))
+                held = {}
+                if self.batch:  # More comments came. The author gets all changes at once, after the last answer.
+                    meta["batch"], held = self.batch, dict(held=True)
+                    with self.drafts.lock:
+                        self.drafts.held.update(c["id"] for c in changes)
+                self.made += [c["id"] for c in changes]
                 # A comment that got an answer is done, like one whose change was accepted. The chat keeps both and can
                 # open it again. A follow-up without a new change leaves the earlier one to decide on.
                 waiting = {c["id"] for c in self.app.comments.get(self.data["project"], []) if comments.back(c) == "changed"}
-                self.mark_comments({o["id"]: dict(state="changed", change=o["change"]) if o.get("change") else
-                                    dict(state="changed") if o["id"] in waiting else
-                                    dict(state="open", note=o["note"]) if o.get("note") else None
-                                    for o in outcome if "id" in o})
+                self.mark_comments({**self.take_over(changes, meta.get("bare"), held),
+                                    **{o["id"]: dict(state="changed", change=o["change"], **held) if o.get("change") else
+                                       dict(state="changed") if o["id"] in waiting else
+                                       dict(state="open", note=o["note"]) if o.get("note") else None
+                                       for o in outcome if "id" in o}})
             self.live.pop(agent, None)
+            if turn.reading and turn.reading.get("asks"):
+                meta = dict(meta, asks=turn.reading["asks"])  # The answer does not follow its question.
             if text or status == "error" or meta.get("review_of"):
                 question = None
                 if status == "ok" and stage in CHAT_STAGES:
@@ -1700,18 +1828,22 @@ class Room:
         if message.get("kind") == "passage" or message.get("passage_id") or message.get("writing") in ("join", "split", "delete"):
             return None  # Kinds of work that earlier versions had.
         if message.get("book") and message["who"] == "system":  # What the author decided about a change.
+            if message.get("undoes"):
+                return dict(message, kind="history", text="The author undid the decision about %s. %s" % (message["book"]["label"],
+                            "The change waits again." if message.get("reopens") else "The draft has the earlier words."))
             if message.get("hand"):
                 return dict(message, kind="history", text="The author edited %s by hand. The working draft has the new words." % message["book"]["label"])
             if not message.get("proposal"):
                 return None
             change = next((p for m in self.data["messages"] for p in [m, *m.get("proposals", [])] if p["id"] == message["proposal"]), {})
-            return dict(message, kind="history", text="The author %s this change: %s%s" % (
-                "accepted" if message.get("revisions") else "turned down", message["book"]["label"],
+            return dict(message, kind="history", text="The author %s this %s: %s%s" % (
+                "accepted" if message.get("revisions") else "turned down", "part of a change" if message.get("places") else "change", message["book"]["label"],
                 " · " + comments.one(change["asked"], 300) if change.get("asked") else ""))
         if message.get("writing") == "readback":
             return None if message["who"] == "user" else dict(message, kind="history", text=(
-                "%s read %s for the first time, without this discussion, and said:\n%s" % (
-                    NAMES[message["who"]], message["book"]["label"], message["text"])))
+                "%s read %s for the first time, without this discussion%s, and said:\n%s" % (
+                    NAMES[message["who"]], message["book"]["label"],
+                    " but with this wish of the author: " + comments.one(message["wish"], 300) if message.get("wish") else "", message["text"])))
         if message.get("comments") or message.get("proposals"):
             return dict(message, text=comments.said(message))
         if message["who"] != "system" or message.get("closed_for"):
@@ -1762,7 +1894,7 @@ class Room:
         cwd, references, readable, reading = self.project, [], [], turn.reading
         if stage == "readback":
             # A new reader every time, who does not know what the author wants to say.
-            prompt = passage.first_read(reading["text"], NAMES[agent], self.author_in_chinese(self.data["messages"][:upto]))
+            prompt = passage.first_read(reading["text"], NAMES[agent], self.author_in_chinese(self.data["messages"][:upto]), reading.get("wish"))
             with tempfile.TemporaryDirectory(prefix="roundtable-reader-") as empty:
                 return run_turn(provider, Path(empty), prompt, None, turn, register, stopped, [], dict(turn.choice, alone=True))
         work = folder = None
@@ -1781,8 +1913,10 @@ class Room:
             with self.lock:
                 session = self.data["sessions"].get(agent)
                 start = self.data["seen"][agent] if session else 0
-                news = []
-                for message in self.data["messages"][start:upto]:
+                news, asks, waits = [], (reading or {}).get("asks", ()), {sent["id"] for sent in self.queue}
+                for i, message in enumerate(self.data["messages"][:upto]):
+                    if message["id"] not in asks and (i < start or message["id"] in waits):
+                        continue
                     if extra and message.get("stage") in (*PLAN_STAGES, "summary") and extra.endswith("\n" + message["text"]):
                         continue  # included in full at the end of the prompt
                     m = self.history_message(message)
@@ -1790,7 +1924,7 @@ class Room:
                     known = session and (not message.get("writing") or message.get("joined"))
                     if not m or (known and m["who"] == agent and m.get("stage") != "execute"):
                         continue
-                    if reading and message.get("comments") and message is self.data["messages"][upto-1]:
+                    if reading and message.get("comments") and (message["id"] in asks or message is self.data["messages"][upto-1]):
                         m = message  # The task quotes its comments in full.
                     if m["who"] == "system" and len(m["text"]) > 12000:
                         m = dict(m, text=m["text"][:12000] + "\n[Excerpt. The full report is available in Roundtable.]")
@@ -1971,6 +2105,8 @@ class App:
                 for c in items:
                     if c["state"] in ("sent", "answered"):  # Stopped before the answer came, or only answered by an older version.
                         c["state"] = comments.back(c)
+                    c.pop("held", None)
+                    c.pop("queued", None)
         code_file = self.home / "access-code"
         if not code_file.exists():
             write_text(code_file, secrets.token_urlsafe(18), 0o600)
@@ -2440,8 +2576,17 @@ class Handler(BaseHTTPRequestHandler):
             room, action = self.room(parts[2]), parts[3]
             if action in ("book-files", "book-source",
                           "book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review", "book-edit"):
-                return room.paper(action, body)
+                          "book-send", "book-review", "book-edit", "book-undo"):
+                result = room.paper(action, body)
+                if action in ("book-review", "book-decision") and body.get("include_draft") is True:
+                    # The decision is durable. Reuse the normal incremental read after
+                    # releasing the room lock, including any intervening device edits.
+                    try:
+                        result["drafts"] = room.paper("book-drafts", body)
+                    except (UserError, OSError):
+                        # The reader can retry just the read without resubmitting a decision.
+                        logging.warning("Could not include the draft after a decision", exc_info=True)
+                return result
             if action == "send":
                 mode = body.get("mode")
                 targets = [a for a in self.app.seats if a in (body.get("targets") or [])]
@@ -2615,7 +2760,11 @@ def font_assets(folder):
 
 def render_assets(key, provider, font_css=""):
     # Only these fixed public URLs are served before login. Resolve files at startup.
+    math_font = (WEB / "XCharter-Math.woff2").read_bytes()
+    math_url = f"/XCharter-Math.{hashlib.sha256(math_font).hexdigest()[:16]}.woff2"
     assets = {"/" + KATEX: ("text/javascript; charset=utf-8", (WEB / KATEX).read_bytes()),
+              math_url: ("font/woff2", math_font),
+              "/XCharter-Math-LICENSE.txt": ("text/plain; charset=utf-8", (WEB / "XCharter-Math-LICENSE.txt").read_bytes()),
               "/katex-LICENSE.txt": ("text/plain; charset=utf-8", (WEB / "katex-LICENSE.txt").read_bytes())}
 
     def png(url, path):
@@ -2628,7 +2777,8 @@ def render_assets(key, provider, font_css=""):
     light_path = WEB / "apple-touch-icon-light.png"
     light = png("/icon-light.png", light_path) if light_path.is_file() else dark
     # Only trusted registry identifiers are interpolated, never user input or API credentials.
-    fields = {"/*__FONTS__*/": font_css, "__partner__": key, "__Partner__": NAMES[key], "__LOGO__": LOGOS.get(key, ""),
+    fields = {"/*__FONTS__*/": font_css, "__MATH_FONT__": math_url,
+              "__partner__": key, "__Partner__": NAMES[key], "__LOGO__": LOGOS.get(key, ""),
               "__DARK_ICON__": dark, "__LIGHT_ICON__": light,
               "__GPT_LOGO__": LOGOS["gpt"], "__PARTNER_COLOR__": "D97757" if key == "claude" else "5285F6",
               "__PARTNER_INK__": "#aa4620" if key == "claude" else "#365dc0",

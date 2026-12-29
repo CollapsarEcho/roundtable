@@ -14,17 +14,22 @@ function makeReader() {
   const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
     "(min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover)");
   const beside = () => talking && split.matches;
+  // On a portrait monitor the chat lies below the text. It folds down to its message box, so the author can write while reading.
+  const tall = matchMedia("(orientation: portrait)"), stacked = () => split.matches && tall.matches, folded = () => stacked() && talking && chatHidden;
+  const chatting = () => talking && !folded(); // Its messages are on screen.
   // The chat is the ordinary one, with its own header and message box. The reader has its own bar. A wide
   // screen shows both, a phone one at a time.
   function arrange() {
     const apart = beside();
     shell.classList.toggle("apart",apart);
+    shell.classList.toggle("chat-low",folded());
     shell.classList.toggle("discuss",!opened || talking); // The chat is on screen, alone or with the text.
     $("chat-hide").title = apart ? "Hide chat" : "Back to text";
     $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
     // Two panes on one screen open and close. Two pages follow each other, so arrows lead there and back.
+    // On a portrait monitor the arrow points where the chat goes.
     for (const [id,arrow] of [["chat-show","back"],["chat-hide","forward"]])
-      $(id).querySelector("use").setAttribute("href","#i-" + (split.matches ? "panel" : arrow));
+      $(id).querySelector("use").setAttribute("href","#i-" + (!split.matches ? arrow : stacked() && id === "chat-hide" ? "down" : "panel"));
     // The cross closes a pane. With one page at a time the chat's title has the way out.
     $("book-exit").hidden = !split.matches;
     // An ordinary chat keeps the arrow once its manuscript has been read.
@@ -36,27 +41,51 @@ function makeReader() {
     try { if (localStorage.getItem("reading-" + room.id)) return true; } catch {}
     return room.messages.some(m => m.book);
   }
-  split.addEventListener("change",() => { arrange(); if (active() && following) { context(); locationBar(); } });
-  // Drag the line between text and chat. Each layout remembers its own share for the chat.
-  const divider = $("book-split"), tall = matchMedia("(orientation: portrait)");
-  const shares = {wide:39, tall:44};
+  // Only the stacked layout keeps the message box when the chat is hidden.
+  let pile = stacked();
+  for (const layout of [split,tall]) layout.addEventListener("change",() => {
+    if (opened && pile !== stacked()) {
+      if (pile) talking = !chatHidden;
+      else { chatHidden = !talking; talking = true; }
+    }
+    pile = stacked();
+    arrange();
+    if (active() && following) { context(); locationBar(); grow(); }
+  });
+  // Drag the line between text and chat, or the card by its handle. Each layout remembers its own share for the chat.
+  const divider = $("book-split"), card = $("book-card");
+  const shares = {wide:39, tall:47};
   function share(value) {
     const key = tall.matches ? "tall" : "wide", usual = value == null;
     const percent = Math.round(10*Math.min(75,Math.max(20,usual ? shares[key] : value)))/10;
-    shell.style.setProperty("--chat-" + key,percent + (tall.matches ? "fr" : "%"));
-    if (tall.matches) shell.style.setProperty("--text-tall",100-percent + "fr");
+    shell.style.setProperty("--chat-" + key,percent + (tall.matches ? "dvh" : "%"));
     divider.setAttribute("aria-orientation",tall.matches ? "horizontal" : "vertical");
     divider.setAttribute("aria-valuenow",Math.round(percent));
     return usual ? null : percent;
   }
   function resize(value, save = true) {
-    const line = following, top = line?.node.getBoundingClientRect().top;
+    const line = following, top = line?.node.getBoundingClientRect().top, y = panel.scrollTop;
     const kept = share(value);
+    if (stacked()) keepText(y);
     const key = "split-" + (tall.matches ? "tall" : "wide");
     // Keep the same paragraph in place while the lines rewrap.
     if (line) panel.scrollTop += line.node.getBoundingClientRect().top - top;
     follow();
     if (save) try { kept == null ? localStorage.removeItem(key) : localStorage.setItem(key,kept); } catch {}
+  }
+  // While the line is dragged, only what is on screen follows. That works if the browser knows how tall the rest is.
+  function skim() {
+    const whole = panel.scrollHeight;
+    shell.classList.add("moving","skim");
+    if (Math.abs(panel.scrollHeight - whole) > .01*whole + 60) shell.classList.remove("skim");
+  }
+  // Let go, everything takes its new shape at once, around the paragraph in view.
+  function lay() {
+    if (!shell.classList.contains("moving")) return;
+    const top = following?.node.getBoundingClientRect().top;
+    shell.classList.remove("moving","skim");
+    if (following) panel.scrollTop += following.node.getBoundingClientRect().top - top;
+    follow();
   }
   function savedShare() {
     let value;
@@ -65,25 +94,43 @@ function makeReader() {
   }
   // What the pointer means as a share, and the share now on screen after the limits.
   function shareAt(e) {
-    const text = panel.getBoundingClientRect(), chat = $("scroll").getBoundingClientRect(), room = shell.getBoundingClientRect();
-    const header = shell.querySelector(".top").offsetHeight; // On a portrait monitor it lies between text and chat.
-    return 100*(tall.matches ? (chat.bottom-header-e.clientY)/(chat.bottom-header-text.top) : (e.clientX-room.left)/room.width);
+    const room = shell.getBoundingClientRect();
+    return 100*(tall.matches ? (room.bottom-e.clientY)/room.height : (e.clientX-room.left)/room.width);
   }
-  const shareNow = () => {
-    const chat = $("scroll").getBoundingClientRect();
-    return shareAt({clientX:chat.right, clientY:chat.top-shell.querySelector(".top").offsetHeight});
-  };
+  const shareNow = () => shareAt({clientX:$("scroll").getBoundingClientRect().right, clientY:foot()});
   divider.onpointerdown = e => {
     if (e.button) return;
     e.preventDefault();
     divider.setPointerCapture(e.pointerId);
     divider.classList.add("dragging");
-    let moved = false;
-    divider.onpointermove = e => { moved = true; resize(shareAt(e),false); };
+    endSlide();
+    // A card pulled below its smallest height follows the pointer, and folds when it is let go there.
+    const grip = tall.matches ? e.clientY - foot() : 0, before = shareNow();
+    let moved = false, pull = 0, at = null, frame = 0;
+    const step = () => { // Once for each picture, however often the pointer reports.
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!at) return;
+      const {clientX,clientY} = at;
+      at = null;
+      moved = true;
+      if (!shell.classList.contains("moving")) skim();
+      resize(shareAt({clientX, clientY:clientY-grip}),false);
+      pull = tall.matches ? Math.max(0,clientY-grip-foot()) : 0;
+      for (const node of parts) node.style.translate = pull ? "0 " + pull + "px" : "";
+    };
+    divider.onpointermove = e => {
+      at = e;
+      frame ||= requestAnimationFrame(step);
+    };
     divider.onlostpointercapture = () => {
+      step();
       divider.onpointermove = divider.onlostpointercapture = null;
       divider.classList.remove("dragging");
-      if (moved) resize(shareNow());
+      lay();
+      for (const node of parts) node.style.translate = "";
+      if (pull > 80) { share(before); discuss(false,true,pull); }
+      else if (moved) { resize(shareNow()); if (pull) slideCard(true,pull); }
     };
   };
   divider.ondblclick = () => resize(null);
@@ -95,14 +142,50 @@ function makeReader() {
   };
   tall.addEventListener("change",savedShare);
   savedShare();
-  let opened = false, talking = false, scribe, discussionOffset, chatHidden, swipe, motion, advance, stop = 0, lastY = 0, travel = 0;
+  // The card slides up over the text and down again. The text stands still and the message box keeps its place.
+  const parts = [card,header,$("scroll"),divider];
+  let slide;
+  function slideCard(on, from, review) {
+    const name = on ? "rising" : "sinking", y = panel.scrollTop;
+    shell.classList.add(name);
+    keepText(y);
+    const high = card.offsetHeight, time = still() ? 0 : 280, move = (node,a,b) =>
+      node.animate([{translate:"0 " + a + "px"},{translate:"0 " + b + "px"}],{duration:time,easing:"cubic-bezier(.2,.8,.2,1)"});
+    slide = {name, moves:time ? parts.map(node => on ? move(node,from ?? high,0) : move(node,from ?? 0,high)) : []};
+    const bar = $("book-actions");
+    if (time && review?.height && bar.offsetHeight) slide.moves.push(move(bar,review.bottom-bar.getBoundingClientRect().bottom,0));
+    if (time) slide.moves[0].onfinish = endSlide; else endSlide();
+  }
+  // Ends the movement, and tells how far down the card was.
+  function endSlide() {
+    if (!slide) return;
+    const {name,moves} = slide, down = Math.max(0,card.getBoundingClientRect().top - (shell.getBoundingClientRect().bottom - card.offsetHeight));
+    slide = null;
+    for (const move of moves) { move.onfinish = null; move.cancel(); }
+    shell.classList.remove(name);
+    keepText(panel.scrollTop);
+    placeFloats();
+    return down;
+  }
+  // At the end of the text a taller pane would move the lines down. Room below them keeps them where they are.
+  function keepText(y) {
+    article.style.removeProperty("--hold");
+    const lack = y - (panel.scrollHeight - panel.clientHeight);
+    if (lack > 0) article.style.setProperty("--hold",Math.ceil(lack) + "px");
+    panel.scrollTop = y;
+  }
+  const fresh = new Set(), heard = new Set(); // While the chat is folded: changes that wait to be shown, and who answered.
+  let latest; // The last message when the chat was folded.
+  let opened = false, talking = false, scribe, discussionOffset, chatHidden, swipe, motion, advance, stop = {}, lastY = 0, travel = 0;
   const blocks = new Map(), aliases = new Map(), paragraphs = [], headings = [];
   const shortLabel = item => item.label.split(" · ").at(-1); // "¶2" without its section.
   const locate = key => blocks.get(key) || aliases.get(key) || sets.get(key) || restoreRange(key);
   const saved = new Map(), pending = new Map();
   const sets = new Map(); // The change for one comment can lie in several paragraphs.
   let focus = null, following, diff = true, generation = 0, scrollTimer, size, arrived;
-  let visibleHeading, shared, menuPage, historyPage, historyScope, menuScroll, fetching;
+  let visibleHeading, shared, menuPage, menuScroll, fetching, loading, saving;
+  let past = null; // An earlier change that the text shows for now.
+  const spread = new Set(); // The changes in Drafts that list their places.
   const active = () => opened;
   let hand; // The paragraph that the author is editing: {b, was, shown, field}.
   const unsaved = new Map(); // Words that were not saved yet, by paragraph. The browser keeps them over a reload.
@@ -128,10 +211,18 @@ function makeReader() {
 
   function readingArea() {
     const box = panel.getBoundingClientRect(), top = box.top + bars();
-    const height = box.bottom - top;
+    const bottom = foot(box), height = bottom - top;
     // A little above the middle, but never far down a tall portrait monitor.
-    return {left:box.left, width:box.width, top, bottom:box.bottom, height, line:Math.min(.44*height,380)};
+    return {left:box.left, width:box.width, top, bottom, height, line:Math.min(.44*height,380)};
   }
+  // Where the text in view ends. The card and, with the chat folded, the message box lie over its lower part.
+  function foot(box = panel.getBoundingClientRect()) {
+    return folded() ? $("composer").getBoundingClientRect().top :
+      stacked() && talking ? shell.getBoundingClientRect().bottom - card.offsetHeight : box.bottom;
+  }
+
+  // At the start the first lines count.
+  const readingLine = (area = readingArea()) => area.top + Math.min(area.line,panel.scrollTop + 60);
 
   function showBars() {
     lastY = panel.scrollTop;
@@ -182,13 +273,15 @@ function makeReader() {
     if (!active() || !following) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus?.key, seen:following.key, size, chatHidden, talking
+        at:focus?.key, seen:following.key, size, chatHidden, talking, heard:[...heard]
       }));
     } catch {}
   }
 
   function close(switching = false) {
     ++generation;
+    loading = saving = null;
+    clearLoading();
     if (!active()) return;
     if (motion) { motion.done = null; settle(); }
     clearTimeout(scrollTimer);
@@ -197,6 +290,8 @@ function makeReader() {
     remember();
     if (!switching) localFlag("book-" + room.id, false);
     opened = talking = firstRead = false;
+    fresh.clear(); heard.clear(); drawNews();
+    part = null;
     shell.classList.remove("book-view","bars-away");
     discussionOffset = swipe = advance = null;
     showModels(false);
@@ -206,7 +301,7 @@ function makeReader() {
     blocks.clear(); aliases.clear(); saved.clear(); pending.clear(); sets.clear();
     comments.reset();
     paragraphs.length = headings.length = 0;
-    focus = following = visibleHeading = shared = fetching = null;
+    focus = following = visibleHeading = shared = fetching = past = null;
     arrange();
     if (!switching) {
       stick = true;
@@ -216,8 +311,30 @@ function makeReader() {
 
   // A message already begun ("typed") brings the chat back on every screen. With one page at a time, a chat that was just
   // "chosen" stays in front of its text, and a "reload" returns to the page that was on screen.
-  async function open(chat = true, how) {
+  const loadingMessage = "Opening manuscript…";
+  function clearLoading() {
+    if ($("toast").textContent === loadingMessage) $("toast").hidden = true;
+  }
+  function open(chat = true, how) {
     if (active()) return;
+    // A tap on "Back to text" can overtake an automatic restore of the chat.
+    // Keep the latest destination while sharing the same request.
+    if (loading) {
+      loading.chat = chat;
+      loading.how = how;
+      return loading.promise;
+    }
+    const request = loading = {chat,how};
+    request.promise = openManuscript(request).finally(() => {
+      if (loading === request) {
+        loading = null;
+        clearLoading();
+      }
+    });
+    setTimeout(() => { if (loading === request) toast(loadingMessage); },160);
+    return request.promise;
+  }
+  async function openManuscript(request) {
     const token = ++generation, id = room.id;
     input.blur();
     let data;
@@ -228,7 +345,7 @@ function makeReader() {
       return;
     }
     if (token !== generation || room?.id !== id) return;
-    const {chapters, drafts:initial} = data;
+    const {chapters, drafts:initial} = data, {chat,how} = request;
     if (!chapters.some(ch => ch.blocks.some(b => b.kind === "prose"))) {
       localFlag("book-" + id, false);
       toast("No paragraphs found in this file. Choose another one.");
@@ -242,6 +359,9 @@ function makeReader() {
     try { for (const [key,words] of JSON.parse(localStorage.getItem("unsaved-" + room.project)) || []) unsaved.set(key,words); } catch {}
     const read = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
     opened = true;
+    // Choose the final column width before laying out the manuscript and its math.
+    chatHidden = !!pos.chatHidden;
+    talking = stacked() || (chat && split.matches && !chatHidden);
     notation.configure(data);
     shell.classList.add("book-view");
     arrange();
@@ -256,11 +376,12 @@ function makeReader() {
     sync();
     drawRoom(); grow();
     // The reader opens next to the chat, unless the author hid it there last time.
-    chatHidden = !!pos.chatHidden;
-    if (chat && !chatHidden && split.matches) discuss(true,false);
+    if (talking) discuss(!chatHidden,false);
+    if (folded()) for (const seat of pos.heard || []) heard.add(seat);
+    drawNews();
     const start = pos.seen ? locate(pos.seen) || first : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
-    if (how === "typed" || !split.matches && (how === "chosen" || how === "reload" && pos.talking)) {
+    if (how === "typed" && !folded() || !split.matches && (how === "chosen" || how === "reload" && pos.talking)) {
       discussionOffset = read; // Somebody may have scrolled the chat while the text was loading.
       discuss(true,false);
     }
@@ -268,7 +389,8 @@ function makeReader() {
       toast("The source changed. Earlier versions are in Drafts.");
     }
     document.fonts.ready.then(() => {
-      if (token === generation && following === first && !pos.seen) go(start,true);
+      // Not once the reader has moved on.
+      if (token === generation && following === first && !pos.seen && arrived === panel.scrollTop) go(start,true);
     });
   }
 
@@ -283,11 +405,14 @@ function makeReader() {
       const line = el("tr",{class:[row.rule && "rule",row.gap && "gap"].filter(Boolean).join(" ")});
       let at = 0;
       for (const {text,span = 1,align,under} of row.cells) {
-        const {wrap} = columns[at], across = span === columns.length; // The title of a group stays in view.
+        const {wrap} = columns[at], across = span > 1 && span === columns.length; // The title of a group stays in view.
         const cell = el(i < head ? "th" : "td",{},...(across ? [el("span",{class:"across"},...lines(text))] : lines(text)));
+        if (i < head && span === 1) cell.scope = "col";
         cell.style.textAlign = align || columns[at].align;
         if (span > 1) cell.colSpan = span;
         else if (wrap) { cell.className = "wrap"; cell.style.minWidth = wrap + "em"; }
+        // Let phrases wrap at word boundaries before breaking hyphenated names or numeric results.
+        else if (/\p{L}\s+\p{L}/u.test(text)) cell.className = "phrase";
         if (under) cell.classList.add("under");
         at += span;
         line.append(cell);
@@ -414,7 +539,7 @@ function makeReader() {
           for (const key of b.aliases || []) if (!aliases.has(key)) aliases.set(key,b);
           b.keys.add(b.key);
           b.node = el("p",{class:"book-para"});
-          if (b.deleted) continue; // Listed in Drafts, no longer part of the text.
+          if (b.deleted) { b.home = section; b.after = section.lastElementChild; continue; } // Listed in Drafts, no longer part of the text.
           stack.forEach(h => h.keys.add(b.key));
           paragraphs.push(b);
         }
@@ -436,6 +561,15 @@ function makeReader() {
   }
 
   function render(b) {
+    const earlier = past?.at.get(b.key);
+    if (earlier) {
+      const {was,now,path} = earlier.piece;
+      b.node.hidden = !earlier.first;
+      b.node.classList.toggle("show-diff",earlier.first);
+      b.node.dataset.by = past.c.by || "";
+      b.node.replaceChildren(earlier.first ? difference(was,now) : "");
+      return comments.refresh();
+    }
     const text = current(b), proposed = targetText(b);
     const changed = candidate()?.revisions[b.key] != null && text !== proposed;
     b.node.hidden = changed && !diff && proposed === "";
@@ -481,7 +615,8 @@ function makeReader() {
     for (const [id,text] of Object.entries(texts)) {
       const key = "comment:" + id, keys = Object.keys(text), first = blocks.get(keys[0]), m = notes.get(id);
       if (sets.has(key) || !m || !keys.every(k => blocks.has(k))) continue;
-      sets.set(key,{key,label:m.book.label,kind:"set",node:first.node,path:first.path,stamp:first.stamp,heading:first.heading,keys:new Set(keys)});
+      const {length} = keys, rest = length < m.book.keys.length; // Some places are decided already.
+      sets.set(key,{key,label:rest ? first.label + (length > 1 ? " +" + (length-1) : "") : m.book.label,kind:"set",node:first.node,path:first.path,stamp:first.stamp,heading:first.heading,keys:new Set(keys)});
     }
   }
 
@@ -490,9 +625,14 @@ function makeReader() {
     return here?.size === keys.length && [...here].every((k,i) => k === keys[i]);
   }
 
+  // A deleted paragraph has no line of its own. The next one stands for its place.
+  const near = b => !b?.deleted ? b : paragraphs.find(p => p.path === b.path && p.line > b.line) || paragraphs.findLast(p => p.path === b.path);
+
   function applyDraft(next) {
+    const looked = past && {id:past.c.id, n:place()};
+    if (past) hidePast(true);
     const previous = shared, former = candidate(), oldProposal = former?.id, oldFocus = focus;
-    const structural = next.chapters;
+    const structural = next.chapters, known = new Set([...pending.values()].map(m => m.id));
     let offset;
     const editing = hand && {key:hand.b.key,was:hand.was,text:hand.field.value,sent:hand.sending,caret:hand.field === document.activeElement ? hand.field.selectionStart : null};
     if (structural) {
@@ -500,8 +640,6 @@ function makeReader() {
       // Paragraphs can coalesce or separate on another device. Follow the
       // source keys, preserving scroll position and unsent notes.
       offset = following?.node.getBoundingClientRect().top;
-      const near = b => !b?.deleted ? b : paragraphs.find(p => p.path === b.path && p.line > b.line) ||
-        paragraphs.findLast(p => p.path === b.path);
       const restore = b => b && near(locate(b.key) || locate(b.aliases?.[0]) ||
         (b.kind === "prose" && paragraphs.find(p => p.path === b.path && flat(p.text) === flat(current(b)))));
       build(structural);
@@ -510,9 +648,10 @@ function makeReader() {
       delete next.chapters;
     }
     placeSets(next,!!structural);
-    if (previous) showDecisions(next.history);
-    if (next.append) next.history = previous.history.concat(next.history);
+    const added = next.history;
+    if (next.append) next.history = previous.history.concat(added);
     shared = next;
+    if (previous) showDecisions(added);
     const versions = new Map(next.history.map(m => [m.id,m]));
     saved.clear(); pending.clear();
     for (const [k,id] of Object.entries(next.saved)) if (locate(k)) saved.set(k,versions.get(id));
@@ -526,7 +665,7 @@ function makeReader() {
     $("book-menu").setAttribute("aria-label","Drafts & handoff, " + pending.size + " pending");
     // The change under review may be decided by now, or lie in other paragraphs. A new version takes its place.
     const heir = former && !pending.has(focus.key) && [...pending.values()].find(m =>
-      m.follows === former.id || m.comments?.some(id => former.comments?.includes(id)));
+      m.follows === former.id || m.replaces?.includes(former.id) || m.comments?.some(id => former.comments?.includes(id)));
     const scope = heir ? locate(heir.book.at) : focus && pending.has(focus.key) ? locate(focus.key) : null;
     if (scope !== focus) { mark(focus,false); focus = scope; }
     if (candidate()?.id !== oldProposal) diff = true;
@@ -549,24 +688,56 @@ function makeReader() {
       }
     }
     paint();
-    // After a decision, continue with the change that took its place in the list.
-    if (advance && ![...pending.values()].some(m => m.id === advance.id)) {
+    // After a decision, continue with the next place, or with the change that took its place in the list.
+    if (advance && candidate()?.id === advance.id && advance.left > places().length) {
+      const n = Math.max(0,places().findIndex(b => b.key === advance.next)), b = places()[n], area = readingArea(), box = b.node.getBoundingClientRect();
+      advance = null;
+      if (shown(b) && box.top >= area.top && box.bottom <= area.bottom) stand(n); // It is on screen, so the text stays where it is.
+      else if (!talking || split.matches) toPlace(n);
+    } else if (advance && ![...pending.values()].some(m => m.id === advance.id)) {
       const list = reviews(), next = list[advance.index] || list[0];
       advance = null;
       if (next && (!talking || split.matches)) visit(next);
     }
-    if (journal.open && (page === menuPage || page === historyPage)) {
+    if (previous && folded()) for (const m of pending.values()) if ((!m.chat || m.chat === room.id) && !known.has(m.id)) fresh.add(m.id);
+    offer();
+    const again = looked && !focus && record().find(c => c.id === looked.id);
+    if (again && !again.waits) showPast(again,looked.n,false);
+    if (journal.open && page === menuPage) {
       const y = pages.scrollTop;
-      if (page === menuPage) menu();
-      else historyFor(historyScope);
+      menu();
       pages.scrollTop = y;
     }
   }
 
   // One request at a time. Whoever asks meanwhile waits for the same one.
   async function sync(force = false) {
+    if (saving && !force) return saving.catch(() => {});
     if (active() && !fetching && (force || room.draft_version !== shared.version)) fetching = load();
     return fetching;
+  }
+
+  // A draft event can arrive before the decision response. Use the appended
+  // records only on their original base, and never replace a newer device's version.
+  async function saveDecision(path, data) {
+    const token = generation, before = shared;
+    let updated = false;
+    try {
+      const result = await call(path,{...data,landed:before.landed,include_draft:true});
+      const next = result.drafts;
+      if (token === generation && next && shared === before && !fetching &&
+          (room.draft_version === before.version || room.draft_version === next.version)) {
+        room.draft_version = next.version;
+        applyDraft(next);
+        updated = true;
+      }
+      return result;
+    } finally {
+      if (token === generation) {
+        saving = null;
+        if (!updated) await sync(true);
+      }
+    }
   }
 
   async function load() {
@@ -589,15 +760,46 @@ function makeReader() {
     }
   }
 
+  // With the chat folded its links are out of reach, so a change from this chat comes under review by itself. The page stays
+  // where it is, and nothing interrupts what the author is writing.
+  function offer() {
+    if (!fresh.size || past) return;
+    if (!folded() || candidate()) fresh.clear(); // The review bar also leads to the others.
+    else if (!hand && !comments.writing() && !input.value.trim()) {
+      const change = reviews().find(m => fresh.has(m.id));
+      fresh.clear();
+      if (change) choose(locate(change.book.at));
+    }
+    drawNews();
+  }
+  for (const type of ["input","click","keyup"]) shell.addEventListener(type,() => { if (fresh.size) setTimeout(offer); });
+
+  // An answer without a change waits in the folded chat. The arrow says so. Of several comments, some may only be answered.
+  function hear(m) {
+    if (!folded() || !speakers.some(([,seat]) => seat === m.who)) return;
+    if (m.answers ? m.answers.every(a => a.change) : m.book && m.revisions) return;
+    heard.add(m.who);
+    drawNews();
+    remember();
+  }
+
+  function drawNews() {
+    const from = new Set([...heard,...reviews().filter(m => fresh.has(m.id)).map(author)].filter(Boolean)), rise = $("chat-rise");
+    rise.className = from.size === 1 ? "news " + [...from][0] : from.size ? "news" : "";
+    rise.title = "Show chat" + (from.size ? " · new answer from " + [...from].map(seat => NAMES[seat]).join(" and ") : "");
+    rise.setAttribute("aria-label",rise.title);
+  }
+
   function mark(b, on) {
     b?.keys.forEach(k => blocks.get(k)?.node.classList.toggle("fixed",on));
   }
 
   // Put one change up for review, or none.
   function choose(scope) {
-    if (scope) stopEditing(true); // One bar at a time.
+    if (scope) { stopEditing(true); if (past) hidePast(true); } // One bar at a time.
     if (focus !== scope) {
       const old = focus;
+      whole = null;
       mark(old,false);
       focus = scope;
       diff = true;
@@ -666,7 +868,7 @@ function makeReader() {
   }
 
   // What the next message goes with: a reply to use, comments, or the change under review.
-  const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : candidate() && "change");
+  const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : !room.busy && candidate() && "change");
 
   // Both can discuss the text, but one of them changes it: whoever answers here, or else the one chosen to write.
   const writer = () => asked !== BOTH ? asked : scribe;
@@ -680,6 +882,7 @@ function makeReader() {
     if (!active()) return;
     drawButtons();
     for (const button of $("book-actions").querySelectorAll("[data-idle]")) button.disabled = !!room.busy;
+    offer();
   }
 
   function paint() {
@@ -687,45 +890,72 @@ function makeReader() {
     const proposal = candidate(), area = $("book-actions");
     const several = proposal?.edits && focus.keys.size > 1; // Places a single request changed. Its line goes through them.
     area.replaceChildren();
-    area.hidden = !proposal;
+    area.hidden = !proposal && !past;
+    const go = (sign,press,label) => {
+      const button = action(icon(sign),press,"review-step");
+      button.setAttribute("aria-label",button.title = label);
+      return button;
+    };
+    // The request or comment. With several places it also counts them, and arrows lead up and down through the text.
+    const request = (asked,many,sign = "feedback") => {
+      const line = action(el("span",{},asked),many || past ? () => toPlace(place()) : jumpChange,"review-asked");
+      line.title = asked;
+      line.prepend(icon(sign));
+      return many ? el("div",{class:"review-places"},line,el("small",{"aria-live":"polite"}),
+        go("up",() => stepPlace(-1),"Previous place"),go("down",() => stepPlace(1),"Next place")) : line;
+    };
+    if (past) {
+      const {c,spots} = past, seat = speakers.some(([,s]) => s === c.by) && c.by;
+      const undo = c.undoable && action("Undo",() => takeBack(c,undo),"take-back",true);
+      if (undo) undo.title = c.back ? "Wait for a decision again" : "Bring back the earlier words";
+      area.append(request(c.title,spots.length > 1,c.hand ? "edit" : "feedback"),
+        ...reviewBar(seat,() => { setWriter(seat); if (!folded()) discuss(true); },[el("span",{class:"review-place"},el("span"))],
+          undo || "",action("Done",() => hidePast(),"primary")));
+    }
     if (proposal) {
-      const list = reviews(), place = action(el("span",{},
+      const list = reviews(), name = action(el("span",{},
         (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + (several ? "" : " · ") : "") + (several && list.length > 1 ? "" : shortLabel(focus))),
         jumpChange,"review-place");
-      place.title = "Return to this change";
+      name.title = "Return to this change";
+      if (several && list.length < 2) name.firstElementChild.dataset.place = ""; // It names the place that is marked.
       // Worth the space only when some selected paragraphs stay as they are, or their number changes.
       const edited = editCount(proposal), all = proposal.book.keys.length;
-      if (!several && focus.keys.size > 1 && edited.textContent !== all + " of " + all + " edited") place.firstElementChild.append(" · ",edited);
-      const go = (sign,by,name) => {
-        const button = action(icon(sign),() => turn(by),"review-step");
-        button.setAttribute("aria-label",button.title = name);
-        return button;
-      };
+      if (!several && focus.keys.size > 1 && edited.textContent !== all + " of " + all + " edited") name.firstElementChild.append(" · ",edited);
       const by = author(proposal);
-      if (by) place.title = "Written by " + NAMES[by] + ". Return to this change";
+      if (by) name.title = "Written by " + NAMES[by] + ". Return to this change";
       const show = changes => {
+        const n = several && place();
         diff = changes;
         focus.keys.forEach(k => render(blocks.get(k)));
-        paint(); jumpChange();
+        paint();
+        if (several && shown(places()[n])) toPlace(n); else jumpChange(); // Both views show the same place.
       };
-      const discard = action("Discard", () => decide(false),"danger",true);
+      const word = whole === focus ? " all" : "", scope = several && action("All " + focus.keys.size,() => {
+        whole = word ? null : focus;
+        paint();
+        area.querySelector(".review-scope").focus({preventScroll:true});
+      },"review-scope");
+      if (scope) {
+        scope.setAttribute("aria-pressed",String(!!word));
+        scope.title = word ? "Decide place by place" : "Decide on all places at once";
+      }
+      const step = lastStep(proposal), back = step && action(icon("undo"),() => stepBack(step,back),"review-step");
+      if (step) back.setAttribute("aria-label",back.title = "Undo the last decision");
+      const discard = action("Discard" + word, () => decide(false),"danger",true);
       discard.title = proposal.book.join ? "Keep the paragraphs separate" : "Keep the original text";
       if (proposal.edits) {
-        if (proposal.comments.length) discard.title += ". The comment stays open";
-        const asked = action(el("span",{},proposal.asked),nextPlace,"review-asked");
-        asked.title = several ? "Go to the next place" : proposal.asked;
-        asked.prepend(icon("feedback"));
-        if (several) asked.append(el("small",{},count(focus.keys.size,"place")),icon("down"));
-        area.append(asked);
+        if (several && !word) discard.title = "Keep the original text here";
+        else if (proposal.comments.length && !step) discard.title += ". The comment stays open";
+        area.append(request(proposal.asked,several));
       }
-      area.append(...reviewBar(by, () => { setWriter(by); discuss(true); }, [place,
+      area.append(...reviewBar(by, () => { setWriter(by); if (!folded()) discuss(true); }, [name,
         // A deletion has nothing left to preview.
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
-        list.length > 1 ? go("left",-1,"Previous change") : null,
-        list.length > 1 ? go("right",1,"Next change") : null],
-        discard, action("Accept", () => decide(true),"primary",true)));
+        list.length > 1 ? go("left",() => turn(-1),"Previous change") : null,
+        list.length > 1 ? go("right",() => turn(1),"Next change") : null],
+        ...[back,scope].filter(Boolean), discard, action("Accept" + word, () => decide(true),"primary",true)));
     }
-    context(); locationBar(); comments.draw();
+    context(); locationBar(); comments.draw(); drawPlace();
     if (talking) follow();
   }
 
@@ -746,6 +976,7 @@ function makeReader() {
   // stutters. Only the wide ones on screen can be panned, and only while the text rests.
   const panning = article.getElementsByClassName("pan");
   function pannable() {
+    if (talking && !split.matches) return;
     const {top,bottom} = panel.getBoundingClientRect();
     const wide = [...article.querySelectorAll(".tex-preview,.book-wide")].filter(node => {
       const box = node.getBoundingClientRect();
@@ -759,6 +990,8 @@ function makeReader() {
       if (name) node.classList.toggle("stick",name.offsetWidth < node.clientWidth*.42);
     }
   }
+
+  document.fonts.addEventListener("loadingdone",() => { if (active()) pannable(); }); // Letters of another width.
 
   function locationBar() {
     pannable();
@@ -780,7 +1013,7 @@ function makeReader() {
   function track() {
     if (!active() || !panel.clientHeight || arrived === panel.scrollTop) return;
     arrived = null;
-    const area = readingArea(), line = area.top + Math.min(area.line,panel.scrollTop + 60); // At the start the first lines count.
+    const area = readingArea(), line = readingLine();
     const visible = !diff && candidate() ? paragraphs.filter(p=>!p.node.hidden) : paragraphs;
     following = nearest(visible,line);
     visibleHeading = following.heading;
@@ -789,6 +1022,7 @@ function makeReader() {
     if (chapter && !chapter.contains(following.node))
       visibleHeading = blocks.get(chapter.querySelector("[data-block]").dataset.block);
     locationBar();
+    drawPlace();
     remember();
   }
 
@@ -810,39 +1044,54 @@ function makeReader() {
   }
 
   // Show or hide the chat.
-  function discuss(on, animate = true) {
+  function discuss(on, animate = true, pulled) {
     if (!active()) return;
     unfold(false);
     comments.finish();
     comments.fold();
     settle();
     if (!talking || split.matches) track(); // The text may have moved a moment ago.
-    const from = talking, moving = animate && on !== from && !split.matches && !still() && $("composer").offsetWidth;
+    const from = chatting(), upright = stacked(), moving = animate && on !== from && !split.matches && !still() && $("composer").offsetWidth;
+    pulled = endSlide() ?? pulled;
     const chat = moving && from && dock();
-    if (chat) shell.classList.add("sliding");
-    // The text keeps its place while its pane changes size. On a portrait monitor the pane gets shorter, so a change
-    // under review moves back into view.
-    const anchor = focus && on && split.matches && tall.matches ? blocks.get(focus.keys.values().next().value) : following;
-    const place = () => anchor.node.getBoundingClientRect().top - panel.getBoundingClientRect().top, held = place();
-    const review = $("book-actions").getBoundingClientRect();
+    // Keep the text visible throughout a slide. Toggling inherited visibility in
+    // between layout reads makes WebKit restyle every formula twice.
+    if (moving || swipe?.moving) shell.classList.add("sliding");
+    // The text keeps its place while its pane changes size. On a portrait monitor it only moves when the card would
+    // cover the place being read, or the one under review.
+    const anchor = upright && on && (past || focus) ? places()[place()] : following, y = panel.scrollTop;
+    const gap = () => anchor.node.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    const held = !upright && !paged.matches ? gap() : 0;
+    const review = split.matches ? $("book-actions").getBoundingClientRect() : null;
     const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = on && !from;
     // Keep the same line in the shared log when returning from the reader.
     if (!on && from) {
       input.blur();
       discussionOffset = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
+      latest = room.messages.at(-1)?.id;
     }
-    talking = on;
+    if (on && folded() && latest !== room.messages.at(-1)?.id) discussionOffset = null; // Up to what is new.
+    talking = on || stacked();
     if (split.matches) chatHidden = !on;
+    if (on) { fresh.clear(); heard.clear(); drawNews(); }
+    if (upright && animate && on !== from) shell.classList.add(on ? "rising" : "sinking"); // The text is laid out once, not again for the movement.
     arrange();
     showModels(false);
     drawButtons();
     remember();
     showBars();
     context(); locationBar(); comments.draw();
-    if (panel.clientWidth !== oldWidth || (!paged.matches && panel.clientHeight !== oldHeight)) {
+    if (upright) {
+      if (on) {
+        const box = anchor.node.getBoundingClientRect(), {top,bottom} = readingArea(), end = Math.min(bottom,...[$("book-actions")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
+        if (box.top > end-40 || box.bottom > end && box.height < .8*(end-top)) go(anchor);
+      } else keepText(y);
+      track();
+    } else if (!paged.matches && (panel.clientWidth !== oldWidth || panel.clientHeight !== oldHeight)) {
       if (anchor !== following || held > panel.clientHeight*.7) go(anchor);
-      else { panel.scrollTop += place() - held; lastY = panel.scrollTop; track(); }
+      else { panel.scrollTop += gap() - held; lastY = panel.scrollTop; track(); }
     }
+    if (folded()) grow();
     if (opening) {
       grow();
       stick = discussionOffset == null;
@@ -850,6 +1099,7 @@ function makeReader() {
       if (!stick) $("scroll").scrollTop = $("log").offsetTop + discussionOffset;
     }
     if (on) follow();
+    if (upright && animate && on !== from) slideCard(on,pulled,review);
     if (moving) {
       morph(chat || dock(),on ? 0 : 1,review);
       glide(on ? 1 : 0);
@@ -863,16 +1113,64 @@ function makeReader() {
 
   function jumpChange() {
     const k = Object.keys(candidate()?.revisions || {})[0];
-    stop = 0;
     uncover();
-    if (focus) go(blocks.get(k) || focus);
+    if (focus?.keys.has(k)) toPlace([...focus.keys].indexOf(k));
+    else if (focus) go(focus);
   }
 
-  function nextPlace() {
-    const keys = [...focus.keys];
-    stop = (stop+1) % keys.length;
+  // The places of one change. The arrows start from the place in view, also after scrolling by hand.
+  const places = () => past ? past.spots.map(p => p.blocks[0]) : [...focus.keys].map(k => blocks.get(k)), shown = b => !b.node.hidden; // Preview hides paragraphs that go.
+  function place() {
+    if (stop.of === (past || focus) && stop.y === panel.scrollTop) return stop.n;
+    stop = {};
+    const all = places();
+    return all.indexOf(nearest(all.filter(shown),readingLine()));
+  }
+  function toPlace(n) {
     uncover();
-    go(blocks.get(keys[stop]));
+    go(places()[n]);
+    stand(n);
+  }
+  function stand(n) {
+    stop = {of:past || focus,n,y:panel.scrollTop};
+    drawPlace();
+  }
+  // A decision is about the place that is marked in the text, together with those that only make sense with it, or about
+  // all places at once.
+  let whole = null;
+  const manyPlaces = () => candidate()?.edits && focus.keys.size > 1;
+  function unit(n = place()) {
+    const keys = [...focus.keys], linked = shared.linked?.[candidate().id] || [];
+    return whole === focus ? keys : linked.find(group => group.includes(keys[n])) || [keys[n]];
+  }
+  function stepPlace(by) {
+    uncover();
+    const all = places(), area = readingArea();
+    let n = place();
+    const box = all[n].node.getBoundingClientRect();
+    // The nearest one may itself be the next one that way.
+    if (by < 0 ? box.bottom > area.top : box.top < area.bottom)
+      do n = (n + by + all.length) % all.length; while (!shown(all[n]));
+    toPlace(n);
+  }
+  function drawPlace() {
+    const line = $("book-actions").querySelector(".review-places small"), now = new Set(!past && manyPlaces() ? unit() : []);
+    for (const node of [...article.getElementsByClassName("here")]) if (!now.has(node.dataset.block)) node.classList.remove("here");
+    for (const k of now) blocks.get(k).node.classList.add("here");
+    if (past) {
+      const {c,spots} = past, text = [c.status === "Earlier" ? c.fate : c.status,when(c.ts),c.fate !== CHANGED && spots[place()].moved && CHANGED].filter(Boolean).join(" · ");
+      const node = $("book-actions").querySelector(".review-place > span");
+      if (node.textContent !== text) node.textContent = text;
+    }
+    if (!line) return;
+    const n = place() + 1, text = n + " of " + places().length;
+    if (line.dataset.text !== text) line.replaceChildren(line.dataset.text = text,el("span",{}," places"));
+    if (past) return;
+    const marks = [...now].map(k => blocks.get(k).mark), pair = whole !== focus && marks.length > 1 ? marks.join(" and ") + " belong together, so one decision covers them" : "";
+    const name = $("book-actions").querySelector(".review-place > span[data-place]");
+    if (name) name.textContent = whole === focus ? marks[0] + " +" + (marks.length-1) : marks.join(" + ");
+    line.classList.toggle("paired",!!pair);
+    line.title = pair;
   }
 
   // The chat stays when the text is closed. Its links open the text again.
@@ -891,23 +1189,43 @@ function makeReader() {
   // What became of each comment, below the answer to all of them. A single one needs no list: its link stands in
   // the closing row. The author thinks in comments, so a row shows its comment, not a paragraph.
   function answers(m) {
-    const waiting = () => m.proposals.filter(p => pending.get(p.book.at)?.id === p.id).map(p => p.id);
-    const several = m.answers.length > 1, number = id => m.answers.findIndex(a => a.id === id) + 1;
-    const rows = several ? (m.proposals || []).map(p => [number(p.comments[0]),el("li",{},el("b",{},p.comments.map(number).join(", ")),
-      el("span",{},(p.asked || "").replace(/\s+/g," ")),changeLink({...m,...p}))]) : [];
-    for (const a of m.answers) if (a.note) rows.push([number(a.id),el("li",{},several ? el("b",{},number(a.id)) : null,el("span",{class:"bad"},a.note))]);
+    const batch = m.batch ? inBatch(m) : [m], all = batch.flatMap(x => x.answers), changes = batch.flatMap(x => (x.proposals || []).map(p => ({...x,...p})));
+    const waiting = () => changes.filter(p => pending.get(p.book.at)?.id === p.id).map(p => p.id);
+    // The numbers belong to the words of one answer. Together with earlier ones, each row stands for itself.
+    const several = all.length > 1, place = id => all.findIndex(a => a.id === id) + 1, number = (...ids) => several && batch.length === 1 ? el("b",{},ids.map(place).filter(Boolean).join(", ")) : null;
+    const rows = several ? changes.map(p => [batch.length === 1 ? place(p.comments[0]) : 0,el("li",{},number(...p.comments),
+      el("span",{},(p.asked || "").replace(/\s+/g," ")),changeLink(p))]) : [];
+    for (const a of all) if (a.note) rows.push([place(a.id),el("li",{},number(a.id),el("span",{class:"bad"},a.note))]);
     if (!rows.length) return null;
-    const every = m.proposals?.length > 1 && action("Accept all",async () => {
-      const left = waiting();
+    const every = changes.length > 1 && action("Accept all",async () => {
+      if (saving) return toast("Saving…");
+      const left = waiting(), token = generation;
       if (!left.length) return toast("These changes were already decided.");
+      every.removeAttribute("data-idle");
       every.disabled = true;
+      every.textContent = "Saving…";
       try {
-        const {done,unfit} = await call("-review",{changes:left,accept:true});
+        saving = saveDecision("-review",{changes:left,accept:true});
+        const {done,unfit} = await saving;
+        if (token !== generation) return;
         toast(count(done,"change") + " accepted." + (unfit ? " " + unfit + " overlapped with another change. " + (unfit > 1 ? "Their comments are" : "Its comment is") + " open again." : ""));
-      } catch (error) { toast(error.message); }
-      finally { every.disabled = !!room?.busy; }
+      } catch (error) { if (token === generation) toast(error.message); }
+      finally {
+        every.dataset.idle = "";
+        every.disabled = !!room?.busy;
+        every.textContent = "Accept all";
+      }
     },"accept-all",true);
     return el("div",{class:"answers"},el("ol",{},...rows.sort((a,b) => a[0]-b[0]).map(r => r[1])),every || null);
+  }
+
+  // Answers to comments that came one after the other. Their changes are shown together, below the last one.
+  const inBatch = m => room.messages.filter(x => x.batch === m.batch && x.answers);
+  function rank(m) {
+    if (!m.batch) return "alone";
+    if (m.batch === room.batch) return "waits";
+    const batch = inBatch(m);
+    return batch.length < 2 ? "alone" : batch.at(-1) === m ? "last" : "earlier";
   }
 
   function addRevision(row,message) {
@@ -924,14 +1242,24 @@ function makeReader() {
   // Keep the original note if this log doesn't contain that proposal.
   function showDecisions(records = shared?.history || room.messages) {
     let decided = false;
+    const links = new Map([...$("log").querySelectorAll(".view-changes[data-change]")].map(link => [link.dataset.change,link]));
     for (const m of records) {
+      if (m.undoes) { // Undone, so the change waits again.
+        const link = links.get(m.reopens);
+        if (!link?.dataset.outcome) continue;
+        delete link.dataset.outcome;
+        link.classList.remove("accepted","kept");
+        link.replaceChildren("View changes");
+        link.removeAttribute("aria-label");
+        link.title = m.book.label;
+      }
       if (m.who !== "system" || !m.proposal || !m.revisions) continue;
-      const link = $("log").querySelector('.view-changes[data-change="' + m.proposal + '"]');
+      const link = links.get(m.proposal);
       if (!link) continue;
       $("message-" + m.id)?.remove();
-      if (link.dataset.outcome) continue;
-      const accepted = Object.keys(m.revisions).length > 0;
-      const label = accepted ? "Accepted" : "Discarded";
+      if (link.dataset.outcome || m.left) continue; // Some of its places still wait.
+      const [used,all] = m.places ? tally(m.proposal) : [Object.keys(m.revisions).length], accepted = used > 0;
+      const label = !accepted ? "Discarded" : used < all ? "Accepted " + used + " of " + all : "Accepted";
       decided = true;
       link.dataset.outcome = label + " · " + clock(m.ts);
       link.classList.add(accepted ? "accepted" : "kept");
@@ -939,21 +1267,46 @@ function makeReader() {
       link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
       link.setAttribute("aria-label",label + " · View changes");
     }
+    for (const [id,link] of links) if (!link.dataset.outcome && overtaken(id)) {
+      decided = true;
+      link.dataset.outcome = "Replaced by a newer change";
+      link.classList.add("kept");
+      link.replaceChildren(icon("history"),"Replaced");
+      link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
+      link.setAttribute("aria-label","Replaced · View changes");
+    }
     if (decided) for (const list of $("log").querySelectorAll(".answers:has(.accept-all)")) // For two changes or more.
       if (list.querySelectorAll(".view-changes:not([data-outcome])").length < 2) list.querySelector(".accept-all").remove();
+  }
+
+  // How many places of a change were accepted, and how many were decided on.
+  function tally(id) {
+    // The shared history covers other chats, and this chat already has a decision made a moment ago.
+    const records = [...new Map([...shared?.history || [],...room.messages].map(m => [m.id,m])).values()], back = new Set(records.flatMap(m => m.undoes || []));
+    const steps = records.filter(m => m.who === "system" && m.proposal === id && m.places && !back.has(m.id)), sum = list => list.reduce((n,m) => n + m.places.length,0);
+    return [sum(steps.filter(m => Object.keys(m.revisions).length)),sum(steps)];
+  }
+
+  // A later change took the place of this one before it was decided. The same rule as in manuscript.py.
+  function overtaken(id) {
+    if (shared && Object.values(shared.pending).includes(id)) return false;
+    let old = null;
+    for (const m of room.messages) for (const p of m.proposals || []) {
+      if (old && (p.replaces?.includes(id) || (p.follows || m.follows) === id || p.comments.some(c => old.comments.includes(c)))) return true;
+      if (p.id === id) old = p;
+    }
+    return false;
   }
 
   async function view(message,outcome) {
     if (!active() && !await ready()) return;
     // A reply can be on screen a moment before the draft knows of it.
-    if (!outcome && !shared?.history.some(h => h.id === message.id)) await sync(true);
+    if (!outcome && pending.get(message.book.at)?.id !== message.id) await sync(true);
     if (!outcome && pending.get(message.book.at)?.id === message.id) {
       return visit(message);
     }
-    if (split.matches) go(message.book.keys.map(locate).find(Boolean));
-    showPage(message.book.label);
-    pages.append(el("p",{class:"hint"},outcome || "Earlier version"));
-    showEdits(pages,message);
+    const c = record().find(c => c.id === message.id);
+    if (c) look(c);
   }
 
   function editCount(message) {
@@ -962,6 +1315,142 @@ function makeReader() {
     const label = message.book.keys.length === 1 ? message.book.label.split(" · ").at(-1)
       : values.length + " of " + message.book.keys.length + " edited";
     return el("span",{class:"hint"},label + (count !== values.length ? " → " + count + " ¶" : ""));
+  }
+
+  /* ---------- What became of each change ---------- */
+
+  // The words before a change. Older suggestions only recorded their parent, so follow the actual chain and not the
+  // most recent text in another chat.
+  function prior(m, k) {
+    return m.previous?.[k] ?? (m.proposal && shared.history.find(p => p.id === m.proposal)?.revisions[k]) ??
+      shared.history.findLast(p => p.who === "system" && p.chat === (m.chat || room.id) && p.ts < m.ts && k in p.revisions)?.revisions[k] ??
+      blocks.get(k)?.text ?? "";
+  }
+
+  // The places of a change with their words before and after. Paragraphs that were joined or split are one place.
+  const sectionOf = item => item.label.split(" · ").slice(0,-1).join(" · "); // "Introduction · ¶2" without its number.
+  function pieces(m, here) {
+    const left = {...m.revisions}, found = [], path = m.book.path;
+    const add = (at,keys,was) => {
+      const parts = keys.map(k => left[k]), now = parts.join("\n\n");
+      for (const k of keys) delete left[k];
+      // Once the words are in the paper, their paragraph has another key.
+      const own = keys.map(k => blocks.get(k)), match = own.every(b => b?.kind === "prose") ? own :
+        now ? now.split(/\n(?:[ \t]*\n)+/).map(t => here.words.get(path + "\n" + flat(t))) : [];
+      const there = match.length && match.every(Boolean) ? match : [];
+      found.push({at,path,was,now,blocks:there,name:there[0]?.mark || (m.book.keys.length > 1 ? "" : shortLabel(m.book)) || "¶",
+        section:sectionOf(there[0] || m.book)});
+    };
+    for (const op of m.book.layout?.length ? m.book.layout : [m.book]) {
+      const keys = op.split || [op.at];
+      if ((op.join || op.split) && keys.every(k => k in left))
+        add(op.at,keys,op.join?.some(k => k in (m.previous || {})) ? op.join.map(k => m.previous[k]).filter(Boolean).join("\n\n") : prior(m,op.at));
+    }
+    for (const k of Object.keys(left)) add(k,[k],prior(m,k));
+    return found;
+  }
+
+  // Everything that was asked for or done by hand, newest first. One request is one change, however many paragraphs it touched.
+  const CHANGED = "Changed since then";
+  function record() {
+    const all = timeline().filter(m => m.revisions), back = new Set(all.flatMap(m => m.undoes || [])), known = new Set(all.map(m => m.id));
+    // Where each paragraph stands, by its key and by its words.
+    const here = {order:new Map([...blocks.keys()].map((k,i) => [k,i])), words:new Map(paragraphs.map(b => [b.path + "\n" + flat(current(b)),b]))};
+    const done = new Map();
+    here.decided = all.filter(m => m.who === "system" && !m.undoes && !back.has(m.id));
+    for (const m of here.decided) {
+      const id = known.has(m.proposal) ? m.proposal : m.id;
+      done.set(id,[...(done.get(id) || []),m]); // One record for each file.
+    }
+    return all.filter(m => !m.undoes && !back.has(m.id) && (m.who !== "system" || done.get(m.id)?.includes(m)))
+      .map(m => describe(m,done.get(m.id) || [],here)).sort((a,b) => b.ts - a.ts);
+  }
+  function describe(m, done, here) {
+    const at = m.book.at, waits = pending.get(at)?.id === m.id, keys = d => Object.keys(d.revisions);
+    const accepted = done.filter(d => keys(d).length), mine = d => keys(d).every(k => saved.get(k)?.id === d.id);
+    const spot = p => here.order.get(p.blocks[0]?.key) ?? 1e9;
+    const list = (waits ? [pending.get(at)] : accepted.length ? accepted : [m]).flatMap(d => pieces(d,here)).sort((a,b) => spot(a) - spot(b));
+    for (const p of list) p.moved = !p.blocks.length || (accepted.length && !waits ? p.now ? flat(p.blocks.map(current).join(" ")) !== flat(p.now) : !p.blocks[0].deleted :
+      !waits && flat(current(p.blocks[0])) !== flat(p.was));
+    // Never decided, and its paragraph went another way since: a thing of the past, whatever the source says.
+    const passed = !waits && here.decided.some(d => d.ts > m.ts && d.proposal !== m.id && keys(d).some(k => k in m.revisions));
+    const lost = shared.pending[at] === m.id && !waits && !passed || accepted.some(d => keys(d).some(k => shared.saved[k] === d.id && !saved.has(k)));
+    const status = waits ? "Pending" : lost ? "Source changed" : accepted.length ? accepted.some(d => keys(d).some(k => saved.get(k)?.id === d.id)) ? "Accepted" : "Earlier" :
+      done.length ? "Discarded" : "Earlier";
+    // Decided place by place: how many wait, or how many were accepted.
+    const all = m.book.keys.length, used = accepted.reduce((n,d) => n + (d.places?.length || 0),0), cut = done.some(d => d.places);
+    const part = cut && (waits ? list.length + " of " + all + " places left" : used && used < all ? used + " of " + all + " places" : null);
+    const label = m.book.label, model = m.who === "system" ? done[0].proposal && author(m) : author(m);
+    return {id:m.id, at, waits, status, part, used, pieces:list, hand:m.hand, by:m.hand || m.who === "user" ? "user" : model || "", back:m.who !== "system",
+      ts:(done[0] || m).ts, chat:origin(done[0] || m), label, title:m.asked || (m.hand ? "Edited by hand" : m.who === "system" && !m.proposal ? "Paragraph restored" : label),
+      fate:accepted.length ? list.some(p => p.moved) ? CHANGED : "In the paper" : done.length ? "" : "Replaced by a newer change",
+      undoable:!lost && (accepted.length ? accepted.every(mine) : !!done.length && !!m.edits)};
+  }
+  const difference = (was, now) => /\n[ \t]*\n/.test(was + now) ? changes(was,now,prose) : flat(was) === flat(now) ? changes(was,now,typeset) : changes(flat(was),flat(now),typeset);
+
+  // The text shows an earlier change in its place, as it was decided. Nothing is altered by looking.
+  function showPast(c, n = 0, move = true) {
+    if (past) hidePast(true);
+    if (move) { stopEditing(true); comments.finish(); choose(null); }
+    const spots = c.pieces.filter(p => p.blocks.length), at = new Map();
+    for (const piece of spots) piece.blocks.forEach((b,i) => at.set(b.key,{piece,first:!i}));
+    past = {c,spots,at,keys:new Set(at.keys()),lines:[]};
+    for (const k of at.keys()) {
+      const b = blocks.get(k);
+      if (b.deleted) { // It has no line in the text.
+        const line = el("div",{class:"book-line"},el("span",{class:"book-number","data-number":b.mark || "¶"}),b.node);
+        b.node.dataset.block = k;
+        if (b.after?.isConnected) b.after.after(line); else b.home.prepend(line);
+        past.lines.push(line);
+      }
+      render(b);
+    }
+    mark(past,true);
+    paint();
+    if (move) toPlace(Math.max(0,spots.indexOf(c.pieces[n])));
+  }
+  function hidePast(quiet) {
+    const {keys,lines} = past, top = following?.node.getBoundingClientRect().top;
+    mark(past,false);
+    past = null;
+    for (const line of lines) line.remove();
+    for (const k of keys) if (blocks.has(k)) render(blocks.get(k));
+    following = near(following) || paragraphs[0];
+    if (quiet) return;
+    if (following?.node.isConnected && !following.node.hidden) panel.scrollTop += following.node.getBoundingClientRect().top - top;
+    paint();
+    offer();
+  }
+
+  // From Drafts or from the chat: a waiting change comes under review, any other one is shown as it was.
+  function look(c, n = 0) {
+    if (!c.waits && !c.pieces.some(p => p.blocks.length)) return gone(c);
+    if (journal.open) journal.close();
+    uncover();
+    if (!c.waits) return showPast(c,n);
+    visit(pending.get(c.at));
+    const i = [...focus.keys].indexOf(c.pieces[n]?.at);
+    if (i > 0) toPlace(i);
+  }
+  // Its paragraphs are no longer in the text, so the words stand on a page of their own.
+  function gone(c) {
+    const from = journal.open && page === menuPage;
+    if (from) menuScroll = pages.scrollTop;
+    showPage(c.title);
+    pages.append(el("p",{class:"hint"},[c.label,when(c.ts),"No longer in the text"].join(" · ")),
+      ...c.pieces.map(p => el("p",{class:"history-prose","data-by":c.by},difference(p.was,p.now))));
+    if (from) controls.append(action("Back to drafts",() => { menu(); pages.scrollTop = menuScroll; }));
+  }
+
+  async function takeBack(c, button) {
+    const n = past?.c.id === c.id ? place() : 0, b = c.pieces[n]?.blocks[0];
+    if (button) button.disabled = true;
+    try { await call("-undo",{change:c.id}); }
+    catch (error) { toast(error.message); if (button) button.disabled = false; return; }
+    await sync(true);
+    const again = pending.get(c.at);
+    if (again) look(record().find(x => x.id === c.id),n);
+    else { if (journal.open) journal.close(); uncover(); if (b && blocks.has(b.key)) go(blocks.get(b.key)); }
   }
 
   /* ---------- Editing by hand ---------- */
@@ -981,6 +1470,8 @@ function makeReader() {
   // A paragraph that opens again after an update keeps its caret. On a touch screen the keyboard waits for a tap on
   // the word in question.
   function edit(b, again) {
+    if (past) hidePast();
+    if (b.deleted) return;
     const caret = again ? again.caret : matchMedia("(hover: hover)").matches ? 0 : null;
     if (hand?.b === b) return hand.field.focus({preventScroll:true});
     const waiting = [...pending.values()].find(m => locate(m.book.at)?.keys.has(b.key));
@@ -1082,40 +1573,55 @@ function makeReader() {
     }
   }
 
-  function showEdits(container,m,scope = m.book) {
-    // Older suggestions only recorded their parent proposal. Follow the actual
-    // chain, not the most recent text in a different chat.
-    const parent = m.proposal && shared.history.find(p => p.id === m.proposal);
-    const by = m.hand ? "user" : m.who === "system" ? parent?.who : m.who;
-    for (const [k,text] of Object.entries(m.revisions || {})) {
-      if (m.book.at !== scope.at && !scope.keys.includes(k)) continue;
-      const prior = m.previous?.[k] ?? parent?.revisions[k] ??
-        shared.history.findLast(p => p.who === "system" && p.chat === (m.chat || room.id) &&
-          p.ts < m.ts && k in p.revisions)?.revisions[k] ?? blocks.get(k)?.text;
-      const line = el("p",{class:"history-prose","data-by":by || ""});
-      if (/\n[ \t]*\n/.test(text)) line.append(...prose(text));
-      else if (!prior || prior === text) line.append(...typeset(flat(text)));
-      else if (!m.book.join && flat(prior) === flat(text)) line.append(changes(prior,text,typeset));
-      else line.append(changes(flat(prior),flat(text),typeset));
-      container.append(line);
-    }
-  }
-
   function fields() {
     return {path:focus.path, stamp:focus.stamp, at:focus.key, proposal:candidate()?.id};
   }
 
   async function decide(accept) {
-    const m = candidate();
-    // An unsent note is about this change, so stay here until it is sent or cleared.
-    advance = input.value.trim() ? null : {id:m.id, index:reviews().indexOf(m)};
-    for (const button of $("book-actions").querySelectorAll(".review-main button")) button.disabled = true;
-    try {
-      if (m.edits) await call("-review",{changes:[m.id],accept});
-      else await call("-decision",{...fields(), accept});
-      if (m.comments?.length && !accept) toast("Discarded. The comment is open again.");
+    const m = candidate(), token = generation;
+    if (!m) return;
+    if (saving) return toast("Saving…");
+    const keys = [...focus.keys], many = manyPlaces(), n = many ? place() : 0, mine = many ? unit(n) : keys, part = mine.length < keys.length;
+    if (part) { // Never about a place that is out of sight.
+      const area = readingArea(), box = blocks.get(keys[n]).node.getBoundingClientRect();
+      if (box.bottom <= area.top || box.top >= area.bottom) return toPlace(n);
     }
-    catch (error) { advance = null; toast(error.message); paint(); }
+    // An unsent note is about this change, so stay here until it is sent or cleared.
+    advance = !part && input.value.trim() ? null : {id:m.id, index:reviews().indexOf(m), left:keys.length, next:part && keys.slice(n).concat(keys).find(k => !mine.includes(k))};
+    const actions = $("book-actions").querySelector(".review-main");
+    for (const button of actions.querySelectorAll("button")) {
+      // Incoming comments refresh the composer before the decision returns.
+      button.removeAttribute("data-idle");
+      button.disabled = true;
+    }
+    actions.querySelector(accept ? ".primary" : ".danger").textContent = "Saving…";
+    try {
+      saving = m.edits ? saveDecision("-review",{changes:[m.id],accept,...(part ? {places:mine} : {})}) : saveDecision("-decision",{...fields(),accept});
+      const done = await saving;
+      if (token !== generation) return;
+      if (done.open) toast("Discarded. The comment is open again.");
+    }
+    catch (error) {
+      if (token === generation) { advance = null; toast(error.message); }
+    } finally {
+      // A failed refresh must not leave the original controls stuck on "Saving".
+      if (token === generation && actions.isConnected) paint();
+    }
+  }
+
+  // The last decision about some places of a change of which others still wait.
+  function lastStep(m) {
+    if (!m.edits || focus.keys.size >= m.book.keys.length) return null;
+    const back = new Set(shared.history.flatMap(x => x.undoes || []));
+    return shared.history.findLast(x => x.proposal === m.id && x.places && !back.has(x.id));
+  }
+  async function stepBack(step, button) {
+    if (saving) return toast("Saving…");
+    button.disabled = true;
+    try { await call("-undo",{change:step.step}); await sync(true); }
+    catch (error) { toast(error.message); button.disabled = false; return; }
+    const n = candidate()?.id === step.proposal ? places().findIndex(b => step.places.some(k => b.key === k || b.aliases?.includes(k))) : -1;
+    if (n >= 0) toPlace(n);
   }
 
   // What is on screen, or the paragraphs given, if they are still there. "Here" in a message means these.
@@ -1130,22 +1636,53 @@ function makeReader() {
     return [(visible[0] || following).key,(visible.at(-1) || following).key];
   }
 
-  // A first read takes the section in view, up to the next heading.
+  // A first read takes the section in view, up to the next heading, unless the author chose another part.
+  let part = null; // {key, name}
+  const span = own => own.length > 1 && rangeOf(own[0],own.at(-1)) || own[0];
+  const around = () => span(paragraphs.filter(b => b.path === following.path && b.heading === following.heading)) || following;
   function section() {
-    const own = paragraphs.filter(b => b.path === following.path && b.heading === following.heading);
-    return own.length > 1 && rangeOf(own[0],own.at(-1)) || following;
+    const chosen = part && locate(part.key);
+    if (!chosen) part = null;
+    return chosen || around();
+  }
+  // A heading with everything below it.
+  function under(h) {
+    const i = headings.indexOf(h), next = headings.findIndex((x,n) => n > i && (x.path !== h.path || x.level <= h.level));
+    const own = new Set(headings.slice(i,next < 0 ? undefined : next));
+    return span(paragraphs.filter(b => own.has(b.heading) || !h.level && b.path === h.path));
   }
 
-  async function read() {
+  async function read(text) {
     const scope = section(), agent = firstReader();
     if (!talking) discuss(true);
-    await call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent});
+    await call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent,text});
+  }
+
+  // Which part to read: the section in view, the paragraphs selected last, or any chapter or section with all below it.
+  function readWhat() {
+    showPage("What to read");
+    const take = (scope,name) => { part = scope && {key:scope.key,name}; journal.close(); drawFirstRead(); composer(); };
+    const row = (title,note,scope,name) => {
+      const button = action(el("span",{},title),() => take(scope,name));
+      button.append(el("small",{},...note));
+      if (part?.key === scope?.key) button.setAttribute("aria-current","true");
+      return button;
+    };
+    const keys = (comments.picked() || []).map(k => blocks.get(k)).filter(b => b?.kind === "prose" && b.path);
+    const words = keys.length && span([...new Set([keys[0],keys.at(-1)])]);
+    const whole = headings[0].paper && headings.filter(h => !h.level).length === 1 && under(headings[0]);
+    pages.append(el("div",{class:"book-list first-parts"},
+      row("The section in view",typeset(around().label),null),
+      whole ? row("The whole text",typeset(headings[0].title),whole,["All"]) : null,
+      words ? row("The paragraphs selected last",typeset(words.label),words,[words.label]) : null));
+    contents(h => { const scope = under(h); if (scope) take(scope,[h.title + (headings[headings.indexOf(h)+1]?.level > h.level ? " · all" : "")]); },
+      part && headings.find(h => under(h)?.key === part.key));
   }
 
   // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
   // What is said during a turn, or together with feedback, leaves both where they are.
   async function send({mode,text,...message}) {
-    const alone = mode !== "ask" || room.busy, change = !alone && !message.feedback && candidate(), ids = alone ? [] : change ?
+    const alone = mode !== "ask", change = !alone && !room.busy && !message.feedback && candidate(), ids = alone ? [] : change ?
       (change.comments || []).filter(id => room.comments.some(c => c.id === id)) : comments.attached().map(c => c.id);
     const i = room.messages.findIndex(m => m.id === message.feedback); // It is about what was on screen for the question.
     const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : change && [...focus.keys];
@@ -1162,17 +1699,21 @@ function makeReader() {
   }
 
   function index() {
-    showPage("Contents");
+    showPage("Contents",null,false,true);
+    contents(h => navigate(h,true),visibleHeading);
+  }
+
+  function contents(choose, here) {
     const list = el("nav",{class:"book-list"});
     // A single paper has no chapters to fold, so its sections come first.
     const single = headings[0].paper && headings.filter(h => !h.level).length === 1;
     let group = single && list;
     for (const h of headings) {
       if (single && !h.level) continue;
-      const row = action(el("span",{},...typeset(h.label)), () => navigate(h,true));
+      const row = action(el("span",{},...typeset(h.label)), () => choose(h));
       row.style.paddingInlineStart = (10+12*(h.level-!!single)) + "px";
       if (single && h.level === 1) row.classList.add("major");
-      if (h === visibleHeading) row.setAttribute("aria-current","true");
+      if (h === here) row.setAttribute("aria-current","true");
       if (!h.level) {
         row.classList.add("major");
         const head = el("div",{class:"book-row"},row);
@@ -1184,7 +1725,7 @@ function makeReader() {
             toggle.setAttribute("aria-expanded",String(!children.hidden));
           },"book-expand");
           toggle.setAttribute("aria-label",h.title + " sections");
-          children.hidden = visibleHeading?.path !== h.path;
+          children.hidden = (here || visibleHeading)?.path !== h.path;
           toggle.setAttribute("aria-expanded",String(!children.hidden));
           head.append(toggle);
         }
@@ -1196,7 +1737,7 @@ function makeReader() {
   }
 
   function search() {
-    showPage("Search manuscript",null,true);
+    showPage("Search manuscript",null,true,true);
     const box = el("input",{type:"search",class:"book-query",placeholder:"Search text or headings", "aria-label":"Search text or headings"});
     const results = el("div",{class:"book-list"});
     function find() {
@@ -1227,7 +1768,7 @@ function makeReader() {
   }
 
   function zoom() {
-    showPage("Text size");
+    showPage("Text size",null,false,true);
     const sample = el("p",{class:"history-prose"},...typeset(sentence(flat(current(following || paragraphs[0])))));
     const set = n => {
       size = Math.max(-2,Math.min(8,n));
@@ -1243,7 +1784,8 @@ function makeReader() {
 
   function timeline() {
     // Keep this chat's commentary, plus just the edits and decisions from other chats.
-    return [...room.messages.filter(m => m.book).flatMap(m => [m,...(m.proposals || []).map(p => ({...m,text:"",proposals:null,...p}))]),
+    // Changes that wait for the rest of their batch are not there yet.
+    return [...room.messages.filter(m => m.book && !(m.batch && m.batch === room.batch)).flatMap(m => [m,...(m.proposals || []).map(p => ({...m,text:"",proposals:null,...p}))]),
       ...shared.history.filter(m => m.chat !== room.id)]
       .filter(m => !shared.only || shared.only.includes(m.book.path)) // Another manuscript keeps its own drafts.
       .sort((a,b) => b.ts - a.ts);
@@ -1272,96 +1814,81 @@ function makeReader() {
     const copy = action("Copy accepted edits",() => copyChecked(call("-copy",{}).then(r => r.text),
       () => copied(copy,sum,"Paste into your project chat")),"primary");
     copy.disabled = !total;
-    // A proposed join can cover multiple accepted paragraphs in a single row.
-    const sum = el("div",{class:"handoff-count"},count(total,"accepted paragraph"),pending.size ? " · Excludes pending" : null);
+    const groups = new Map(["Pending","Accepted","Source changed","Discarded","Earlier"].map(tag => [tag,[]]));
+    for (const c of record()) groups.get(c.status).push(c);
+    // It counts what the list shows: changes, whatever number of paragraphs each has.
+    const sum = el("div",{class:"handoff-count"},count(groups.get("Accepted").length + groups.get("Pending").filter(c => c.used).length,"accepted change"),pending.size ? " · Excludes pending" : null);
     if (total) tools.append(sum);
     controls.append(copy);
-    const groups = new Map(["Pending","Accepted","Discussion","Source changed","Earlier"].map(tag=>[tag,[]]));
-    const seen = new Set();
-    const destinations = m => m.book.at === "comments" || m.edits && !pending.has(m.book.at) ? [] :
-      m.book.layout ? Object.keys(m.revisions) : m.book.split || [m.book.at];
-    for (const m of timeline()) for (const key of destinations(m)) {
-      // List the new paragraphs instead of marking their superseded range as stale.
-      if (m.book.layout) seen.add(m.book.at);
-      const b = locate(key), at = b?.key || key;
-      if (seen.has(at)) continue;
-      seen.add(at);
-      const proposal = pending.get(at);
-      const accepted = saved.get(at) || m.book.keys.map(k => saved.get(k)).filter(Boolean).sort((a,b)=>b.ts-a.ts)[0];
-      const source = proposal || accepted || m;
-      const valid = !!b && (aliases.has(key) || m.book.split || m.book.layout || validScope((proposal || m).book));
-      // An edit that is neither in the source nor able to reach it still needs attention.
-      const lost = (shared.pending[at] && !pending.has(at)) || [...m.book.keys, ...Object.keys(m.revisions || {})].some(k => shared.saved[k] && !saved.has(k));
-      const tag = !valid ? lost ? "Source changed" : "Earlier" : proposal ? "Pending" : accepted ? "Accepted" : "Discussion";
-      const label = b?.label || m.book.label;
-      const by = origin(source);
-      const heading = el("span",{class:"draft-meta"},el("strong",{},label),
-        proposal?.book.join ? el("span",{},"Join") : null,
-        by && by !== room.title ? el("span",{},by) : null, stamp(source.ts));
-      const link = action(heading,() => {
-        if (!valid || b.deleted) return historyFor(m.book);
-        if (!proposal) return navigate(b);
-        journal.close();
-        visit(proposal);
-      });
-      link.title = [label,by,clock(source.ts)].join(" · ");
-      // Reflowed paragraphs share one decision. Preview each paragraph's own text.
-      const cut = source.revisions?.[at] === "" && source.previous?.[at];
-      const text = cut || (source.revisions?.[at] ?? (b?.kind === "prose" ? current(b) :
-        Object.values(source.revisions || {}).find(Boolean)));
-      if (text) link.append(el("small",{},el(cut ? "del" : "span",{},...typeset(notation.excerpt(flat(text),96)))));
-      const scope = b?.aliases || m.book.layout ? {at,keys:[at],label} : m.book;
-      const history = action("History",() => historyFor(scope));
-      history.setAttribute("aria-label","History for " + label);
-      const undo = b?.deleted && action("Restore", async () => {
-        undo.disabled = true;
-        try { await call("-restore",{path:b.path,stamp:b.stamp,at:b.key}); await sync(true); }
-        catch (error) { toast(error.message); undo.disabled = false; }
-      },"",true);
-      undo?.setAttribute?.("aria-label","Restore " + label);
-      groups.get(tag).push(el("div",{class:"book-row"},link,undo || null,history));
-    }
     const list = el("div",{class:"draft-list"});
-    for (const [tag,rows] of groups) {
-      if (!rows.length) continue;
+    for (const [tag,items] of groups) {
+      if (!items.length) continue;
       const label = tag === "Pending" ? pending.size + " pending" : tag;
-      list.append(el("section",{"data-draft":tag},el("h3",{},label), ...rows));
+      // What is settled for good waits folded.
+      const settled = ["Discarded","Earlier"].includes(tag), body = el("div",{hidden:settled && !spread.has(tag)});
+      const fill = () => { if (!body.hidden && !body.firstChild) body.append(...items.map(draftRow)); }; // There can be hundreds.
+      fill();
+      const fold = settled && action(tag + " · " + items.length,() => {
+        body.hidden = !body.hidden;
+        fill();
+        if (body.hidden) spread.delete(tag); else spread.add(tag);
+        fold.setAttribute("aria-expanded",String(!body.hidden));
+      },"draft-group");
+      if (fold) { fold.append(icon("down")); fold.setAttribute("aria-expanded",String(!body.hidden)); }
+      list.append(el("section",{"data-draft":tag},el("h3",{},fold || label),body));
     }
-    if (!list.childElementCount) list.append(el("p",{class:"hint"},"Your revisions and discussions will appear here."));
+    if (!list.childElementCount) list.append(el("p",{class:"hint"},"Your changes will appear here."));
     pages.append(list,el("div",{class:"more-drafts"},
       action("Change manuscript",manuscriptForm),
       split.matches ? null : action("Leave manuscript",() => { journal.close(); close(); })));
   }
 
-  function historyFor(scope) {
-    if (page === menuPage) menuScroll = pages.scrollTop;
-    const expanded = new Set(page === historyPage && scope === historyScope ?
-      [...pages.querySelectorAll("details[open]")].map(d => d.dataset.entry) : []);
-    historyScope = scope;
-    historyPage = showPage(scope.label);
-    const b = locate(scope.at);
-    if (b?.aliases) scope = {...scope, at:b.key, keys:[b.key,...b.aliases]};
-    for (const m of timeline()) {
-      if (m.book.at !== scope.at && !scope.keys.includes(m.book.at) &&
-          !scope.keys.some(k => m.book.keys.includes(k) || k in (m.revisions || {}))) continue;
-      const label = m.who === "system" ? (m.hand ? "Edited by hand" : Object.keys(m.revisions || {}).length ? "Accepted" : "Kept original")
-        : m.revisions ? (pending.get(m.book.at)?.id === m.id ? "Pending" : "Earlier suggestion") + " · " + speakerName(m)
-        : speakerName(m);
-      const heading = el("summary",{},el("span",{},el("strong",{},label),el("br"),origin(m) + " · " + clock(m.ts)));
-      const entry = el("details",{class:"reference draft-history","data-entry":m.id,open:expanded.has(m.id)},heading);
-      entry.ontoggle = () => {
-        if (!entry.isConnected || !entry.open || entry.childElementCount > 1) return;
-        if (m.text && m.who !== "system") {
-          const quote = m.who !== "user" && quotation(m);
-          if (quote) entry.append(quote);
-          entry.append(markdown(m.text));
-        }
-        showEdits(entry,m,scope);
-        if (entry.childElementCount === 1) entry.append(el("p",{},"The suggestion was dismissed."));
-      };
-      pages.append(entry);
-    }
-    controls.append(action("Back to drafts", () => { menu(); pages.scrollTop = menuScroll; }));
+  // Folded, an entry says what was asked, who wrote it and how many places it touched. Open, it lists them.
+  function draftRow(c) {
+    const several = c.pieces.length > 1, sections = [...new Set(c.pieces.map(p => p.section))];
+    const facts = [c.part ? c.part : several ? count(c.pieces.length,"place") : c.title === c.label ? null : c.label,
+      several ? sections[0] + (sections.length > 1 ? " +" + (sections.length-1) : "") : null, when(c.ts),
+      c.chat && c.chat !== room.title ? c.chat : null, c.status === "Earlier" ? c.fate : c.status === "Source changed" ? "The paper has other words here" : c.status === "Accepted" && c.pieces.some(p => p.moved) ? CHANGED : null];
+    const list = several && el("ol",{class:"draft-places",hidden:!spread.has(c.id)});
+    const head = action(el("span",{class:"draft-mark"},c.by && c.by !== "user" ? face(c.by) : icon("edit")),() => {
+      if (!several) return look(c);
+      list.hidden = !list.hidden;
+      if (list.hidden) spread.delete(c.id); else spread.add(c.id);
+      unfoldRow();
+    },"draft-head");
+    head.append(el("span",{class:"draft-what"},el("strong",{},...typeset(c.title)),el("small",{},facts.filter(Boolean).join(" · "))));
+    head.title = c.title + (c.by ? " · " + NAMES[c.by] : "");
+    const unfoldRow = () => {
+      head.setAttribute("aria-expanded",String(!list.hidden));
+      if (!list.hidden && !list.childElementCount) list.append(...c.pieces.flatMap((p,n) =>
+        [sections.length > 1 && p.section !== c.pieces[n-1]?.section ? el("li",{class:"place-section"},...typeset(p.section)) : null,placeRow(c,p,n)]).filter(Boolean));
+    };
+    if (several) { head.append(icon("down")); unfoldRow(); }
+    const undo = c.undoable && action("Undo",() => takeBack(c,undo),"",true);
+    if (undo) undo.title = c.back ? "Back to its changes" : "Bring back the earlier words";
+    return el("div",{class:"draft-entry"},el("div",{class:"book-row"},head,undo || null),list || null);
+  }
+  function placeRow(c, p, n) {
+    const go = action(el("strong",{},p.name),() => p.blocks.length || c.waits ? look(c,n) : gone(c),"place-row");
+    go.append(el("span",{"data-by":c.by},...glimpse(p.was,p.now)));
+    // One deleted paragraph can come back while the rest of the change stays.
+    const b = c.status === "Accepted" && !p.now && p.blocks[0]?.deleted && !p.moved && p.blocks[0];
+    const restore = b && action("Restore",async () => {
+      restore.disabled = true;
+      try { await call("-restore",{path:b.path,stamp:b.stamp,at:b.key}); await sync(true); }
+      catch (error) { toast(error.message); restore.disabled = false; }
+    },"",true);
+    restore?.setAttribute?.("aria-label","Restore " + p.name);
+    return el("li",{},go,restore || null);
+  }
+  // The first words that changed, with a few before them.
+  function glimpse(was, now) {
+    const a = notation.words(flat(was)), b = notation.words(flat(now));
+    let i = 0, j = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) ++i;
+    while (j < a.length-i && j < b.length-i && a.at(-1-j) === b.at(-1-j)) ++j;
+    const from = Math.max(0,i-5), cut = words => words.slice(from,Math.max(i,words.length-j)+12).join("");
+    return [from ? "… " : "",changes(cut(a),cut(b),typeset)];
   }
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1376,7 +1903,7 @@ function makeReader() {
   // message box with it, and lands in its lower row. Where the chat covers the text, it slides in like a sheet. It comes
   // from the left, where the arrow points and where it stands on a wide screen.
   function morph(chat, at, before) {
-    shell.style.setProperty("--below",chat.below + "px");
+    $("scroll").style.setProperty("--below",chat.below + "px");
     shell.classList.add("sliding");
     const both = asked === BOTH, [[seat],[other]] = speakers.toSorted((a,b) => (b[1] === asked) - (a[1] === asked));
     const bar = $("composer").getBoundingClientRect(), disc = seat.getBoundingClientRect(), actions = $("book-actions");
@@ -1488,12 +2015,12 @@ function makeReader() {
   for (const pane of [panel,$("scroll")]) {
     pane.addEventListener("touchstart", e => {
       if (swipe) return cancelSwipe();
-      if (motion || !active() || pane !== (talking ? $("scroll") : panel) || e.touches.length !== 1 ||
+      if (motion || !active() || pane !== (chatting() ? $("scroll") : panel) || e.touches.length !== 1 ||
           !$("model-panel").hidden || journal.open ||
           e.target.closest("button:not(.book-image),a,summary,input,textarea,select,pre,.table,.tex-preview,.book-wide.pan")) return;
       const {clientX:x,clientY:y,identifier} = e.touches[0];
       if (x < 24 || x > innerWidth-24) return;
-      swipe = {pane,opening:!talking,x,y,identifier,time:e.timeStamp,last:x,lastTime:e.timeStamp,speed:0};
+      swipe = {pane,opening:!chatting(),x,y,identifier,time:e.timeStamp,last:x,lastTime:e.timeStamp,speed:0};
     },{passive:true});
     pane.addEventListener("touchmove", e => {
       if (!swipe) return;
@@ -1521,7 +2048,7 @@ function makeReader() {
       const flick = start.speed > .35 && e.timeStamp-start.lastTime < 90;
       const commit = far > shell.clientWidth*.35 || (flick && far > 40);
       if (start.moving) release(start,commit);
-      else if (far > 56) discuss(!talking);
+      else if (far > 56) discuss(!chatting());
     });
   }
 
@@ -1533,18 +2060,21 @@ function makeReader() {
     if (hand && hand.field.value === hand.shown) stopEditing(true);
     if (!getSelection().isCollapsed) return;
     const node = e.target.closest(".book-para"), comment = node && comments.at(e.clientX,e.clientY,node);
-    if (comment) {
+    const at = !past && manyPlaces() ? [...focus.keys].indexOf(node?.dataset.block) : -1;
+    if (comment && !(at >= 0 && focus.key === "comment:" + comment.change)) {
       const change = pending.get("comment:" + comment.change);
       return comment.state === "changed" && change ? visit(change) : comments.open(comment);
     }
     // A tap elsewhere in the text puts the review away. The change keeps waiting.
+    if (at >= 0) stand(at); // The place to decide on.
     if (focus && !focus.keys.has(node?.dataset.block)) choose(null);
+    if (past && !past.keys.has(node?.dataset.block)) hidePast();
   });
-  const comments = makeComments({active,locate,paragraphs,visit,split,still,call,
+  const comments = makeComments({foot,looking:() => !!past,active,locate,paragraphs,visit,split,still,call,
     inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
     change:id => pending.get("comment:" + id),
     // The message is about something else for now: a first read, a plan, a debate or a change under review.
-    aside:() => firstRead || currentMode !== "ask" || !using() && !!candidate(), feedback:() => using(), ready,
+    aside:() => firstRead || !room.busy && (currentMode !== "ask" || !using() && !!candidate()), feedback:() => using(), ready,
     release() { if (using()) quotes.delete(room.id); firstRead = false; currentMode = "ask"; drawComposer(); choose(null); },
     show(b, spot) {
       uncover();
@@ -1576,7 +2106,7 @@ function makeReader() {
     }
   }).observe(input);
   $("chat-hide").onclick = () => active() ? discuss(false) : open(false);
-  $("chat-show").onclick = () => discuss(true);
+  $("chat-show").onclick = $("chat-rise").onclick = () => discuss(true);
   $("book-index").onclick = index;
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;
@@ -1586,7 +2116,8 @@ function makeReader() {
     button.append(face(seat));
     button.onclick = () => { ask(seat); discuss(true); };
   }
-  return {active,talking:() => talking,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,showDecisions,setWriter,quoted,firstReader,
+  return {active,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
     uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
-    section:() => typeset((following.heading || following).title || shortLabel(following))};
+    readWhat, readHere() { part = null; },
+    section:() => section() && part ? part.name.flatMap(t => typeset(t)) : typeset((following.heading || following).title || shortLabel(following))};
 }

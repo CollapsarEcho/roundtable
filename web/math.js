@@ -20,6 +20,9 @@ const notation = (() => {
   function load() {
     if (window.katex) return Promise.resolve();
     if (!loading) loading = new Promise(resolve => {
+      // Start the font with KaTeX, before the first manuscript layout. A missing
+      // font must never block reading or replace a valid expression with TeX.
+      document.fonts.load('1em "XCharter Math"').catch(() => {});
       const script = document.createElement("script");
       script.src = "/katex-0.16.47.min.js";
       script.onload = () => resolve();
@@ -93,6 +96,29 @@ const notation = (() => {
     });
   }
 
+  // Some engines treat styled identifiers as plain italic variables. Use the
+  // corresponding Unicode math glyphs in the preview only. TeX stays on data-tex.
+  const latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  const greek = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ∇αβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϰϕϱϖ";
+  const digits = "0123456789";
+  const alphabet = (letters,base) => Object.fromEntries([...letters].map((c,i) => [c,String.fromCodePoint(base+i)]));
+  const variants = {
+    bold: {...alphabet(latin,0x1d400),...alphabet(greek,0x1d6a8),...alphabet(digits,0x1d7ce)},
+    "bold-italic": {...alphabet(latin,0x1d468),...alphabet(greek,0x1d71c)},
+    "double-struck": {...alphabet(latin,0x1d538),...alphabet(digits,0x1d7d8),C:"ℂ",H:"ℍ",N:"ℕ",P:"ℙ",Q:"ℚ",R:"ℝ",Z:"ℤ"},
+    script: {...alphabet(latin,0x1d49c),B:"ℬ",E:"ℰ",F:"ℱ",H:"ℋ",I:"ℐ",L:"ℒ",M:"ℳ",R:"ℛ",e:"ℯ",g:"ℊ",o:"ℴ"}
+  };
+  function setAlphabets(math) {
+    for (const token of math.querySelectorAll("mi[mathvariant],mn[mathvariant]")) {
+      const map = variants[token.getAttribute("mathvariant")];
+      if (!map) continue;
+      const letters = [...token.textContent];
+      if (!letters.every(c => map[c])) continue;
+      token.textContent = letters.map(c => map[c]).join("");
+      token.setAttribute("mathvariant","normal");
+    }
+  }
+
   function render(raw, block = false, expression = raw, numbers = []) {
     const node = el("span",{class:"tex-preview" + (block ? " tex-display" : ""),"data-tex":raw,title:raw}, raw);
     const defs = macros;
@@ -108,6 +134,7 @@ const notation = (() => {
         if (!math) return;
         // The original, including delimiters, is already on the wrapper.
         math.querySelector("annotation")?.remove();
+        setAlphabets(math);
         // Safari leaves out these two bars, but draws the third.
         for (const bar of math.querySelectorAll("mover > mo:last-child"))
           if ("ˉ‾".includes(bar.textContent)) bar.textContent = "¯";

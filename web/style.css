@@ -1,4 +1,13 @@
 /*__FONTS__*/
+@font-face {
+  font-family: "XCharter Math"; src: url("__MATH_FONT__") format("woff2"); font-display: swap;
+}
+/* Sizes that change with the pointer stay with the frame. Inherited, each step would restyle the whole text and chat. */
+@property --chat-wide { syntax: "*"; inherits: false; }
+@property --chat-tall { syntax: "*"; inherits: false; }
+@property --card-high { syntax: "*"; inherits: false; }
+@property --chat { syntax: "*"; inherits: false; }
+@property --hold { syntax: "*"; inherits: false; }
 :root {
   color-scheme: light;
   /* One scale for the interface. The manuscript keeps its own adjustable size. */
@@ -87,7 +96,7 @@ body {
   font-variant-numeric: tabular-nums; /* The usual 1 of Anthropic Sans touches the next word. */
 }
 /* A `font` rule of their own resets it for these. */
-body :is(.card, .record, .heading h2, .draft-list h3, .draft-meta *, .handoff-count, .acts button, #book-strip) { font-variant-numeric: tabular-nums; }
+body :is(.card, .record, .heading h2, .draft-list h3, .draft-what small, .place-row strong, .handoff-count, .acts button, #book-strip) { font-variant-numeric: tabular-nums; }
 h1, h2, h3, h4, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 option, optgroup { font-family: inherit; }
@@ -209,6 +218,9 @@ input:not([type=radio]):not([type=checkbox]), select {
 .profile svg { margin-left: auto; flex: none; color: var(--soft); }
 #profile-dialog { width: min(340px, 92vw); padding: 22px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--lift); }
 dialog::backdrop { background: var(--shade, rgb(10 10 20 / .5)); }
+#journal-shade { display: none; position: fixed; inset: 0; z-index: 20; touch-action: none; background: var(--shade, rgb(10 10 20 / .5)); }
+#journal.reader-tool[open] { z-index: 21; }
+#journal.reader-tool[open] + #journal-shade { display: block; }
 #journal, #chat-search { width: min(640px, 94vw); max-height: 92dvh; border: 1px solid var(--line); padding: 0;
   border-radius: var(--r-l); color: var(--ink); background: var(--card); box-shadow: var(--lift); overscroll-behavior: contain; }
 #chat-search { width: min(430px, 94vw); }
@@ -233,7 +245,7 @@ dialog::backdrop { background: var(--shade, rgb(10 10 20 / .5)); }
 #journal-body .plan-item:hover { background: var(--rail); }
 .plan-item small { color: var(--soft); display: block; margin-top: 4px; font-size: var(--s); font-weight: 400; }
 #journal footer { padding: 8px var(--pad) 14px; border-top: 1px solid var(--line); max-height: 58dvh; overflow: auto; flex: none; }
-#journal footer:has(#journal-actions:empty):has(#journal-status:empty) { display:none; }
+#journal footer:not(:has(#journal-actions > *)):not(:has(#journal-status:not(:empty))) { display:none; }
 #journal-actions { justify-content: flex-end; gap: 8px; }
 #journal .acts button { min-height: 44px; }
 #journal-status:not(:empty) { padding: 5px 0 9px; overflow-wrap: anywhere; }
@@ -487,6 +499,7 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 }
 .foot > .view-changes.accepted { color: var(--seal); }
 .foot > .view-changes.kept { color: var(--soft); }
+.foot > .with-others { margin-left: auto; padding-left: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: var(--s); }
 .foot > :is(.view-changes, .use-feedback):hover { text-decoration: underline; text-underline-offset: 3px; }
 .foot > .hint { margin-left: 12px; }
 @container (max-width: 370px) { .foot > .hint { display: none; } }
@@ -693,6 +706,9 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .buttons button { position: relative; display: grid; place-items: center; width: var(--disc); height: var(--disc); padding: 0; border: 0; border-radius: 50%; background: none; }
 .buttons > button::after { content: ""; position: absolute; inset: -4px -7px -7px; } /* For a finger. */
 .buttons > :is(#send,#stop) { margin-left: auto; }
+.buttons > #stop:not([hidden]) ~ #send { margin-left: 12px; }
+.buttons > #stop:has(~ #send:not([hidden]))::after { right: -2px; }
+.buttons > #stop:not([hidden]) ~ #send::after { left: -2px; } /* A finger that misses one does not hit the other. */
 .buttons > :is(#send,#stop) svg { width: 100%; height: 100%; border-radius: 50%; }
 /* The arrow has the colour of whoever answers. For both it is neutral, and pale while there is nothing to send. */
 #send svg { padding: calc(var(--disc)*.23); color: var(--paper); background: var(--ink); }
@@ -708,10 +724,11 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 #first-read .face { flex: none; width: 16px; height: 16px; background: none; }
 #first-read .face svg { width: 100%; height: 100%; }
 #first-read strong { font-weight: 600; }
-#first-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
-#first-note:not(:empty)::before { content: "·"; margin-right: 6px; }
-#first-drop { display: grid; place-items: center; flex: none; width: 40px; height: 44px; min-height: 0; margin: -8px 0 0 -8px; padding: 8px 0 0; border: 0; background: none; color: var(--soft); }
-#first-hint { min-width: 0; padding: 13px 16px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: var(--m); line-height: 22px; }
+#first-note { display: flex; align-items: center; gap: 3px; min-width: 0; height: 44px; min-height: 0; margin-top: -8px; padding: 8px 0 0; border: 0; background: none; color: inherit; font: inherit; }
+#first-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#first-note::before { content: "·"; margin-right: 3px; }
+#first-note .icon { flex: none; width: 16px; height: 16px; color: var(--soft); }
+#first-drop { display: grid; place-items: center; flex: none; width: 40px; height: 44px; min-height: 0; margin: -8px 0 0 -6px; padding: 8px 0 0; border: 0; background: none; color: var(--soft); }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: var(--m); min-height: 38px; }
 #clear-mode { display: inline-flex; align-items: center; gap: 7px; color: var(--accent); font-weight: 600; background: var(--selection); border: 0; padding: 3px 11px; }
 #command-list { display: grid; width: min(338px, calc(100% - 24px)); max-height: 48dvh; overflow-y: auto; overscroll-behavior: contain; }
@@ -807,7 +824,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 }
 /* Proportions of a phone messenger, also on a tablet. The lower row keeps the middle line of the other bars at the foot. */
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
-  .entry textarea, #first-hint { font-size: 17px; }
+  .entry textarea { font-size: 17px; }
   .entry textarea { max-height: min(160px, 26dvh); }
 }
 /* Fingers need 44px. Small controls keep their look and take taps around it. */
@@ -943,7 +960,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 #book { grid-row: 2 / 4; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: calc(var(--bars) + 20px) 20px; outline-offset: -2px; }
 #book-pages {
   --gutter: 20px; --text-inset: .55em;
-  margin: 0 auto; max-width: 748px; padding: calc(var(--bars) + 14px) var(--gutter) 48dvh;
+  margin: 0 auto; max-width: 748px; padding: calc(var(--bars) + 14px) var(--gutter) calc(48dvh + var(--hold, 0px));
   font-size: calc(17px + var(--adjust, 0px)); overflow-wrap: anywhere;
 }
 .book-chapter + .book-chapter { margin-top: 2.8em; padding-top: .8em; border-top: 1px solid var(--line); }
@@ -954,6 +971,10 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .chapter-title { text-align: left; white-space: normal; font-size: inherit; padding: .3em .6em; border-radius: var(--r-s); }
 .chapter-title small { font: 500 .75rem system-ui; color: var(--soft); margin-right: .8em; }
 .book-line { position: relative; }
+/* While a pane changes its size, only what is on screen is laid out again. The rest keeps the height it had. */
+.book-chapter { display: flow-root; } /* Its height is the same either way. */
+.log > *, .book-chapter, .book-line, .book-float { contain-intrinsic-height: auto 160px; }
+.skim :is(.log > *, .book-chapter, .book-line, .book-float) { content-visibility: auto; }
 .book-line:has(> [hidden]) { display: none; }
 /* The gap above each paragraph holds its number, so the text keeps the full width. */
 .book-number {
@@ -999,6 +1020,9 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .book-para::selection, .book-para *::selection { background: color-mix(in srgb, var(--user) 27%, transparent); }
 /* A change under review. */
 .book-para.fixed { box-shadow: inset 3px 0 var(--user-mark); }
+/* Of several places, the one that the next decision is about. */
+.book-view:has(.book-para.here) .book-para.fixed:not(.here) { box-shadow: inset 3px 0 color-mix(in srgb, var(--user-mark) 32%, var(--paper)); }
+.book-para.here { background: linear-gradient(color-mix(in srgb, var(--user) 6%, transparent) 0 0); }
 .book-source { margin: .7em; border-radius: var(--r-m); background: var(--rail); color: var(--soft); font-size: .86em; }
 .book-source summary { cursor: pointer; padding: .5em .8em; }
 .book-source pre { margin: 0; padding: .9em; max-height: 44dvh; overflow: auto; white-space: pre-wrap; font-size: .87em; }
@@ -1022,42 +1046,61 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .book-float[data-kind=list] { border: 0; padding-block: 0; }
 .book-float :is(ol, ul) { padding-left: 1.6em; }
 .book-float li + li { margin-top: .4em; }
-/* A wide table moves sideways on its own, up to the edges of the page. The lines follow the printed ones. */
-.book-wide { --side: calc(var(--gutter) + .55em); overflow: hidden; margin-inline: calc(-1*var(--side)); padding-inline: var(--side); }
+/* Booktabs rules follow the printed hierarchy. Only the table pans on narrow pages. */
+.book-wide {
+  --side: calc(var(--gutter) + var(--text-inset)); --cell: .65em;
+  --rule: color-mix(in srgb, var(--ink) 80%, var(--paper));
+  overflow: hidden; margin-inline: calc(-1*var(--side)); padding-inline: var(--side); container-type: inline-size;
+}
 .book-wide.pan { overflow-x: auto; }
-.book-wide table { margin-inline: auto; border-collapse: separate; border-spacing: 0; font-size: .86em; line-height: 1.4; font-variant-numeric: tabular-nums; }
-.book-wide :is(th,td) { padding: .3em .65em; vertical-align: top; white-space: nowrap; font-weight: 400; }
+.book-wide table {
+  margin-inline: auto; border-collapse: separate; border-spacing: 0;
+  font: .91em/1.27 Charter, Cambria, Georgia, "Times New Roman", "Liberation Serif", serif;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.book-wide :is(th,td) { padding: .21em var(--cell); vertical-align: baseline; white-space: nowrap; font-weight: 400; }
 .book-wide th { vertical-align: bottom; font-weight: 600; }
-.book-wide :is(.wrap,[colspan]) { white-space: normal; box-sizing: content-box; overflow-wrap: normal; }
-#book-pages .book-wide .tex-preview { max-width: none; overflow: visible; margin-block: -.4em; }
-.book-wide tr:first-child > *, .book-wide tr:last-child > * { border: 0 solid var(--soft); }
-.book-wide table > :first-child > tr:first-child > * { border-top-width: 1.5px; padding-top: .5em; }
-.book-wide table > :last-child > tr:last-child > * { border-bottom-width: 1.5px; padding-bottom: .5em; }
-.book-wide thead > tr:last-child > * { border-bottom-width: 1px; padding-bottom: .45em; }
+.book-wide th strong { font-weight: inherit; }
+.book-wide :is(.wrap,.phrase,[colspan]) { white-space: normal; box-sizing: content-box; overflow-wrap: normal; }
+#book-pages .book-wide .tex-preview { max-width: none; overflow: visible; line-height: 1; }
+.book-wide table:not(.plain) > :first-child > tr:first-child > * { border-top: 1.5px solid var(--rule); padding-top: .48em; }
+.book-wide table:not(.plain) > :last-child > tr:last-child > * { border-bottom: 1.5px solid var(--rule); padding-bottom: .45em; }
+.book-wide thead > tr:last-child > * { border-bottom: 1px solid var(--rule); padding-bottom: .42em; }
 .book-wide tr.rule > * { border-top: 1px solid var(--soft); }
-.book-wide thead + tbody > tr:first-child > *, .book-wide .rule > * { padding-top: .45em; }
-.book-wide .gap > * { padding-top: .8em; }
+.book-wide thead + tbody > tr:first-child > *, .book-wide .rule > * { padding-top: .42em; }
+.book-wide tbody tr.gap > * { padding-top: .85em; }
+.book-wide tbody td:has(> .across) { padding-block: .85em .32em; }
+.book-wide tbody td:has(> .across) strong { font-weight: 600; }
 .book-wide .under { background: linear-gradient(var(--soft),var(--soft)) center bottom / calc(100% - 1em) 1px no-repeat; }
-.book-wide .plain :is(th,td) { border: 0 solid var(--line); border-bottom-width: 1px; padding-block: .48em; }
+.book-wide .plain td { border-bottom: 1px solid var(--line); padding-block: .42em; }
 .book-wide .plain td:first-child { font-weight: 600; }
 .book-wide.stick :is(th,td):first-child:not([colspan]) { position: sticky; left: 0; background-color: var(--paper); box-shadow: calc(-1*var(--side)) 0 var(--paper); }
 .book-wide.stick.moved :is(th,td):first-child:not([colspan]) { box-shadow: calc(-1*var(--side)) 0 var(--paper), 1px 0 var(--line); }
-.book-wide.stick .across { display: inline-block; position: sticky; left: .65em; }
+.book-wide.stick .across { display: inline-block; position: sticky; left: var(--cell); }
+@container (max-width: 620px) {
+  .book-wide table { --cell: .48em; }
+}
+@container (max-width: 540px) {
+  .book-wide table { --cell: .35em; font-size: .9em; }
+}
 .pub-field { display: block; overflow-wrap: anywhere; }
 .pub-field + [data-tex] + .pub-field { margin-top: .25em; }
 .contribution > strong { font-size: 1.12em; margin: .85em 0 .45em; }
 .publication > span.pub-field { font-size: .94em; }
-.tex-preview math { font-family: math, "STIX Two Math", "Cambria Math", "Latin Modern Math", serif; }
+.tex-preview math { font-family: "XCharter Math", "STIX Two Math", "Cambria Math", math; font-weight: 400; font-style: normal; }
 .tex-preview [mathvariant="bold"] { font-weight: bold; }
 /* Allow wide formulas to pan without giving individual symbols a vertical scrollbar. */
 .tex-preview { display: inline-block; vertical-align: middle; max-width: 100%; overflow-x: auto; overflow-y: hidden; line-height: 1.35; }
 #book-pages .tex-preview:not(.pan) { overflow: hidden; } /* See pannable() in reader.js. */
-.tex-display { display: block; padding-block: .4em; }
-.tex-display math { width: max-content; margin-inline: auto; }
+.tex-display { display: flex; padding-block: .4em; }
+.tex-display math { flex: none; margin-inline: auto; }
 .tex-fallback { font: .85em/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.book-equation { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1em; margin: .6em var(--text-inset); }
-.book-equation > .tex-preview { flex: 1 1 auto; }
-.equation-number { margin-left: auto; color: var(--soft); font-family: var(--manuscript); font-size: .92em; }
+.book-equation { display: flex; flex-wrap: wrap; align-items: center; margin: .75em var(--text-inset); container-type: inline-size; }
+.book-equation > .tex-display { flex: 1 1 auto; min-width: 0; }
+/* Mirror the tag's width on the left. When the tag wraps, the formula has the whole row. */
+.book-equation > .tex-display:has(+ .equation-number)::before { content: ""; width: calc(100cqi - 100%); }
+.equation-number { font: .94em/1.25 "XCharter Math", Georgia, serif; color: color-mix(in srgb, var(--ink) 82%, var(--paper)); }
+.book-equation > .equation-number { margin-left: auto; white-space: nowrap; padding-left: .75em; }
 .numbered math { width: 100%; }
 .numbered mtable { display: table; width: 100%; }
 .numbered :is(mtd:first-child,.equation-number) { width: 50%; }
@@ -1095,7 +1138,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 }
 .toast.placed { left: var(--at); bottom: var(--foot) !important; max-width: var(--room); }
 #journal.placed[open] { position: fixed; inset: var(--spot); margin: auto; width: var(--wide); max-height: var(--high); }
-#journal.one-side::backdrop {
+#journal.one-side::backdrop, #journal.one-side + #journal-shade {
   background: linear-gradient(var(--shade, rgb(10 10 20 / .5)) 0 0) var(--side-left,0) var(--side-top,0) / var(--side-width,100%) var(--side-height,100%) no-repeat;
 }
 .book-view:not(.discuss) #book { scroll-padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
@@ -1247,9 +1290,14 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 /* The comment behind a change, above the review bar's buttons. */
 #book-actions:where(.review-bar) button.review-asked { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 40px; margin-bottom: -8px; padding: 6px 10px 0; color: var(--ink); text-align: left; font: var(--s)/1.4 var(--ui); }
 .review-asked .icon { flex: none; width: 16px; height: 16px; color: var(--user); }
-.review-asked small { flex: none; margin-left: auto; padding-left: 8px; color: var(--soft); font-size: var(--s); }
-.review-asked small + .icon { margin-left: -4px; color: var(--soft); }
+/* Places of one change: which one is in view, and arrows up and down through the text. */
+.review-places { display: flex; align-items: center; min-width: 0; }
+#book-actions .review-places .review-asked { flex: 1; margin-bottom: 0; padding-block: 6px; }
+.review-places small { flex: none; padding: 0 4px 0 8px; color: var(--soft); font-size: var(--s); white-space: pre; }
+#book-actions .review-places .review-step { min-height: 40px; color: var(--soft); }
+@media (hover: none) { .review-places { margin-bottom: 8px; } } /* A finger needs a gap to the switch below. */
 .review-asked span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#chat-rise { display: none; } /* Only on a portrait monitor. */
 /* With the chat hidden, the same button waits at the start of the reader's bar. */
 #book-tools > #chat-show { display: grid; flex: none; margin: 0 4px 0 -9px; color: var(--soft); }
 .apart #book-tools > #chat-show { display: none; }
@@ -1259,6 +1307,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 }
 /* The line between text and chat. */
 #book-split { display: none; touch-action: none; z-index: 3; place-items: center; outline: 0; }
+#book-card { display: none; }
 #book-split::before { content: ""; border-radius: 3px; background: var(--line); }
 #book-split:is(:hover,:focus-visible,.dragging)::before { background: var(--accent); }
 .book-view.discuss .composer { padding: 5px max(11px,50% - 404px) 0; }
@@ -1270,20 +1319,22 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 #composer #who { display: grid; place-items: center; background: color-mix(in srgb, var(--mark) 12%, var(--card)); }
 #composer #who[hidden] { display: none; }
 #composer :is(#who,#who-strip .face) svg { flex: none; width: calc(var(--disc)*.66); height: calc(var(--disc)*.66); }
-/* Both answer: their logos stand side by side in a wider button. */
-#composer :is(#who.both,.both .face) { display: flex; justify-content: center; gap: calc(var(--disc)*.2); width: auto; padding-inline: calc(var(--disc)*.24); }
-#composer #who.both { border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
-#composer .both svg:first-child { color: var(--partner-mark); }
-#composer .both svg:last-child { color: var(--gpt); }
+/* The two marks share a disc and a narrow, transparent seam at 45 degrees. */
+#composer #who.both { background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
+#composer .both svg { grid-area: 1 / 1; }
+#composer .both svg:first-child { color: var(--partner-mark); clip-path: polygon(0 0, 96% 0, 0 96%); }
+#composer .both svg:last-child { color: var(--gpt); clip-path: polygon(100% 4%, 100% 100%, 4% 100%); }
+/* Keep thin ends of the rays and the knot clear of the cut. */
+#composer .both svg:first-child path { transform-origin: center; transform: rotate(-1.5deg); }
+#composer .both svg:last-child path { transform: translate(4.375%, 4.375%) scale(.955); }
 /* The button unfolds upwards into the choices, and a tap picks one. They fill the corner of the message box, and the lowest
    logo stands where the button was. A pale grey row is the one that is chosen. */
 #who-strip {
   --tap: calc(var(--disc) + 6px); position: absolute; z-index: 3; left: -8px; bottom: -8px; display: grid; gap: 2px; padding: 4px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 26px; box-shadow: 0 6px 24px -8px rgb(0 0 0 / .28);
+  background: var(--card); border: 1px solid var(--line); border-radius: calc(var(--tap)/2 + 5px); box-shadow: 0 6px 24px -8px rgb(0 0 0 / .28);
 }
-#composer #who-strip button { display: flex; align-items: center; justify-content: flex-start; width: calc(var(--disc)*1.86 + 6px); height: var(--tap); padding: 0 3px; border-radius: 99px; color: var(--mark); }
-#composer #who-strip .face { padding-inline: 0; background: none; color: inherit; }
-#composer #who-strip .both .face { padding-inline: calc(var(--disc)*.17); } /* One column of first logos. */
+#composer #who-strip button { width: var(--tap); height: var(--tap); color: var(--mark); }
+#composer #who-strip .face { background: none; color: inherit; }
 @media (hover: hover) { #who-strip button:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
 #composer #who-strip [aria-checked=true] { background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
 #who-strip button.marked { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 45%, transparent); } /* Where the keys are. */
@@ -1314,6 +1365,11 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 #book-actions:where(.review-bar) button { min-height: 44px; padding: 5px 12px; font-size: var(--m); border: 0; background: none; line-height: 1.2; }
 #book-actions:where(.review-bar) .review-main button { padding-inline: 24px; border-radius: 999px; font-weight: 600; }
 #book-actions:where(.review-bar) .primary { background: var(--accent); }
+.book-view #book-actions .review-main :is(.review-scope,.review-step) { flex: none; }
+#book-actions:where(.review-bar) .review-main .review-scope { background: color-mix(in srgb, var(--ink) 7%, var(--card)); color: var(--soft); font-weight: 500; padding-inline: 14px; }
+#book-actions:where(.review-bar) .review-main .review-scope[aria-pressed=true] { background: var(--user-soft, color-mix(in srgb, var(--user) 16%, var(--card))); color: var(--user); font-weight: 600; }
+#book-actions:where(.review-bar) .review-main .review-step { padding-inline: 0; color: var(--soft); font-weight: 400; }
+.review-places small.paired::before { content: "+ "; color: var(--user); font-weight: 600; }
 #book-actions:where(.review-bar) .danger { background: var(--danger); color: var(--on-accent); }
 /* Two views of the same text. The raised one is on screen. */
 .review-view { position: relative; display: flex; flex: none; padding-inline: 2px; }
@@ -1327,7 +1383,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 }
 #book-actions:where(.review-bar) .review-nav button { color: var(--soft); font-size: var(--s); }
 @media (hover: hover) { /* A finger leaves no colour behind after a tap. */
-  #book-actions:where(.review-bar) .review-nav button:hover { color: var(--accent); }
+  #book-actions:where(.review-bar) :is(.review-nav,.review-places) button:hover { color: var(--accent); }
   #book-actions:where(.review-bar) .danger:hover { background: color-mix(in srgb, var(--danger) 86%, var(--ink)); }
 }
 #book-actions:where(.review-bar) .review-place { min-width: 44px; flex: 0 1 auto; overflow: hidden; }
@@ -1335,6 +1391,10 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 .review-place .hint { font-size: inherit; }
 #book-actions:where(.review-bar) .review-nav .face { flex: none; width: 24px; height: 24px; box-shadow: none; }
 #book-actions:where(.review-bar) .review-author { flex: none; display: grid; place-items: center; width: 40px; padding: 0; }
+/* An earlier change: when it was decided, and a way back. */
+#book-actions span.review-place { flex: 1; padding-inline: 4px 12px; color: var(--soft); font-size: var(--s); line-height: 40px; white-space: nowrap; }
+#book-actions span.review-place:first-child { padding-left: 10px; }
+#book-actions:where(.review-bar) .take-back { background: color-mix(in srgb, var(--ink) 9%, var(--card)); color: var(--ink); }
 #book-actions:where(.review-bar) .review-step { flex: none; display: grid; place-items: center; width: 40px; padding: 0; }
 .book-quote {
   margin: 0; padding: 1px 0 1px 10px; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
@@ -1348,6 +1408,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 .book-list button[aria-current] { color: var(--user); background: color-mix(in srgb,var(--user) 9%, transparent); }
 .book-list button.major { font-weight: 600; }
 .book-list small { color: var(--soft); display: block; }
+.first-parts { margin-bottom: 8px; }
 .book-row { display: flex; align-items: center; border-top: 1px solid var(--line); }
 .book-row > button + button { width: auto; flex: none; color: var(--user); }
 .book-row .book-expand { display: grid; place-items: center; min-width: 44px; padding: 0; color: var(--soft); }
@@ -1360,18 +1421,30 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   background: transparent; border: 0; border-radius: var(--r-s); font-size: var(--m);
   min-height: 44px; text-align: left; padding: 9px 6px; min-width: 0;
 }
-.draft-list .book-row > :first-child { flex: 1; overflow: hidden; }
-.draft-list .book-row > button + button { font-size: var(--s); padding-inline: 10px; }
-.draft-meta { display: flex; align-items: baseline; gap: 9px; }
-.draft-meta strong, .draft-meta span, .draft-list small {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.draft-meta span, .draft-meta time { color: var(--soft); font: var(--xs)/1.4 var(--ui); }
-.draft-meta time { flex: none; }
-.draft-list small { margin-top: 2px; color: var(--soft); font: var(--m)/1.45 var(--manuscript); }
+/* One entry for each change: who wrote it, what was asked and how much it touched. Its places unfold below. */
+.draft-entry .book-row { border-top: 0; }
+.draft-list .draft-head { flex: 1; display: flex; align-items: center; gap: 10px; }
+.draft-mark { flex: none; display: grid; place-items: center; width: 20px; color: var(--user); }
+.draft-mark .face { width: 20px; height: 20px; background: none; box-shadow: none; }
+.draft-mark .face svg { width: 100%; height: 100%; }
+.draft-mark .icon { width: 18px; height: 18px; }
+.draft-what { flex: 1; min-width: 0; }
+.draft-what strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; line-height: 1.4; }
+.draft-what small { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font: var(--s)/1.4 var(--ui); }
+.draft-head > .icon { flex: none; width: 18px; height: 18px; color: var(--soft); }
+:is(.draft-head,.draft-group)[aria-expanded=true] > .icon { transform: rotate(180deg); }
+.draft-list .draft-group { display: flex; align-items: center; gap: 4px; margin: -8px 0 -6px; padding-inline: 0 6px; color: inherit; font: inherit; }
+.draft-group > .icon { width: 16px; height: 16px; }
+.draft-list .book-row > button + button, .draft-places button + button { flex: none; padding-inline: 10px; color: var(--user); font-size: var(--s); }
+.draft-places { margin: 0 0 8px; padding: 0 0 0 30px; list-style: none; }
+.draft-places li { display: flex; align-items: center; }
+.draft-list .place-row { flex: 1; display: flex; align-items: baseline; gap: 10px; }
+.place-row strong { flex: none; min-width: 26px; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
+.draft-places .place-section { padding: 8px 6px 0; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
+.place-row > span { min-width: 0; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: var(--m)/1.45 var(--manuscript); }
 .draft-list [data-draft="Pending"] h3 { color: var(--user); }
 .draft-list [data-draft="Pending"] .book-row {
-  background: color-mix(in srgb,var(--user) 9%,transparent); border-radius: var(--r-m); border: 0;
+  background: color-mix(in srgb,var(--user) 9%,transparent); border-radius: var(--r-m);
   margin-top: 5px; padding-inline: 5px;
 }
 .more-drafts { display: flex; flex-wrap: wrap; gap: 0 20px; margin-top: 18px; }
@@ -1399,6 +1472,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   #book-split::before { width: 4px; height: 44px; }
   /* The message box stays under the chat. The text keeps its whole height. */
   .book-view.discuss { --chat: max(330px,min(var(--chat-wide,39%),100% - 400px)); }
+  .apart :is(.composer,#book-shade,.model-panel) { --chat: inherit; }
   .discuss #book { grid-area: 2 / 2 / 5; border-left: 1px solid var(--line); scroll-padding-bottom: 76px; }
   .book-view.discuss > #book-actions:not([hidden]) { grid-area: 3 / 2 / 5; }
   .book-view.apart .composer { padding-inline: 14px calc(100% - var(--chat) + 14px); pointer-events: none; }
@@ -1460,16 +1534,49 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   .room:not(.book-view) :is(.log,.empty) { width: 100%; margin-top: auto; }
 }
 @media (min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover) {
-  .book-view.discuss { grid-template-rows: auto auto minmax(0,var(--text-tall,56fr)) auto minmax(0,var(--chat-tall,44fr)) auto; }
-  .book-view.discuss #book { grid-area: 2 / 1 / 4; }
+  /* The chat is a card that rises over the text. The text ends just below the round corners of the card, so its scroll
+     bar, a selection and a search stop where the reader can still see them. */
+  .book-view.discuss {
+    --card-high: clamp(300px, var(--chat-tall, 47dvh), 100dvh - 300px); --card-round: 18px; --tools: 55px;
+    grid-template-rows: var(--tools) minmax(0, calc(100dvh - var(--tools) - var(--card-high))) auto minmax(0,1fr) auto; overflow: clip;
+  }
+  .book-view.discuss #book { grid-area: 2 / 1; margin-bottom: calc(-1*var(--card-round)); z-index: 0; scroll-padding-bottom: calc(var(--card-round) + 20px); }
   .apart > #book-tools { grid-area: 1 / 1; }
-  .apart > .top { grid-area: 4 / 1; border-top: 1px solid var(--line); }
-  :is(#chat-hide,#chat-show) svg { transform: rotate(-90deg); }
-  .apart #book-split { display: grid; grid-area: 4 / 1; align-self: start; height: 14px; margin-top: -7px; cursor: row-resize; }
+  .apart > #book-card {
+    display: block; grid-area: 3 / 1 / 6; position: relative; z-index: 1; border-radius: var(--card-round) var(--card-round) 0 0;
+    background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 -10px 34px -8px rgb(0 0 0 / .2);
+  }
+  .apart > .top { grid-area: 3 / 1; position: relative; z-index: 2; border: 0; padding-block: 16px 2px; }
+  .apart > .top:has([aria-expanded=true]) { z-index: 3; } /* Its menu opens over the message box. */
+  .apart #book-split { display: grid; grid-area: 3 / 1; align-self: start; align-items: start; height: 18px; padding-top: 7px; z-index: 2; cursor: row-resize; }
   #book-split::before { width: 44px; height: 4px; }
-  .book-view.discuss .scroll { grid-row: 5; }
-  .book-view.discuss .composer { grid-row: 6; }
+  .book-view.discuss .scroll { grid-row: 4; position: relative; z-index: 2; }
+  .book-view.discuss > #book-actions:not([hidden]) { grid-row: 2; }
+  .book-view.discuss .composer { grid-row: 5; pointer-events: none; }
+  .apart .composer > :not(i) { pointer-events: auto; }
+  .book-view.apart #book-shade { display: none; }
+  /* Folded down, the chat leaves its message box floating over the text, in the same place. The arrow over the box, in the
+     row of the capsules, raises it again. */
+  .book-view:is(.chat-low,.rising,.moving) #book { grid-area: 2 / 1 / 6; margin-bottom: 0; scroll-padding-bottom: 150px; }
+  .chat-low:not(.sinking) > :is(.top,.scroll,#book-split,#book-card) { display: none; }
+  .sinking > :is(.top,.scroll,#book-split) { pointer-events: none; }
+  .book-view.chat-low > #book-actions:not([hidden]) { grid-area: 2 / 1 / 5; }
+  .chat-low .entry { box-shadow: 0 6px 24px -6px rgb(0 0 0 / .26); }
+  .chat-low .composer .chip { background: color-mix(in srgb, var(--user) 15%, var(--card)); }
+  .chat-low :is(#first-read,#reply-preview,#book-line) { max-width: calc(50% - 32px); }
+  .chat-low .options { padding-right: 60px; }
+  .chat-low .entry { position: relative; }
+  .chat-low #chat-rise {
+    position: absolute; left: 50%; bottom: calc(100% + 13px); translate: -50%; display: grid; place-items: center; width: 46px; height: 30px; min-height: 0; padding: 0;
+    border: 1px solid var(--line); border-radius: 15px; background: var(--card); color: var(--soft); box-shadow: 0 3px 12px rgb(0 0 0 / .14);
+  }
+  .chat-low #chat-rise::before { content: ""; position: absolute; inset: -7px -8px; } /* Easier to hit. */
+  .chat-low #chat-rise:hover { color: var(--ink); }
+  .chat-low .options:not([hidden]) ~ .compose-line #chat-rise { left: auto; right: 0; translate: none; }
+  /* An answer that waits in the folded chat, in the colour of whoever gave it. */
+  #chat-rise.news::after { content: ""; position: absolute; top: -3px; right: 1px; width: 10px; height: 10px; border-radius: 50%; background: var(--mark, var(--user-mark)); box-shadow: 0 0 0 2px var(--paper); }
 }
+@media (min-width: 861px) and (min-height: 900px) and (orientation: portrait) and (hover: hover) { .book-view.discuss { --tools: 53px; } }
 /* Otherwise the discussion covers the text and slides over it like a sheet. */
 @media (max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape), (hover: none) and (pointer: coarse) and (orientation: portrait) {
   .book-view { overflow: clip; }
@@ -1531,6 +1638,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   .entry textarea { font-size: 16px; }
   #book-actions .review-view button { padding-inline: 7px; }
   #book-actions .review-place { padding-inline: 4px; }
+  .review-places small span { display: none; }
 }
 /* The smallest phones keep the arrows. The text itself marks the paragraph. */
 @media (max-width: 350px) {

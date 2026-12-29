@@ -85,7 +85,8 @@ for (const type of ["pointerdown","click","keydown"]) document.addEventListener(
 
 function placeFloats() {
   const room = document.querySelector(".room"), box = $("journal"), note = $("toast");
-  const apart = room.classList.contains("apart"), placed = apart || !narrow.matches, spot = !note.hidden && noticeSpot();
+  const split = room.classList.contains("apart"), low = room.classList.contains("chat-low"), apart = split && !low;
+  const placed = split || !narrow.matches, spot = !note.hidden && noticeSpot();
   const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
   const noticeAt = (left, right, foot) => {
     set(note,"--at",(left+right)/2);
@@ -102,11 +103,15 @@ function placeFloats() {
     const bar = usingText ? $("book-tools") : room.querySelector(".top"), body = $(usingText ? "book" : "scroll");
     ({left,right} = body.getBoundingClientRect());
     top = bar.getBoundingClientRect().top;
-    bottom = (usingText ? body : $("composer")).getBoundingClientRect().bottom;
+    bottom = usingText ? book.foot() : $("composer").getBoundingClientRect().bottom;
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
-  } else if (book.active()) foot = Math.max(76,$("book-actions").offsetHeight + 26);
+  } else if (low) foot = 12 + bottom - Math.min(...[$("chat-rise"),$("book-actions")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
+  else if (book.active()) foot = Math.max(76,$("book-actions").offsetHeight + 26);
   else foot = $("composer").offsetHeight + 24;
-  for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) set(box,name,value);
+  for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) {
+    set(box,name,value);
+    if (apart) set($("journal-shade"),name,value);
+  }
   if (!spot) noticeAt(left,right,() => innerHeight-bottom+foot);
   // A side dragged very small lends its dialog some of the other one.
   const grow = (from, to, least, limit) => {
@@ -609,7 +614,7 @@ const plansOpen = () => journal.open && !selectedPlan && $("journal-title").text
 function land(target) {
   if (target === "changes") return book.review();
   book.talk();
-  const card = target === true ? $("log").querySelector(".decision:not(.optional)") : $("message-" + target);
+  const card = reach(() => target === true ? $("log").querySelector(".decision:not(.optional)") : $("message-" + target));
   if (!card) return;
   stick = false;
   card.scrollIntoView({ block: "center" });
@@ -710,6 +715,7 @@ function receive(event, landing = false, how) {
       else if (selectedPlan && selectedPlan === event.message.report_for && !pages.querySelector("textarea")) viewPlan(room.plans[selectedPlan]);
     }
     appendMessage(event.message);
+    book.hear(event.message);
     syncCards(event);
   } else if (event.type === "plan") {
     const plan = event.plan;
@@ -745,14 +751,19 @@ function receive(event, landing = false, how) {
     document.title = room.title + " · Roundtable";
     refresh().catch(() => {});
   } else if (event.type === "busy") {
-    const flipped = !room.busy !== !event.busy;
+    const flipped = !room.busy !== !event.busy, batch = room.batch !== event.batch && room.batch;
     room.busy = event.busy;
+    room.batch = event.batch;
     syncCards(event);
     drawComposer();
     if (flipped) {
       if (book.active()) book.comments.draw();
       document.querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
       refresh().catch(() => {});
+    }
+    if (batch) { // Complete. Its changes come up together.
+      for (const m of room.messages) if (m.batch === batch) refreshDecision(m.id);
+      book.showDecisions();
     }
   } else if (event.type === "live") {
     if (event.all) { room.live = event.all; drawLive(); return; }
@@ -959,10 +970,10 @@ function viewSwitch(diff, show, plain = "Preview") {
   return el("div", { class: "review-view", role: "group", "aria-label": "Show the text with changes or as it would read" },
     view("Changes", true), view(plain, false));
 }
-function reviewBar(by, chat, middle, discard, accept) {
+function reviewBar(by, chat, middle, ...main) {
   const logo = by && el("button", { type: "button", class: "review-author", title: "Written by " + NAMES[by] + ". Open the chat",
     "aria-label": "Chat with " + NAMES[by], onclick: chat }, face(by));
-  return [el("div", { class: "review-nav" }, logo, ...middle), el("div", { class: "review-main" }, discard, accept)];
+  return [el("div", { class: "review-nav" }, logo, ...middle), el("div", { class: "review-main" }, ...main)];
 }
 
 const cardIcon = kind => el("span", { class: "card-icon" }, icon(kind));
@@ -1209,8 +1220,9 @@ const reviewNote = m => rec("Review · " + speakerName(m), m.text || "Review sto
 const projectReports = new Map();
 
 // A page that starts with typing comes down from the top on a phone. There its field stays clear of the keyboard.
-function showPage(title, id = null, typing = false) {
+function showPage(title, id = null, typing = false, readerTool = false) {
   page++;
+  if (journal.open && readerTool !== journal.classList.contains("reader-tool")) journal.close();
   if (journal.open && sheet.matches && typing !== journal.classList.contains("down") && !matchMedia("(prefers-reduced-motion: reduce)").matches)
     journal.animate({translate:["0 " + (typing ? -100 : 100) + "%","none"]},{duration:320,easing:"cubic-bezier(.32,.72,0,1)"});
   journal.classList.toggle("down",typing);
@@ -1224,7 +1236,17 @@ function showPage(title, id = null, typing = false) {
   for (const area of [pages, tools, controls]) area.replaceChildren();
   pages.scrollTop = journal.querySelector("footer").scrollTop = 0;
   placeFloats();
-  if (!journal.open) journal.showModal();
+  if (!journal.open) {
+    // Making the entire manuscript inert on every open and close is expensive in WebKit.
+    journal.classList.toggle("reader-tool",readerTool);
+    if (readerTool) {
+      journal.setAttribute("aria-modal","true");
+      journal.show();
+    } else {
+      journal.removeAttribute("aria-modal");
+      journal.showModal();
+    }
+  }
   raiseNotice();
   $("journal-title").focus({preventScroll:true});
   return page;
@@ -1372,6 +1394,27 @@ $("journal-close").onclick = () => journal.close();
 const sheet = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), " + handheld); // As in style.css.
 const typed = box => box === $("profile-dialog") ? pendingPhoto !== undefined || $("nickname").value !== NAMES.user :
   box === journal && [...pages.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],.book-query)")].some(n => n.value.trim());
+// Lightweight reader tools keep the same dismissal and keyboard boundaries as the other sheets.
+const toolOpen = () => journal.open && journal.classList.contains("reader-tool");
+$("journal-shade").onclick = () => { if (toolOpen() && !typed(journal)) journal.close(); };
+journal.addEventListener("keydown",event => {
+  if (!toolOpen() || event.isComposing || event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    journal.close();
+  } else if (event.key === "Tab") {
+    const stops = [...journal.querySelectorAll("button,input,[tabindex='0']")].filter(n => !n.disabled && n.getClientRects().length);
+    const first = stops[0], last = stops.at(-1);
+    if (event.shiftKey ? event.target === first || event.target === $("journal-title") : event.target === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
+});
+document.addEventListener("focusin",event => {
+  if (toolOpen() && !journal.contains(event.target) && !event.target.closest("dialog:modal"))
+    $("journal-title").focus({preventScroll:true});
+});
 for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
   const outside = event => {
     const area = box.getBoundingClientRect();
@@ -1524,13 +1567,12 @@ const replyButton = m => el("button", {type:"button", class:"reply", title:"Repl
    facing each other where there is room, one below the other on a phone. */
 const inDebate = m => ["independent","critique"].includes(m.stage) && !m.review_of && !m.book && !m.question;
 const roundKey = m => m.group || labelOf(m) || m.stage;
-const findRound = key => [...$("log").querySelectorAll(":scope > .round")].findLast(r => r.dataset.round === key);
+const findRound = (key, log = $("log")) => [...log.querySelectorAll(":scope > .round")].findLast(r => r.dataset.round === key);
 
-function placeCard(card, m, before = null) {
-  const log = $("log");
+function placeCard(card, m, before = null, log = $("log")) {
   if (!inDebate(m)) return log.insertBefore(card, before);
   const key = roundKey(m), seat = ":scope > .msg." + m.who;
-  let round = findRound(key);
+  let round = findRound(key, log);
   // Older records have no group. Never pull a later debate into an earlier round.
   if (round && !m.group && (round.nextElementSibling || round.querySelector(seat + ":not([data-live])"))) round = null;
   if (!round) {
@@ -1562,11 +1604,13 @@ function turnCard(message) {
   let settled = false;
   if (failed) card.classList.add("error");
   if (message.book && message.status === "ok") {
-    const list = message.answers && book.answers(message);
-    const change = message.revisions ? message : single && message.proposals?.[0];
+    const part = book.rank(message), shown = ["alone","last"].includes(part);
+    const list = message.answers && shown && book.answers(message);
+    const change = message.revisions ? message : single && part === "alone" && message.proposals?.[0];
+    if (part === "waits" && message.proposals) foot.append(el("span",{class:"with-others"},"Waits for the others"));
     if (list) foot.before(list);
     if (change) book.addRevision(foot,{...message,...change});
-    settled = !!list || !!change;
+    settled = !!list || !!change || !shown;
   }
   // While the text is open, any answer can be put into it.
   if (book.active() && !settled && text && message.status === "ok" && !message.answers?.[0]?.id && ADVICE.includes(message.stage))
@@ -1611,7 +1655,7 @@ function scheduleLive() {
 }
 
 function jumpToSource(id) {
-  const node = $("message-" + id);
+  const node = reach(() => $("message-" + id));
   if (!node) return;
   stick = false;
   const record = node.matches("details.record") ? node : node.querySelector(".record");
@@ -1667,7 +1711,7 @@ function drawQuote() {
 
 function messageNode(m) {
   let card;
-  if (m.review_of || m.closed_for || m.hand) return null; // What the author changes by hand stays out of the chat.
+  if (m.review_of || m.closed_for || m.hand || m.undoes) return null; // What the author changes by hand stays out of the chat.
   if (m.kind === "passage") { // Earlier versions kept a pasted passage in the chat.
     card = record("history", "Manuscript · " + m.label, m.text.replace(/\s+/g," ").slice(0,98), m.ts, el("div", {class:"raw-passage"}, m.text));
   } else if (m.report_for) card = reportCard(m);
@@ -1771,7 +1815,7 @@ function appendMessage(message) {
   const waiting = [...$("log").children].find(node => node.dataset.live ||
     (node.matches(".round") && !node.querySelector(".msg:not([data-live])")));
   placeCard(card, message, waiting);
-  if (message.book && message.who === "system") book.showDecisions([message]);
+  if (message.book && message.who === "system" || message.proposals) book.showDecisions([message]);
   drawEmpty();
   foldLong(card);
   follow();
@@ -1812,18 +1856,56 @@ function indexDecisions() {
   return latest;
 }
 
+/* A chat can have many hundred messages. Only the recent ones are on the page, so that the page stays quick.
+   Earlier ones come in as the reader scrolls up, or when something leads to them. */
+let undrawn = []; // Not on the page yet.
+
+// Takes the last messages of a list: at least eight, and more while they are short. Never half a debate round.
+function takePart(list, from = list.length) {
+  const same = i => inDebate(list[i]) && inDebate(list[i-1]) && roundKey(list[i]) === roundKey(list[i-1]);
+  let taken = list.length - from, size = 0;
+  for (; from > 0 && (taken < 8 || taken < 30 && size < 12000 || from < list.length && same(from)); taken++) size += list[--from].text?.length || 0;
+  return list.splice(from);
+}
+
+function drawEarlier() {
+  if (!undrawn.length) return false;
+  const log = $("log"), scroll = $("scroll"), first = log.firstElementChild, part = el("div"), list = takePart(undrawn);
+  for (const m of list) { const node = messageNode(m); if (node) placeCard(node, m, null, part); }
+  const top = first?.getBoundingClientRect().top, nodes = [...part.children];
+  scroll.style.overflowAnchor = "none"; // The browser must not correct the position a second time.
+  log.prepend(...nodes);
+  book.showDecisions();
+  for (const node of nodes) foldLong(node);
+  if (first && !stick) scroll.scrollTop += first.getBoundingClientRect().top - top;
+  else follow();
+  requestAnimationFrame(() => scroll.style.overflowAnchor = "");
+  return true;
+}
+
+function reach(find) {
+  let node;
+  while (!(node = find()) && drawEarlier());
+  return node;
+}
+
 // First load and reconnect only. Keep expansion state keyed by message, not position.
 function drawLog() {
   const log = $("log");
   const latest = indexDecisions();
-  const shown = room.messages.filter(m => !m.change || latest.get(m.change) === m.id);
-  const blocks = shown.map(messageNode);
+  // A decision shows at its change. It needs a line of its own only when the change is not in this chat.
+  const changes = new Set(room.messages.flatMap(m => m.status !== "ok" || !m.book ? [] : [m.revisions && m.id, ...(m.proposals || []).map(p => p.id)]));
+  const shown = room.messages.filter(m => (!m.change || latest.get(m.change) === m.id) && !(m.who === "system" && m.revisions && changes.has(m.proposal)));
+  // After a reconnect, the same part as before.
+  const kept = log.querySelector("[id^='message-']")?.id.slice(8), from = kept ? shown.findIndex(m => m.id === kept) : -1;
+  undrawn = shown;
+  const list = from < 0 ? takePart(undrawn) : takePart(undrawn, from), blocks = list.map(messageNode);
   for (const block of blocks) {
     const old = block && $(block.id);
     if (old) keepOpen(old, block);
   }
   log.replaceChildren();
-  blocks.forEach((block, i) => { if (block) placeCard(block, shown[i]); });
+  blocks.forEach((block, i) => { if (block) placeCard(block, list[i]); });
   book.showDecisions();
   drawEmpty();
   foldLong();
@@ -1861,7 +1943,10 @@ function foldLong(root = $("log")) {
 }
 
 function follow() {
-  if (stick) $("scroll").scrollTop = $("scroll").scrollHeight;
+  const box = $("scroll");
+  if (!stick || !box.clientHeight) return;
+  if (undrawn.length && box.scrollHeight < 2.5*box.clientHeight) return void drawEarlier(); // It comes back here.
+  box.scrollTop = box.scrollHeight;
 }
 
 /* ---------- Models and reasoning effort ---------- */
@@ -2029,7 +2114,7 @@ let currentMode = "ask";
 // Who answers: one of them or both. A chat always opens with GPT.
 const BOTH = "both", everyone = ["__partner__","gpt"];
 let asked = "gpt";
-// A first read takes the section alone. Its capsule stands above the message box, and words already typed wait.
+// A first read takes a part of the text alone, and a wish of the author if there is one. Its capsule stands above the message box.
 let firstRead = false;
 const book = makeReader();
 
@@ -2057,19 +2142,20 @@ function drawWho(who, change) {
   button.title = label + (change ? ". Change who writes" : ". Change who answers");
   button.setAttribute("aria-label",button.title);
 }
-let unfolded = 0, called = false; // Called with an @. Then the keys in the message box move through the choices.
-function unfold(open) {
+let called = false; // Called with an @. Then the keys in the message box move through the choices.
+function unfold(open, tap) {
   $("who-strip")?.remove();
   called = false;
   if ($("command-list").hidden) $("text").removeAttribute("aria-activedescendant");
   const logo = $("who"), change = !!logo.dataset.change;
   logo.setAttribute("aria-expanded",String(open));
   if (!open) return;
-  unfolded = performance.now();
   logo.before(el("div",{id:"who-strip",role:"radiogroup","aria-label":change ? "Who writes" : "Who answers"},...(change ? everyone : [BOTH,...everyone]).map(who => {
     const name = who === BOTH ? "Both" : NAMES[who];
     return el("button",{type:"button",id:"seat-" + who,role:"radio",class:who,"data-seat":who,"aria-checked":String(who === logo.dataset.seat),title:name,"aria-label":name,onclick:event => {
-      if (event.detail && performance.now()-unfolded < 300) return; // The second half of a double tap on the logo.
+      // Only a second tap in the same spot can accidentally pick the logo underneath.
+      if (tap && event.detail && event.timeStamp-tap.timeStamp < (event.detail > 1 ? 300 : 180) &&
+          Math.hypot(event.clientX-tap.clientX,event.clientY-tap.clientY) < 12) return;
       dropSign();
       fold();
       if (change) book.setWriter(who); else ask(who);
@@ -2082,7 +2168,7 @@ function fold() {
   if (inside) $("who").focus({preventScroll:true});
 }
 $("who").onclick = event => {
-  unfold(!$("who-strip"));
+  unfold(!$("who-strip"),event);
   if (!event.detail) $("who-strip")?.querySelector("[aria-checked=true]").focus({preventScroll:true}); // Opened with the keyboard.
 };
 document.addEventListener("pointerdown",event => {
@@ -2132,11 +2218,11 @@ document.querySelector(".buttons").addEventListener("mousedown",event => {
 
 function setFirstRead(on) {
   firstRead = on;
+  book.readHere();
   drawComposer();
   grow();
   setAside();
-  if (on) $("send").focus({preventScroll:true});
-  else if (matchMedia("(hover: hover)").matches) $("text").focus({preventScroll:true});
+  if (matchMedia("(hover: hover)").matches) $("text").focus({preventScroll:true});
 }
 
 // Comments stay behind during a first read, and their capsule shows it.
@@ -2147,15 +2233,13 @@ function setAside() {
 
 function drawFirstRead() {
   firstRead &&= book.active();
-  $("first-read").hidden = $("first-hint").hidden = !firstRead;
-  $("text").hidden = firstRead;
+  $("first-read").hidden = !firstRead;
   if (!firstRead) return;
   const who = book.firstReader();
   $("first-read").className = who;
   $("first-read").setAttribute("aria-label","First read by " + NAMES[who]);
   $("first-read").firstElementChild.replaceWith(face(who));
-  // It reads the section in view.
-  $("first-note").replaceChildren(...book.section());
+  $("first-note").firstElementChild.replaceChildren(...book.section());
 }
 
 async function sendFirstRead() {
@@ -2165,9 +2249,12 @@ async function sendFirstRead() {
   $("send").disabled = true;
   sending.add(chat);
   try {
-    await book.firstRead();
+    const wish = $("text").value;
+    await book.firstRead(wish.trim());
     if (room?.id !== chat) return;
+    if ($("text").value === wish) { $("text").value = ""; drafts.delete(chat); }
     firstRead = false;
+    book.readHere();
     drawComposer(); grow();
     stick = true; setAside();
   } catch (error) {
@@ -2192,21 +2279,21 @@ function drawComposer() {
 // The lower row of the message box: who gets the message at the left, the arrow at the right. The arrow is pale while there
 // is nothing to send. During a turn it is stop, until something is typed that can still join in.
 function drawButtons() {
-  const busy = !!room?.busy, words = $("text").value, typed = !firstRead && !!words.trim(), plain = busy || currentMode === "ask";
-  const about = !busy && plain && !firstRead && book.about(); // Feedback, comments or a change that the message belongs to.
-  const direct = ["feedback","comments"].includes(about), ready = busy ? typed : firstRead || typed || direct;
+  const busy = !!room?.busy, words = $("text").value, typed = !!words.trim(), plain = busy || currentMode === "ask";
+  const about = plain && !(firstRead && !busy) && book.about(); // Feedback, comments or a change that the message belongs to.
+  const direct = ["feedback","comments"].includes(about), ready = typed || direct || firstRead && !busy;
   const away = book.active() && !book.talking(); // Only the text is on screen. A running answer can still be stopped.
-  $("stop").hidden = !busy || ready && !away;
+  $("stop").hidden = !busy; // Next to the arrow once there is something to add.
   $("send").hidden = away || busy && !ready;
   $("send").classList.toggle("idle",!ready);
   $("who").hidden = away || firstRead || !plain;
   if ($("who").hidden) unfold(false);
   const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(), who = to.length > 1 ? BOTH : to[0];
   $("send").dataset.agent = who;
-  $("send").title = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan" }[currentMode] ||
+  $("send").title = busy ? direct ? "Send next" : "Interject" : { debate: "Start debate", plan: "Draft plan" }[currentMode] ||
     (firstRead ? "First read by " : about === "comments" && who === BOTH ? "Ask for feedback from " : "Send to ") + crowd(who);
   $("send").setAttribute("aria-label",$("send").title);
-  $("text").placeholder = busy ? "Add a message" : currentMode === "debate" ? "What should they debate?" :
+  $("text").placeholder = busy && !direct ? "Add a message" : firstRead ? "What to look for (optional)" : currentMode === "debate" ? "What should they debate?" :
     currentMode === "plan" ? "What should the plan cover?" : direct ? (who === BOTH ? "Feedback from both · note optional" : "Note for " + NAMES[who] + " (optional)") :
     about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
     (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + " · / for commands";
@@ -2222,7 +2309,7 @@ function recipients() {
 function grow() {
   const box = $("text");
   drawButtons();
-  if (firstRead || !box.clientWidth) return;
+  if (!box.clientWidth) return;
   box.style.height = "auto";
   box.style.height = box.scrollHeight + "px";
 }
@@ -2232,7 +2319,7 @@ const commands = {
   plan: ["Draft a plan", "plan"],
   debate: ["Compare views", "debate"],
   revise: ["Revise manuscript", "edit"],
-  read: ["First read, no notes", "read"],
+  read: ["First read of a part", "read"],
 };
 // Earlier names. Someone may still type them.
 const retired = {
@@ -2331,7 +2418,7 @@ function commandKey(event) {
 
 async function send(event) {
   event.preventDefault();
-  if (firstRead && room && !$("send").disabled) return sendFirstRead();
+  if (firstRead && room && !room.busy && !$("send").disabled) return sendFirstRead();
   const box = $("text");
   let text = box.value;
   if (!room || $("send").disabled || !box.closest(".discuss") || !(text.trim() || currentMode === "ask" && ["feedback","comments"].includes(book.about()))) return;
@@ -2535,8 +2622,9 @@ $("chat-archive").onclick = () => { chatMenu(false); archive(room, !room.archive
 $("chat-leave").onclick = () => { chatMenu(false); book.close(); };
 $("clear-mode").onclick = () => activateCommand("chat");
 $("first-drop").onclick = () => setFirstRead(false);
+$("first-note").onclick = () => book.readWhat();
 $("composer").addEventListener("keydown", event => {
-  if (!firstRead || !["Escape","Backspace"].includes(event.key)) return;
+  if (!firstRead || event.defaultPrevented || event.key !== "Escape" && (event.key !== "Backspace" || $("text").value)) return;
   event.preventDefault();
   setFirstRead(false);
 });
@@ -2594,6 +2682,7 @@ document.addEventListener("keydown", (event) => {
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");
   stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight) drawEarlier();
 });
 // A late font swap can change line wrapping. Leave readers of older messages in place.
 document.fonts?.addEventListener("loadingdone", () => {

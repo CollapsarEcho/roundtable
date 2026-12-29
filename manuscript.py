@@ -560,7 +560,7 @@ def layout_records(drafts, pending=None):
     def finished(op, m):
         # Its result reached the source. Never repeat it if the author separates the text again.
         return all(order.get(drafts.landed.get(k), -1) >= order[m["id"]] for k in op.get("split") or [op["at"]])
-    for m in drafts.records:
+    for m in standing(drafts.records):
         if m["who"] != "system" or not m["revisions"]:
             continue
         for op in m["book"].get("layout", [m["book"]]):
@@ -622,8 +622,10 @@ def settle(project, drafts):
                     digest(path + "\0" + new) == k for n in later if n["who"] == "system"
                     for new in n["revisions"].values())
             else:
+                # A paragraph that took in the words of the deleted one is not the deleted one.
+                merged = {wording(new) for n in [m, *later] if n["who"] == "system" for new in n["revisions"].values()}
                 landed = texts.count(wording(text)) == 1 or revised if text else not still_there(
-                    m.get("previous", {}).get(k, ""), texts)
+                    m.get("previous", {}).get(k, ""), [t for t in texts if t not in merged])
             if landed:
                 found[k] = m["id"]
     drafts.landed.update(found)
@@ -702,11 +704,13 @@ class Drafts:
         self.records = []
         self.landed = {}  # Paragraph key -> the accepted edit that is now in the source.
         self.clients = set()
+        self.held, self.shown = set(), 0  # Changes that wait for the rest of their batch, and how many batches were shown.
 
     def index(self, room, message):
         # Share edits and attribution only. Discussion and agent traces stay in the chat.
         fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition",
-                  "comments", "edits", "asked", "follows", "hand")
+                  "comments", "edits", "asked", "follows", "replaces", "hand", "undoes", "reopens", "back", "reshapes",
+                  "places", "left", "step")
         # An answer to several comments holds one change for each. They are decided one by one.
         for change in message.get("proposals") or [message]:
             entry = {k: v for k, v in dict(message, **change).items() if k in fields}
@@ -718,7 +722,16 @@ class Drafts:
 
     @property
     def version(self):
-        return self.records[-1]["id"] if self.records else None
+        last = self.records[-1]["id"] if self.records else None
+        return f"{last}.{self.shown}" if self.shown else last
+
+    def show(self, idents):
+        """A batch is complete. Its changes come up for review together."""
+        with self.lock:
+            if shown := self.held & set(idents):
+                self.held -= shown
+                self.shown += 1  # Open readers have a version without them.
+            return bool(shown)
 
     def state(self):
         saved, pending = state(self.records)
@@ -729,26 +742,59 @@ class Drafts:
             saved, pending = self.state()
             # Open a book with full history. Live readers only need newly appended entries.
             start = 0
-            if since:
+            since, _, shown = (since or "").partition(".")
+            if since and shown == (str(self.shown) if self.shown else ""):
                 for i in range(len(self.records)-1, -1, -1):
                     if self.records[i]["id"] == since:
                         start = i+1
                         break
-            return dict(version=self.version, history=self.records[start:], append=bool(start),
+            return dict(version=self.version, history=[m for m in self.records[start:] if m["id"] not in self.held], append=bool(start),
                         saved={k:m["id"] for k,m in saved.items()}, landed=digest(repr(sorted(self.landed.items()))),
-                        pending={k:m["id"] for k,m in pending.items()})
+                        pending={k:m["id"] for k,m in pending.items() if m["id"] not in self.held})
+
+
+def standing(records):
+    """The records without the decisions that the author took back."""
+    back = {i for m in records for i in m.get("undoes", ())}
+    return [m for m in records if m.get("id") not in back] if back else records
+
+
+def only(change, keys):
+    """A change with some of its places. These go by the paragraphs that its edits were written for."""
+    pick = lambda d: {k: v for k, v in d.items() if k in keys}
+    return dict(change, edits=[e for e in change["edits"] if e["key"] in keys], previous=pick(change["previous"]),
+                revisions=pick(change["revisions"]), of=change.get("of") or len(change["book"]["keys"]),
+                book=dict(change["book"], keys=[k for k in change["book"]["keys"] if k in keys]))
+
+
+def undecided(change, places):
+    """What still waits of a change after a decision about these places. Without any, the decision was about all of it."""
+    keys = [k for k in change["book"]["keys"] if places and k not in places]
+    return only(change, keys) if keys else None
 
 
 def state(messages):
-    """Replay confirmed edits and pending suggestions. Superseded copies stay in History."""
-    saved, pending = {}, {}
-    for m in messages:
+    """Replay confirmed edits and pending suggestions. Superseded copies stay in Drafts as earlier ones."""
+    saved, pending, decided = {}, {}, {}
+    known = {m["id"]: m for m in messages if m.get("undoes") is None and m.get("id")}
+    for m in standing(messages):
         if not m.get("book"):
             continue
         at = m["book"]["at"]
+        if m.get("undoes"):  # The earlier words are back, and the change waits again.
+            touched = {k for i in m["undoes"] if i in known for k in known[i]["revisions"]}
+            for old, proposal in list(pending.items()):
+                if not proposal.get("edits") and not touched.isdisjoint(proposal["book"]["keys"]):
+                    del pending[old]
+            if change := known.get(m.get("reopens")):  # Except for the places that keep their decision.
+                pending[change["book"]["at"]] = undecided(change, decided.get(change["id"])) or change
+            continue
         if m["who"] == "system":
+            decided.setdefault(m.get("proposal"), []).extend(m.get("places", ()))
             if pending.get(at, {}).get("id") == m.get("proposal"):
-                pending.pop(at, None)
+                change = pending.pop(at, None)
+                if left := change and m.get("places") and undecided(change, m["places"]):
+                    pending[at] = left
             if m.get("revisions"):
                 for op in m["book"].get("layout", [m["book"]]):
                     for key in op.get("join", []):
@@ -761,7 +807,7 @@ def state(messages):
         elif m.get("edits"):
             # Changes for comments replace single words, so they wait side by side on the same paragraph.
             for old, change in list(pending.items()):
-                if change["id"] == m.get("follows") or change.get("edits") and set(change["comments"]) & set(m["comments"]):
+                if change["id"] in (m.get("follows"), *m.get("replaces", ())) or change.get("edits") and set(change["comments"]) & set(m["comments"]):
                     del pending[old]
             pending[at] = m
             continue
@@ -969,6 +1015,31 @@ def decide(project, messages, body, drafts):
                 text=book["label"] + (" · Revision accepted" if changes else " · Kept current text"))
 
 
+def take_back(project, ident, drafts):
+    """Undo a decision as long as nothing rests on it. Its change waits again."""
+    kept = state(drafts.records)[0]  # Also what has reached the source.
+    done = [m for m in standing(drafts.records) if m["who"] == "system" and not m.get("undoes")
+            and ident and ident in (m["id"], m.get("proposal"), m.get("step"))]
+    if not done:
+        raise ValueError("This was already undone.")
+    if any(m["book"]["path"] not in contents(project) for m in done):
+        raise ValueError(CHANGED)
+    for m in done:
+        for key in m["revisions"]:
+            if drafts.landed.get(key) == m["id"]:
+                raise ValueError("These words are already in the paper. Ask for another change instead.")
+            if kept.get(key, {}).get("id") != m["id"]:
+                raise ValueError("A later change builds on this one. Undo that one first.")
+    change = next((m["id"] for m in drafts.records if m["id"] == done[0].get("proposal")), None)
+    book = done[0]["book"]
+    return dict(book=dict(path=book["path"], at=book["at"], keys=[], layout=[], label=book["label"]), writing="decision",
+                undoes=[m["id"] for m in done], reopens=change, revisions={}, previous={},
+                reshapes=any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
+                             or "" in [*m["revisions"].values(), *m.get("previous", {}).values()] for m in done),
+                back={k: [m["revisions"][k], old] for m in done for k, old in m.get("previous", {}).items() if k in m["revisions"]},
+                text=book["label"] + " · Decision undone")
+
+
 def handoff(project, messages, base, drafts):
     latest = next((m["id"] for m in reversed(messages) if m.get("book")), None)
     if base != latest:
@@ -1001,8 +1072,10 @@ def handoff(project, messages, base, drafts):
             before, after = "\n".join(lines[start-1:end]), "\n\n".join(filter(None, parts))
             if before == after:
                 continue
-            if len(re.findall(r"(?m)^"+re.escape(before)+"$", raw)) != 1 or after and "\n"+after+"\n" in "\n"+raw+"\n":
-                raise ValueError("Check ambiguous or already replaced text in " + ch["title"] + ".")
+            # A shortened paragraph can already hold all of its new words, so look for these everywhere else.
+            others = re.split(r"(?m)^"+re.escape(before)+"$", raw)
+            if len(others) != 2 or after and any("\n"+after+"\n" in "\n"+part+"\n" for part in others):
+                raise ValueError(f"The accepted words, or the ones they replace, stand in {ch['title']} twice. Check line {start}.")
             pieces.append(f"{ch['path']} · L{start}\n[Original]\n{before}\n\n[Replacement]\n{after or '(Delete this paragraph and leave one blank line between neighboring paragraphs.)'}")
     if saved:
         places = list(dict.fromkeys(m["book"]["label"] for m in saved.values()))
