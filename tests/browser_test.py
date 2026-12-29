@@ -250,13 +250,13 @@ const report=api; // Some checks put something else in the place of api.
    } else {
      const title=side.querySelector("h1").getBoundingClientRect();
      check(side.contains(toggle) && main.getBoundingClientRect().left===rail.right,"detached desktop rail");
-     if(open) check(rail.right-box.right<20 && box.left>=title.right &&
+     if(open) check(rail.right-box.right<20 && (rail.width===260 && rail.width-box.left-box.width/2===29 || !matchMedia("(hover: hover)").matches) && box.left>=title.right &&
        Math.abs(cy-title.top-title.height/2)<1,"logo not aligned with sidebar heading");
      else check(rail.width>=44 && rail.width<85 && Math.abs(cx-rail.width/2)<=1 &&
        getComputedStyle(side.querySelector("h1")).visibility==="hidden","collapsed desktop rail");
    }
    const logo=toggle.querySelector(".table-art").getBoundingClientRect();
-   check(logo.width===(narrow.matches ? 32 : 46) && logo.height===logo.width,"ring size");
+   check(logo.width===(narrow.matches ? 32 : matchMedia("(hover: hover)").matches ? 30 : 46) && logo.height===logo.width,"ring size");
    check(box.width>=44 && box.height>=44 && document.elementFromPoint(cx,cy)===toggle,"logo tap target");
  }
  async function checkIcons(){
@@ -268,7 +268,7 @@ const report=api; // Some checks put something else in the place of api.
    for(const [i,key] of [PARTNER,"gpt"].entries()){
      const button=icons[i];
      button.scrollIntoView({block:"nearest"});
-     const box=button.getBoundingClientRect(),size=narrow.matches?44:30;
+     const box=button.getBoundingClientRect(),size=!narrow.matches && matchMedia("(hover: hover)").matches ? 28 : 44;
      const target=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
      check(button.querySelector(".face svg") && button.getAttribute("aria-label").includes(NAMES[key]) &&
        button.title && box.width>=size && box.height>=size && button.contains(target),"status icon "+key);
@@ -330,9 +330,50 @@ const report=api; // Some checks put something else in the place of api.
  // Phones and touch screens show answers without bubbles. As in style.css.
  const plain=matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse)");
  const handsOn=matchMedia("(hover: none) and (pointer: coarse)").matches, tablet=handsOn && Math.min(innerWidth,innerHeight)>=600;
- const boxHeight=tablet ? 60 : 52, discSize=tablet ? 44 : 36, tip=tablet ? 16.33 : 14;
+ const boxHeight=tablet ? 60 : narrow.matches || handsOn ? 52 : 48, discSize=tablet ? 44 : narrow.matches || handsOn ? 36 : 32, tip=tablet ? 16.33 : 14;
+ { // One line for each chat, in columns. A project folds to its name. A chat that is done moves to Archived and comes back.
+   if(narrow.matches){ showSide(true); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
+   await refresh();
+   const touch=narrow.matches || handsOn, high=tablet && narrow.matches ? 50 : touch ? 46 : 34, side=$("side").getBoundingClientRect();
+   const all=q=>[...document.querySelectorAll(q)], group=name=>all(".group").find(g=>g.querySelector(".group-name strong").textContent===name);
+   const line=id=>document.querySelector('.side-list [data-row="'+id+'"]'), named=name=>group(name).querySelector(".group-name");
+   check(all("#projects .project-head, #projects .chat, #project-new").every(n=>n.offsetHeight===high),"rows of the sidebar "+high);
+   const lefts=all("#projects .group-name strong, #projects .chat b, #agents strong, #profile strong").map(n=>n.getBoundingClientRect().left);
+   check(Math.max(...lefts)-Math.min(...lefts)<1.1,"names do not share a column "+lefts);
+   check(innerHeight<=480 || [$("agents"),$("profile")].every(n=>n.getBoundingClientRect().bottom<=innerHeight) && $("profile").getBoundingClientRect().top>=$("agents").getBoundingClientRect().bottom+4,"usage and account at the end");
+   check(getComputedStyle($("agents")).backgroundColor!==getComputedStyle($("side")).backgroundColor,"the usage has no card");
+   named("alpha").click(); check(!line(ids[0]).offsetHeight && line(ids[1]).offsetHeight && named("alpha").ariaExpanded==="false","a project did not fold");
+   await refresh(); check(!line(ids[0]).offsetHeight,"the sidebar forgot a folded project");
+   named("alpha").click(); check(line(ids[0]).offsetHeight && named("alpha").ariaExpanded==="true","a project did not unfold");
+   // A resting finger shows what the pointer shows. Lifting it opens nothing.
+   const chat=()=>line(ids[1]).querySelector(".chat"), away=()=>line(ids[1]).querySelector(".away"), touchAt=(node,type)=>node.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:"touch",clientX:50,clientY:50}));
+   check(!away().offsetWidth && !chat().querySelector("time").offsetWidth,"date and archive should wait");
+   touchAt(chat(),"pointerdown"); await new Promise(done=>setTimeout(done,520)); touchAt(chat(),"pointerup"); chat().click();
+   check(room.id===ids[0] && away().offsetWidth>=(touch ? 44 : 28) && away().offsetHeight>=(touch ? 44 : 28) && chat().querySelector("time").offsetWidth && away().getBoundingClientRect().right<side.right &&
+     chat().querySelector("time").getBoundingClientRect().right<=away().getBoundingClientRect().left+1,"holding a chat");
+   touchAt(chat(),"pointerdown"); touchAt(chat(),"pointermove"); touchAt(chat(),"pointerup"); check(away().offsetWidth,"a tap on the same chat closed it");
+   touchAt(line(ids[0]).querySelector(".chat"),"pointerdown"); touchAt(line(ids[0]).querySelector(".chat"),"pointerup"); check(!away().offsetWidth,"the archive stayed after a tap elsewhere");
+   const order=overview.threads.map(t=>t.id).join();
+   away().click(); await until(()=>document.querySelector(".side-list .gone"),"no undo");
+   check(overview.threads.find(t=>t.id===ids[1]).archived && !group("Archived") && document.querySelector(".side-list .gone").offsetHeight===high,"archived in place");
+   document.querySelector(".side-list .gone button").click(); await until(()=>line(ids[1]) && !overview.threads.some(t=>t.archived),"undo");
+   // The open chat: the next one takes its place, and the sidebar stays as it is.
+   line(ids[0]).querySelector(".away").click(); await wait(ids[1]);
+   check($("menu").ariaExpanded==="true","archiving closed the sidebar");
+   await until(()=>document.querySelector(".side-list .gone"),"no undo for the open chat");
+   openThread(ids[0]); await wait(ids[0]); if(narrow.matches) showSide(true);
+   chatMenu(true); check($("chat-archive").textContent==="Move out of Archived","menu of an archived chat"); chatMenu(false);
+   clearTimeout(undoable.get(ids[0])); undoable.clear(); drawSide();
+   check(!line(ids[0]).offsetHeight && $("archived-count").textContent==="1","Archived should start folded");
+   named("Archived").click(); check(line(ids[0]).offsetHeight===high && line(ids[0]).textContent.includes("alpha"),"archived chats");
+   if(!narrow.matches){ showSide(false); check(![...$("recents").querySelectorAll(".shortcut")].some(b=>b.dataset.chat===ids[0]),"archived among the recent chats"); showSide(true); }
+   named("Archived").click();
+   $("chat-archive").click(); await until(()=>!room.archived && group("alpha").contains(line(ids[0])) && !group("Archived"),"did not come back");
+   check(overview.threads.map(t=>t.id).join()===order,"archiving changed the order");
+   if(narrow.matches){ showSide(false); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
+ }
  // A button may look 40px high when a finger just below it still counts, 44px in all.
- const tapsBelow=node=>{ const r=node.getBoundingClientRect(); return r.height>=40 && node.contains(document.elementFromPoint(r.left+r.width/2,r.bottom+3.5)); };
+ const tapsBelow=node=>{ const r=node.getBoundingClientRect(); return r.height>=(narrow.matches || handsOn ? 40 : 36) && node.contains(document.elementFromPoint(r.left+r.width/2,r.bottom+3.5)); };
  const centerY=node=>{const box=node.getBoundingClientRect();return box.top+box.height/2};
  check($("title").textContent===room.title && $("plans").hidden && !$("chat-hide").offsetWidth,"expected only the chat name");
  $("title").click();
@@ -403,14 +444,14 @@ const report=api; // Some checks put something else in the place of api.
  check($("text").value==="draft for beta" && !$("send").disabled,"late response");
  await submit();
  const input=$("text");
- input.value="/"; drawMention();
- const listed=()=>$("mention").hidden ? "" : [...$("mention").querySelectorAll("code")].map(n=>n.textContent).join();
+ input.value="/"; drawCommands();
+ const listed=()=>$("command-list").hidden ? "" : [...$("command-list").querySelectorAll("code")].map(n=>n.textContent).join();
  check(listed()==="/plan,/debate,/revise","command menu "+listed());
  $("pick-0").click();
  check(currentMode==="plan","plan command"); activateCommand("chat");
  { // During an answer there is nothing to start, and a begun command is not sent as a message.
    const count=room.messages.length, was=room.busy;
-   room.busy="Working"; input.value="/"; drawMention(); drawButtons(); check(!listed(),"commands offered during an answer");
+   room.busy="Working"; input.value="/"; drawCommands(); drawButtons(); check(!listed(),"commands offered during an answer");
    await submit(); await tick(); check(input.value==="/" && room.messages.length===count && $("send-error").textContent.startsWith("Wait"),"a slash went out as a message");
    room.busy=was; input.value=""; $("send-error").textContent=""; drawComposer(); grow();
  }
@@ -428,10 +469,21 @@ const report=api; // Some checks put something else in the place of api.
    await until(()=>seats()[1].textContent==="Astra 6.3 · xhigh","default effort not shown again");
    $("model-done").click(); room.messages=kept; $("log").hidden=false; drawEmpty(); check($("empty").hidden,"blank page over the chat");
  }
- for(const [i,name] of [NAMES[PARTNER],"GPT"].entries()){
-   input.value="@"; drawMention();
-   $("pick-"+i).click();
-   check(input.value==="@"+name+" ","mention "+i);
+ { // An @ calls the switches of the model button. The keys work them, the words stay, and writing on closes them.
+   const type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); }, key=name=>{ const e=new KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}); input.dispatchEvent(e); return e.defaultPrevented; };
+   const strip=()=>$("who-strip"), marked=()=>strip()?.querySelector(".marked")?.dataset.seat, was=asked, count=room.messages.length;
+   ask("gpt"); input.focus(); type("Look at this @");
+   check(strip() && $("command-list").hidden && marked()===PARTNER && input.getAttribute("aria-activedescendant")==="seat-"+PARTNER && document.activeElement===input,"an @ did not call the switches "+marked());
+   check(key("Enter") && asked==="both" && input.value==="Look at this " && strip(),"Enter did not tick "+[asked,input.value]);
+   check(key("ArrowDown") && marked()==="gpt" && key("Enter") && asked===PARTNER && input.value==="Look at this ","the arrows did not reach the other one "+[asked,input.value]);
+   type("Look at this again"); check(!strip() && !input.hasAttribute("aria-activedescendant") && !key("ArrowDown"),"writing on did not close the switches");
+   type("@"); check(strip() && marked()==="gpt" && key("Escape") && !strip() && !input.value && asked===PARTNER,"Escape left something behind");
+   type("@"); type("@property"); check(!strip() && input.value==="@property" && $("send").dataset.agent===PARTNER,"a word with an @ was taken for a choice");
+   type("me@"); check(!strip(),"an address called the switches");
+   type("Now @"); $("seat-gpt").click(); check(asked==="both" && input.value==="Now ","a tap left the @ in the words "+input.value);
+   check(room.messages.length===count,"Enter on a switch sent the message");
+   activateCommand("plan"); type("@"); check(!strip(),"switches for a plan"); activateCommand("chat");
+   const kept="asked-"+room.id; type(""); ask(was); localStorage.removeItem(kept); input.blur();
  }
  input.value=""; grow();
  const modelOptions=$("model-fields").querySelector("fieldset.gpt select").options;
@@ -447,7 +499,7 @@ const report=api; // Some checks put something else in the place of api.
  message(plan);
  const draft=$("message-draft"), steps=draft.querySelector(".steps");
  const byline=node=>node.querySelector(".speaker")?.textContent;
- check(byline(draft)==="Astra 6.3 · medium" && steps.querySelector("summary").textContent==="1 s · 1 step","draft byline and footer");
+ check(byline(draft)==="Astra 6.3 · medium" && steps.querySelector("summary").textContent==="1 step" && !draft.textContent.includes("1 s ·"),"draft byline and footer");
  const y=$("composer").getBoundingClientRect().bottom;
  const aligned=(a,b)=>Math.abs(a-b)<0.1;
  const click=(root,label)=>{
@@ -519,7 +571,7 @@ const report=api; // Some checks put something else in the place of api.
  const chatButton=(node,label)=>{
    const [seat,button,...rest]=shownButtons(), box=button.getBoundingClientRect(), field=button.closest(".entry").getBoundingClientRect();
    check(!rest.length && seat===$("who") && button===node && button.getAttribute("aria-label")===label && !button.innerText.trim() &&
-     box.width>=36 && box.height>=36 && aligned(box.width,box.height) && box.right<=field.right && box.bottom<=field.bottom,
+     box.width===discSize && aligned(box.width,box.height) && box.right<=field.right && box.bottom<=field.bottom,
      "expected the model at the left and one round button for "+label);
  };
  chatButton($("stop"),"Stop");
@@ -527,17 +579,19 @@ const report=api; // Some checks put something else in the place of api.
  typeChat(""); chatButton($("stop"),"Stop");
  const agent={text:"",steps:[],stage:"answer",started:Date.now()/1000,model:"g-test",effort:"xhigh"};
  const wideText="path/to/a/file/".repeat(20);
- const inset=plain.matches ? 0 : narrow.matches ? 39 : 50; // A phone answer takes the full width.
+ const inset=plain.matches ? 0 : narrow.matches ? 39 : handsOn ? 50 : 42; // A phone answer takes the full width.
  receive({type:"live",all:{gpt:agent,[PARTNER]:{...agent,text:wideText,steps:["Reading"]}}});
  const stream=liveNodes[PARTNER];
  check(aligned(stream.body.getBoundingClientRect().right,$("log").getBoundingClientRect().right-inset) &&
-       aligned(stream.body.getBoundingClientRect().left,$("log").getBoundingClientRect().left+inset) &&
-       (plain.matches || aligned(stream.now.getBoundingClientRect().left,stream.body.getBoundingClientRect().left)),"stream or step misaligned");
+       aligned(stream.body.getBoundingClientRect().left,$("log").getBoundingClientRect().left+inset),"stream misaligned");
+ { // The time and the current step stand below a running answer.
+   const foot=stream.now.parentElement, time=stream.time.getBoundingClientRect(), step=stream.now.getBoundingClientRect();
+   check(aligned(time.left,stream.body.getBoundingClientRect().left) && time.width && time.right<step.left && aligned(time.top,step.top) &&
+     time.top>=stream.body.getBoundingClientRect().bottom-6 && !foot.querySelector(".face,button"),"closing row of a running answer");
+ }
  if(plain.matches){
-   const foot=stream.now.parentElement, time=stream.time[1].getBoundingClientRect();
-   check(aligned(time.left,$("log").getBoundingClientRect().left) && time.width && time.right<stream.now.getBoundingClientRect().left &&
-     !foot.querySelector(".face") && !stream.time[0].offsetWidth && !liveNodes.gpt.body.querySelector(".typing").offsetWidth,
-     "closing row of a running answer");
+   const foot=stream.now.parentElement;
+   check(!liveNodes.gpt.body.querySelector(".typing").offsetWidth,"dots on a phone");
    check((getComputedStyle(foot.closest(".msg").querySelector(":scope > .face")).animationName==="working")===!reduced,
      "the logo above should breathe while an answer runs");
  }
@@ -640,7 +694,7 @@ const report=api; // Some checks put something else in the place of api.
  // One set of icons in two sizes, and room for a finger around the small controls.
  check([...document.querySelectorAll(".icon use")].every(n=>document.querySelector(n.getAttribute("href"))?.matches("symbol")),"icon without a drawing");
  check([...document.querySelectorAll(".icon")].filter(n=>n.getClientRects().length).every(n=>
-   n.getBoundingClientRect().width===(n.classList.contains("small") ? (tablet ? 21 : 18) : tablet ? 28 : 24)),"icon squeezed or enlarged");
+   (tablet ? [21,28] : [18,24]).includes(n.getBoundingClientRect().width)),"icon squeezed or enlarged");
  const reach=node=>{ // The height that takes a tap at the middle of a control.
    const box=node.getBoundingClientRect(), x=box.left+box.width/2, y=box.top+box.height/2;
    const hit=dy=>node.contains(document.elementFromPoint(x,y+dy));
@@ -677,14 +731,18 @@ const report=api; // Some checks put something else in the place of api.
    const row=messageNode({id:"edges-"+who,who,text:wideText,ts:plan.ts,stage:"answer",status:"ok"});
    $("log").append(row);
    const avatar=row.querySelector(".face").getBoundingClientRect();
-   const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect();
+   const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect(), foot=row.querySelector(".foot");
+   // Below an answer stand copy, reply and the time. The user's own words have none of them.
+   if(mine) check(!foot.offsetHeight && !row.querySelector(".reply,.copy,.chat-time"),"buttons at the user's own words");
+   else{
+     const parts=[...foot.children], at=parts.map(n=>n.getBoundingClientRect()), glyph=parts[0].querySelector("svg").getBoundingClientRect();
+     check(parts.map(n=>n.className).join()==="copy,reply,chat-time" && at.every((b,i)=>b.width && b.top>=full.bottom-6 && aligned(b.top,at[0].top) && (!i || b.left>=at[i-1].right-0.1)) &&
+       aligned(glyph.left,full.left) && !row.querySelector(".meta .reply,.meta .chat-time") && foot.scrollWidth<=foot.clientWidth+1,"closing row "+who+" "+JSON.stringify(at));
+   }
    if(plain.matches){
-     // On a phone or a tablet the user keeps a bubble. An answer starts with its logo and model at the left and ends with a closing row.
-     const foot=row.querySelector(".foot"), time=foot.querySelector(".chat-time")?.getBoundingClientRect(); // Only an answer has a time.
-     check(!time===mine && foot.getBoundingClientRect().top>=full.bottom-6 && (mine || time.width && !row.querySelector(".meta .chat-time").offsetWidth) && row.querySelector(".meta .reply")?.offsetWidth===0 &&
-       foot.querySelector(".reply").offsetWidth && foot.scrollWidth<=foot.clientWidth+1,"phone closing row "+who);
+     // On a phone or a tablet the user keeps a bubble. An answer starts with its logo and model at the left.
      if(mine) check(!avatar.width && !row.querySelector(".meta").offsetWidth && aligned(full.right,column.right) &&
-       full.width<=column.width*.86+1 && full.width>column.width*.8 && column.right-foot.querySelector(".reply svg").getBoundingClientRect().right<4,"user bubble on a phone");
+       full.width<=column.width*.86+1 && full.width>column.width*.8,"user bubble on a phone");
      else{
        const name=row.querySelector(".speaker").getBoundingClientRect();
        check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
@@ -701,7 +759,8 @@ const report=api; // Some checks put something else in the place of api.
    }
    check(mine ? aligned(avatar.right,column.right) : aligned(avatar.left,column.left),"avatar edge "+who);
    check(aligned(full.left,column.left+inset) && aligned(full.right,column.right-inset),"bubble edges "+who);
-   const padding=narrow.matches ? "15px" : "20px";
+   const padding=narrow.matches ? "15px" : handsOn ? "20px" : "16px";
+   if(!handsOn && !narrow.matches) check(getComputedStyle(document.querySelector(".msg .body")).fontSize==="14px","chat text on a computer");
    check(getComputedStyle(bubble).paddingInlineStart===padding && getComputedStyle(bubble).paddingInlineEnd===padding,"padding "+who);
    bubble.querySelector(".body").textContent="Hi";
    const short=bubble.getBoundingClientRect();
@@ -791,7 +850,7 @@ const report=api; // Some checks put something else in the place of api.
  check(!$("waiting").hidden && todo("question") && todo("plan") && !todo("changes") &&
    todo("question").textContent.includes(room.title),"waiting list");
  for(const row of $("waiting").querySelectorAll(".todo"))
-   check(row.offsetHeight>=44 && row.scrollWidth<=row.clientWidth+1 && row.getBoundingClientRect().right<=$("side").getBoundingClientRect().right,"waiting row layout");
+   check(row.offsetHeight===(narrow.matches || handsOn ? row.offsetHeight : 34) && row.offsetHeight>=(narrow.matches || handsOn ? 44 : 34) && row.scrollWidth<=row.clientWidth+1 && row.getBoundingClientRect().right<=$("side").getBoundingClientRect().right,"waiting row layout");
  todo("question").click(); await tick();
  {
    const box=$("log").querySelector(".choices").getBoundingClientRect(), pane=$("scroll").getBoundingClientRect();
@@ -835,6 +894,17 @@ const report=api; // Some checks put something else in the place of api.
  check(!$("message-original-review").querySelector("button") && $("message-original-review").textContent.includes("test.py"),"earlier work not read-only");
  const copied=[];
  Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>copied.push(text)}});
+ {
+   const row=messageNode({id:"to-copy",who:"gpt",text:"A **bold** `word`",ts:plan.ts,stage:"answer",status:"ok"}); $("log").append(row);
+   const copy=row.querySelector(".foot .copy"), sign=()=>copy.querySelector("use").getAttribute("href");
+   check(sign()==="#i-copy","copy sign"); copy.click(); await tick();
+   check(copied.pop()==="A **bold** `word`" && !copied.length && sign()==="#i-check" && copy.title==="Copied","an answer was not copied "+[sign(),copy.title]);
+   await until(()=>sign()==="#i-copy" && copy.title==="Copy","the copy sign did not return");
+   const works=navigator.clipboard.writeText; navigator.clipboard.writeText=async()=>{throw Error("denied")};
+   copy.click(); await tick(); await tick();
+   check(!$("toast").hidden && $("toast").textContent.includes("copying") && sign()==="#i-copy","a refused copy stays silent");
+   navigator.clipboard.writeText=works; $("toast").hidden=true; row.remove();
+ }
  const modal=$("journal");
  const ready=()=>modal.open && $("journal-actions").textContent.includes("Copy instructions");
  for(const [old,hint] of [["/delegate","top right"],["/model","logo or name"],["/run tests","retired"]]){
@@ -924,7 +994,7 @@ const report=api; // Some checks put something else in the place of api.
  check(byline(earlier)===NAMES[PARTNER],"legacy message should not borrow a model");
  check(earlier.querySelector(".bubble").textContent==="Original analysis" &&
        earlier.querySelector("details:not([open])")?.textContent.includes("PNG") &&
-       !earlier.querySelector("input,button:not(.reply,.face)"),"old debate still requires a choice");
+       !earlier.querySelector("input,button:not(.reply,.copy,.face)"),"old debate still requires a choice");
  input.value="/debate Compare formats"; await submit();
  const summary=()=>$("log").querySelector(".decision.optional");
  await until(()=>!room.busy && summary()?.textContent.includes("Which format?"),"debate did not finish");
@@ -969,7 +1039,7 @@ const report=api; // Some checks put something else in the place of api.
  check($("log").querySelector(".decision .reference summary")?.textContent==="Review · Astra 6.3 · xhigh","review speaker");
  const active=()=>$("log").querySelector(".card.plan-card");
  active().querySelector(".reply").click();
- input.value="@GPT Keep the captions, drop the appendix."; await submit();
+ ask("gpt"); input.value="Keep the captions, drop the appendix."; await submit();
  const feedback=()=>$("log").querySelector(".card.feedback-card");
  await until(()=>!room.busy && feedback() && active()?.textContent.includes("Use discussion"),"reply to draft");
  check(!active().querySelector(".approve"),"stale plan can be approved");
@@ -1006,8 +1076,8 @@ const report=api; // Some checks put something else in the place of api.
  const callFirstRead=async who=>{
    const frame=input.closest(".entry"), typed=input.value, chip=$("first-read"), before=frame.offsetHeight;
    input.value="/r"; input.dispatchEvent(new Event("input"));
-   check([...$("mention").querySelectorAll("code")].map(n=>n.textContent).join()==="/read","first read is not the only command with r");
-   $("mention").lastElementChild.click(); input.value=typed; grow();
+   check([...$("command-list").querySelectorAll("code")].map(n=>n.textContent).join()==="/read","first read is not the only command with r");
+   $("command-list").lastElementChild.click(); input.value=typed; grow();
    firstReadFits(who);
    check(chip.textContent.trim().replace(/\s+/g," ")==="First read" && (typed || Math.abs(frame.offsetHeight-before)<=1),"first read capsule "+[chip.textContent,before,frame.offsetHeight]);
  };
@@ -1259,8 +1329,11 @@ const report=api; // Some checks put something else in the place of api.
      aligned(face.left-frame.left,8) && aligned(frame.right-icon.right,8) && aligned(icon.width,discSize) &&
      (seat.classList.contains("both") ? face.width>discSize*1.5 : aligned(face.width,discSize)) && aligned(rect(input).width,frame.width-2),
      "rows of the message box "+JSON.stringify([button.id,frame,icon,face,rect(input)]));
+   // On a computer it has the size of the avatars above and stands on their line, as the arrow does for the user's.
+   const seats=[...$("log").querySelectorAll(".msg:not(.me) > .face")].filter(n=>n.offsetWidth && !n.closest(".round")).map(rect), mine=[...$("log").querySelectorAll(".msg.me > .face")].filter(n=>n.offsetWidth).map(rect);
+   if(!handsOn && !narrow.matches) check(seats.every(a=>a.width===discSize && aligned(a.left,face.left)) && mine.every(a=>a.width===discSize && aligned(a.right,icon.right)),"logos of the chat and of the message box "+JSON.stringify([seats[0],mine[0],face,icon]));
    check(button.id==="stop" || button.classList.contains("idle")===!(typed || ["feedback","comments"].includes(book.about())),"the arrow is pale while there is nothing to send");
-   for(const [node,b] of [[seat,face],[button,icon]]) check([-21,21].every(d=>node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2+d))),
+   for(const [node,b] of [[seat,face],[button,icon]]) check([-1,1].every(d=>node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2+d*(discSize/2+3)))),
      "message box clipped the tap target for "+node.id+" "+[-21,21].map(d=>document.elementFromPoint(b.left+b.width/2,b.top+b.height/2+d)?.outerHTML.slice(0,90)));
  };
  const checkCompactEntry=checkCompactBox;
@@ -1556,10 +1629,10 @@ const report=api; // Some checks put something else in the place of api.
      check(panel.left>=entry.left-1 && panel.right<=entry.right+1,"model settings are wider than the message box "+[panel.left,panel.right,entry.left,entry.right]); }
    showModels(false);
    input.value="/"; input.setSelectionRange(1,1); input.dispatchEvent(new Event("input")); await tick();
-   check(!$("mention").hidden && !covered($("mention")),"command list "+covered($("mention")));
-   const entry=input.closest(".entry").getBoundingClientRect(), list=$("mention").getBoundingClientRect();
+   check(!$("command-list").hidden && !covered($("command-list")),"command list "+covered($("command-list")));
+   const entry=input.closest(".entry").getBoundingClientRect(), list=$("command-list").getBoundingClientRect();
    check(list.left>=entry.left-1 && list.right<=entry.right+1,"command list is wider than the message box "+[list.left,list.right,entry.left,entry.right]);
-   input.value=""; input.dispatchEvent(new Event("input")); check($("mention").hidden,"command list stayed open"); passing.style.visibility="";
+   input.value=""; input.dispatchEvent(new Event("input")); check($("command-list").hidden,"command list stayed open"); passing.style.visibility="";
  }
  // On a wide window or a portrait monitor the text stays next to the chat, and so does its review bar.
  const checkSplit=()=>{
@@ -1685,26 +1758,35 @@ const report=api; // Some checks put something else in the place of api.
  $("who").click();
  check(modelPanel.hidden,"logo in the message box opened model settings");
  {
-   // The logo unfolds into a strip with the other speaker on top.
+   // The logo unfolds into one switch for each of them, in the corner of the message box. The lower logo stands where the button was.
    $("toast").hidden=true; // Left over from an earlier check.
    const strip=()=>$("who-strip"), rect=n=>n.getBoundingClientRect(), log=$("scroll").scrollTop;
    await Promise.all(strip().getAnimations().map(a=>a.finished));
-   const picks=[...strip().querySelectorAll("button")], pick=picks[1], here=rect($("who")), above=rect(pick), top=rect(picks[0]), frame=rect(strip());
-   check(picks.map(b=>b.dataset.seat).join()==="both,gpt" && above.width===here.width && above.height===here.height && here.width===discSize && aligned(above.left,here.left) &&
-     above.bottom<here.top && top.bottom<above.top && frame.top>=0 && frame.right<=innerWidth && aligned(frame.bottom-here.bottom,top.top-frame.top) && aligned(here.top-above.bottom,above.top-top.bottom) &&
-     picks.every(b=>b.contains(document.elementFromPoint(rect(b).left+18,rect(b).top+18))) &&
-     $("who").contains(document.elementFromPoint(here.left+18,here.top+18)),"speaker strip layout "+JSON.stringify([here,above,top,frame]));
-   pick.click();
-   check(!strip() && $("who").classList.contains("gpt") && input.placeholder.includes("GPT") &&
-     Math.abs($("scroll").scrollTop-log)<2,"strip did not switch speaker");
+   const row=who=>strip().querySelector("[data-seat="+who+"]"), ticks=()=>[...strip().children].filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join();
+   const [up,low]=[...strip().children].map(rect), here=rect($("who")), frame=rect(strip()), box=rect(input.closest(".entry")), logos=[...strip().querySelectorAll(".face")].map(rect);
+   check([...strip().children].map(b=>b.dataset.seat).join()===PARTNER+",gpt" && ticks()===PARTNER && aligned(frame.left,box.left) && aligned(frame.bottom,box.bottom) &&
+     aligned(logos[1].left,here.left) && aligned(logos[1].top,here.top) && aligned(logos[0].left,here.left) && up.bottom+1<low.top && up.height===discSize+6 && up.width===low.width && frame.top>=0 && frame.right<rect($("send")).left &&
+     [...strip().children].every(b=>[8,rect(b).width-8].every(x=>b.contains(document.elementFromPoint(rect(b).left+x,rect(b).top+rect(b).height/2)))),"switches misplaced "+JSON.stringify([frame,box,here,logos,up,low,ticks()]));
+   // Both switched on, then the first one off again.
+   row("gpt").click();
+   check(ticks()===PARTNER+",gpt" && asked==="both" && $("who").classList.contains("both") && $("send").dataset.agent==="both","both switched on");
+   row(PARTNER).click();
+   check(ticks()==="gpt" && $("who").classList.contains("gpt") && input.placeholder.includes("GPT") && Math.abs($("scroll").scrollTop-log)<2,"one switched off");
+   row("gpt").click();
+   check(!strip() && asked==="gpt","the only one cannot be switched off, a tap closes");
+   // A quick second tap on the logo lands on the lower switch and must not change anything.
+   $("who").click(); row(PARTNER).dispatchEvent(new MouseEvent("click",{bubbles:true,detail:2}));
+   check(ticks()==="gpt","a double tap switched somebody"); fold();
+   $("who").focus(); $("who").click(); check(strip().contains(document.activeElement),"the keyboard does not reach the switches");
+   document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})); check(!strip() && document.activeElement===$("who"),"escape lost the place"); $("who").blur();
    $("who").click();
    document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
-   check(!strip() && $("who").classList.contains("gpt"),"tap outside did not close the strip");
+   check(!strip() && $("who").classList.contains("gpt"),"tap outside did not close the switches");
    $("who").click();
    input.value="Note"; input.dispatchEvent(new Event("input",{bubbles:true}));
-   check(!strip() && $("who").offsetWidth && !$("send").classList.contains("idle"),"strip stayed while writing");
+   check(!strip() && $("who").offsetWidth && !$("send").classList.contains("idle"),"switches stayed while writing");
    // The partner can also be changed with words in the box.
-   $("who").click(); strip().querySelector("[data-seat="+PARTNER+"]").click();
+   $("who").click(); row(PARTNER).click(); row("gpt").click(); fold();
    check(input.value==="Note" && $("who").classList.contains(PARTNER) && $("send").dataset.agent===PARTNER,"switching while writing");
    input.value=""; input.dispatchEvent(new Event("input",{bubbles:true}));
  }
@@ -1718,7 +1800,7 @@ const report=api; // Some checks put something else in the place of api.
      book:{at:firstPara.dataset.block,keys:[firstPara.dataset.block]}});
    $("log").append(row);
    const discussionBox=$("log").getBoundingClientRect();
-   const discussionInset=beside() && discussionBox.width<=400 && !plain.matches ? 37 : inset; // A slim chat uses the phone's avatars.
+   const discussionInset=beside() && discussionBox.width<=400 && !plain.matches ? 39 : inset; // A slim chat uses the phone's avatars.
    const bounds=row.querySelector(".bubble").getBoundingClientRect();
    check((plain.matches && who==="user" ? bounds.left>discussionBox.left+40 : aligned(bounds.left,discussionBox.left+discussionInset)) &&
          aligned(bounds.right,discussionBox.right-discussionInset),"reader bubble edges "+[who,discussionBox.width,discussionInset,bounds.left-discussionBox.left,discussionBox.right-bounds.right,getComputedStyle(row).gridTemplateColumns]);
@@ -1741,9 +1823,9 @@ const report=api; // Some checks put something else in the place of api.
  checkCompactEntry();
  const reviewId=room.messages.at(-1).id;
  const checkTimeOnly=node=>{
-   const meta=node.querySelector(".meta");
-   check(/^\d\d:\d\d$/.test(meta.querySelector(".chat-time").textContent) &&
-     !/Revision|Review|First read/.test(meta.textContent),"redundant date or stage "+meta.textContent);
+   const meta=node.querySelector(".meta"), foot=node.querySelector(".foot");
+   check(/^\d\d:\d\d$/.test(foot.querySelector(".chat-time").textContent) && !/\d s\b/.test(foot.textContent) &&
+     !/Revision|Review|First read/.test(meta.textContent),"redundant date or stage "+meta.textContent+foot.textContent);
  };
  checkTimeOnly($("message-"+reviewId));
  check([...$("log").querySelectorAll(".msg.me")].every(n=>!n.querySelector(".chat-time")) && $("log").querySelector(".msg.me b").title,"a time on the author's own message");
@@ -1919,13 +2001,14 @@ const report=api; // Some checks put something else in the place of api.
    const test=turnCard({...oldEdit,id:"test-footer",steps:Array(12).fill("Check text"),secs:79});
    test.id="message-test-footer";
    $("log").append(test);
-   const row=test.querySelector(".book-response"),summary=row.querySelector("summary");
-   const bounds=()=>summary.getBoundingClientRect();
-   const checkFooter=()=>{
-     const button=row.querySelector("button").getBoundingClientRect();
-     check(bounds().height>=44 && button.height>=44 && aligned(bounds().top,button.top) &&
-       bounds().right<=button.left && row.scrollWidth<=row.clientWidth+1,
-       "reply footer wrapped, overlapped or clipped on "+innerWidth);
+   const row=test.querySelector(".foot"), summary=row.querySelector("summary");
+   const checkFooter=()=>{ // Steps, copy, reply and the time from the left, the change at the right, all on one line.
+     const parts=[...row.children].filter(n=>n.checkVisibility()).map(n=>(n.matches(".steps") ? summary : n)), at=parts.map(n=>n.getBoundingClientRect());
+     const names=parts.map(n=>n===summary ? "steps" : n.className.split(" ")[0]).filter(n=>n!=="hint").join();
+     check(names==="steps,copy,reply,chat-time,view-changes" && at.every((b,i)=>Math.abs(b.top+b.height/2-at[0].top-at[0].height/2)<1 && (!i || b.left>=at[i-1].right-0.1)) &&
+       row.scrollWidth<=row.clientWidth+1 && !row.textContent.includes("1 min"),"closing row wrapped, overlapped or clipped on "+innerWidth+" "+names+JSON.stringify(at));
+     summary.scrollIntoView({block:"center"});
+     if(plain.matches) for(const n of parts.slice(0,3)) check(reach(n)>=43 && n.offsetWidth>=40,"too small to tap: "+n.className+" "+[reach(n),n.offsetWidth]);
    };
    checkFooter();
    summary.click();
@@ -2098,8 +2181,9 @@ const report=api; // Some checks put something else in the place of api.
  {
    const count=room.messages.length, other="gpt", line=$("reply-preview"), chip=line.firstElementChild, entry=input.closest(".entry"), arrow=$("send"), seat=$("who"), touch=!matchMedia("(hover: hover)").matches;
    const rect=n=>n.getBoundingClientRect(), use=()=>click($("message-"+reviewId),"Use feedback");
-   // While something is to be written, the model button names one writer, and its strip offers the other one.
-   const write=who=>{ seat.click(); const picks=[...$("who-strip").children]; check(picks.length===1 && picks[0].dataset.seat===who && picks[0].title==="Let "+NAMES[who]+" write" && rect($("who-strip")).top>=0,"strip of writers "+picks.map(b=>b.title)); picks[0].click(); check(!$("who-strip"),"strip of writers stayed"); };
+   // While something is to be written only one of them can be switched on.
+   const write=who=>{ seat.click(); const picks=[...$("who-strip").children], on=()=>picks.filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join(); check(on()===seat.dataset.seat && on()!==who && $("who-strip").getAttribute("role")==="radiogroup" && rect($("who-strip")).top>=0,"switches of writers "+on());
+     picks.find(b=>b.dataset.seat===who).click(); check($("who-strip") && on()===who,"two writers "+on()); picks.find(b=>b.dataset.seat===who).click(); check(!$("who-strip"),"switches of writers stayed"); };
    const goes=why=>check(line.offsetWidth && chip.textContent.includes("Use feedback") && !chip.classList.contains("off") && !arrow.hidden && !arrow.classList.contains("idle") && seat.offsetWidth && !seat.disabled && seat.dataset.seat===arrow.dataset.agent && arrow.dataset.agent!=="both" && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","feedback should go "+why+" "+JSON.stringify([chip.className,arrow.className,seat.hidden,seat.dataset.seat,arrow.dataset.agent,input.placeholder]));
    const waits=why=>check(line.offsetWidth && chip.textContent.includes("Use feedback") && chip.classList.contains("off"),"feedback should wait "+why);
    const type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); };
@@ -2107,9 +2191,10 @@ const report=api; // Some checks put something else in the place of api.
    check(!modal.open && input.value==="Stays here" && (document.activeElement===input)===!touch,"feedback opened something or took the note"); goes("at once"); type(""); goes("without a word");
    { const c=rect(chip), e=rect(entry), hit=b=>b.contains(document.elementFromPoint(rect(b).left+18,rect(b).top+18));
      check(c.height===36 && Math.abs(c.left-e.left)<=1 && c.right<=e.right+1 && c.bottom+4<=e.top && c.top>=0 && hit(chip.querySelector(".unquote")),"feedback capsule misplaced "+JSON.stringify([c,e])); }
-   // The writer can also be changed with words in the box. A name in the message decides by itself.
+   // The writer can also be changed with words in the box. An @ calls the switches here too.
    type("Second point only"); write(other); check(arrow.dataset.agent===other && input.value==="Second point only","writer not switched"); goes("to the other");
-   type("@"+other+" second point"); check(seat.disabled && seat.dataset.seat===other && arrow.dataset.agent===other,"a name should decide by itself"); type("");
+   type("Second point @"); check($("who-strip")?.getAttribute("role")==="radiogroup" && $("who-strip").querySelector(".marked").dataset.seat!==other,"an @ did not offer the other writer");
+   input.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})); check(!$("who-strip") && input.value==="Second point " && seat.dataset.seat===other,"Escape changed the writer"); type("");
    write(PARTNER); goes("back to the first");
    // One message at a time: a reply takes its place, and the other way round.
    setQuote(reviewId); check(chip.textContent && !chip.textContent.includes("Use feedback") && !seat.hidden && quotes.size===1,"a reply next to feedback"); use(); goes("instead of a reply");
@@ -2346,13 +2431,12 @@ const report=api; // Some checks put something else in the place of api.
    ask("both"); $("chat-show").click(); await settled();
    if(!input.offsetWidth){ $("chat-hide").click(); await settled(); $("chat-show").click(); await settled(); }
    check($("who").classList.contains("both") && input.placeholder==="Discuss with both…" && !document.getAnimations().some(m=>m.effect.getTiming().duration===1000),"both logos did not meet in the box");
-   input.value="@GPT"; grow(); check($("send").dataset.agent==="gpt" && $("send").title==="Send to GPT","a mention names who answers");
    input.value="What do you both think?"; grow(); check($("send").dataset.agent==="both","arrow for both");
    const count=room.messages.length; await submit();
    await until(()=>!room.busy && room.messages.length>=count+3,"no two answers");
    const pair=room.messages.slice(-2).map(m=>$("message-"+m.id));
    check(room.messages.slice(-2).map(m=>m.who).sort().join()===["gpt",PARTNER].sort().join() && pair.every(n=>[...n.querySelectorAll("button")].some(b=>b.textContent==="Use feedback") && !n.querySelector(".view-changes")),"both should only discuss the text");
-   check(pair.every(n=>[...n.querySelectorAll(".foot button")].filter(b=>b.offsetWidth).every(b=>b.offsetHeight>=30 && b.getBoundingClientRect().right<=innerWidth)) && readerFits(),"closing row of an answer");
+   check(pair.every(n=>[...n.querySelectorAll(".foot button")].filter(b=>b.offsetWidth).every(b=>b.offsetHeight>=(plain.matches ? 36 : 26) && b.getBoundingClientRect().right<=innerWidth)) && readerFits(),"closing row of an answer");
    activateCommand("plan"); await tick();
    check(book.active() && $("options").offsetWidth && input.placeholder==="What should the plan cover?" && $("who").hidden && !$("send").hidden && readerFits() &&
      [...document.querySelectorAll("input[name=author]")].every(n=>n.checkVisibility()),"a plan next to the text");
@@ -2363,7 +2447,10 @@ const report=api; // Some checks put something else in the place of api.
    check(asked==="both","who answers was not kept for this chat"); leaveReader();
    openThread(ids[0]); await wait(ids[0]);
    check(asked==="gpt" && $("who").classList.contains("gpt") && input.placeholder==="Message GPT · / for commands","who answers was not kept for the other chat");
+   toast("Copied. A long notice should leave the assistant and send buttons reachable."); await tick();
+   check($("toast").getBoundingClientRect().bottom <= $("composer").getBoundingClientRect().top, "notice covers ordinary chat controls");
    checkCompactBox(); openThread(ids[1]); await wait(ids[1]); checkCompactBox();
+   $("toast").hidden=true;
  }
  // Comments on any words. They are sent together and decided one by one.
  // The author changes a paragraph by hand: in place, without a model, and out of the chat's way.
@@ -2486,9 +2573,9 @@ const report=api; // Some checks put something else in the place of api.
    check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
    check(seat.offsetWidth && !arrow.hidden && !arrow.disabled && !arrow.classList.contains("idle") && rect(arrow).right<=rect(entry).right && rect(input).bottom<=rect(seat).top && input.scrollWidth<=input.clientWidth+1 &&
      [...entry.querySelectorAll(".buttons button")].filter(b=>b.offsetWidth).length===2 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"the message box with comments");
-   // The model button names who writes, and its strip offers the other one, also with words in the box.
+   // The model button names who writes, and its switches hand over to the other one, also with words in the box.
    await tick(); await tick(); // A notice moves up when the capsules make the message box taller.
-   { const was=arrow.dataset.agent, other=everyone.find(who=>who!==was), swap=()=>{ seat.click(); const picks=[...$("who-strip").children]; check(picks.length===1,"both cannot write"); picks[0].click(); };
+   { const was=arrow.dataset.agent, other=everyone.find(who=>who!==was), swap=()=>{ seat.click(); const off=()=>[...$("who-strip").children].filter(b=>b.getAttribute("aria-checked")==="false"); check(off().length===1,"both cannot write"); off()[0].click(); check(off().length===1,"both cannot write now"); fold(); };
      check(seat.dataset.seat===was && was!=="both","who writes the change");
      input.value="x"; grow(); swap(); await settled(); await tick();
      check(seat.dataset.seat===other && arrow.dataset.agent===other && !arrow.hidden && notes.textContent==="4 comments" && input.placeholder==="Note for "+NAMES[other]+" (optional)","the comments did not go to the other partner");

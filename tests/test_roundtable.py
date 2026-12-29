@@ -1112,7 +1112,7 @@ class Comments(Base):
         self.assertIn("Earlier suggestion, not accepted:\n- The noise is large. \n+ (deleted)", prompt)
         waiting = [m["id"] for m in self.room.drafts.state()[1].values()]
         self.assertEqual(waiting, [second["proposals"][0]["id"]])
-        self.assertEqual(self.decide(True, *waiting), {"done": 1})
+        self.assertEqual(self.decide(True, *waiting), {"done": 1, "unfit": 0})
         self.assertEqual((self.current()[0][:18], len(self.held())), ("The noise is high.", 1))
         # An earlier answer can be turned into a change.
         _, prompt = self.ask("Done.", seen=seen, feedback=reply["id"])
@@ -1369,7 +1369,7 @@ class Comments(Base):
         self.decide(False, third)
         self.assertEqual(self.held()[last]["state"], "open")
         self.restart()
-        self.assertEqual(self.decide(True, first), {"done": 1})
+        self.assertEqual(self.decide(True, first), {"done": 1, "unfit": 0})
         self.assertEqual(self.current()[0], "The scatter is 3\\%. The scatter \\cite{a} hides the signal in every scan.")
         self.assertEqual(self.current()[3], "The scatter fell by 5\\%.")
         self.assertNotIn("fitted", self.drafts())
@@ -1403,6 +1403,76 @@ class Comments(Base):
         self.restart()
         self.assertEqual(self.held()[two]["state"], "open")
 
+    def test_many_changes_are_accepted_at_once_and_an_overlap_stays_open(self):
+        ids = [self.add("Wordy.", self.part(0, "is large. The noise")), self.add("Vague.", self.part(0, "large")), self.add("Later.", self.part(1, "drift")),
+               self.add("Which one?", self.part(2, "thought"))]
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "is large. The noise", "is loud and") + self.edit("C2", 1, "large", "5 dB") +
+                            self.edit("C3", 2, "drift", "a drift") + self.edit("C4", 3, "thought", "point") + "```", *ids)
+        heard = []
+        self.room.broadcast = lambda clients, event: heard.append(event["type"])
+        before = len(self.room.data["messages"])
+        with patch.object(self.room, "save", wraps=self.room.save) as save:
+            self.assertEqual(self.decide(True, *[p["id"] for p in reply["proposals"]]), {"done": 3, "unfit": 1})
+        self.assertEqual((save.call_count, heard.count("draft"), len(self.room.data["messages"]) - before), (1, 1, 3))
+        self.assertIn("The noise is loud and \\cite{a} hides", self.current()[0])
+        self.assertEqual({i: c["state"] for i, c in self.held().items()}, {ids[1]: "changed"})  # The page shows it as open.
+        self.assertEqual(self.drafts()["fitted"], {})
+        with self.assertRaisesRegex(r.UserError, "comment is open again"):
+            self.decide(True, reply["proposals"][1]["id"])
+        with self.assertRaisesRegex(r.UserError, "already decided"):
+            self.decide(True, reply["proposals"][0]["id"])
+        again, prompt = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "loud", "5 dB loud") + "```", ids[1])
+        self.assertIn("Earlier suggestion, not accepted:", prompt)
+        self.decide(True, again["proposals"][0]["id"])
+        self.assertEqual(self.held(), {})
+
+    def test_equal_words_keep_their_place_when_the_text_before_them_moves(self):
+        text = self.blocks[0]["text"]
+        late = text.rindex("noise")
+        one = self.add("Shorter.", self.part(0, "The noise is large. "))
+        two = self.add("Signal?", dict(key=self.blocks[0]["key"], span=[late, late+5], text="noise"))
+        far = self.add("The second e.", dict(key=self.blocks[0]["key"], span=[text.index("every"), text.index("every")+1], text="e"))
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "The noise is large. ", "Noise, or noise as noise, is large here. ") +
+                            self.edit("C2", 1, "noise", "variance") + "```", one, two)
+        first, second = (p["id"] for p in reply["proposals"])
+        self.decide(True, first)
+        span = self.held()[far]["parts"][0]["span"]
+        self.assertEqual(self.current()[0][span[0]:].split()[0], "every")
+        self.decide(True, second)
+        self.assertEqual(self.current()[0].split("here. ")[1], "The variance \\cite{a} hides the signal\nin every scan.")
+
+    def test_a_reply_that_breaks_off_keeps_its_finished_changes(self):
+        ids = [self.add("One.", self.part(0, "large")), self.add("Two.", self.part(1, "drift")), self.add("Three.", self.part(2, "thought"))]
+        whole = "**1.** a\n**2.** b\n**3.** c\n```edits\n" + self.edit("C1", 1, "is large", "is loud") + self.edit("C2", 2, "drift", "a drift")
+        reply, _ = self.ask(whole[:-12], *ids)
+        self.assertEqual([p["comments"] for p in reply["proposals"]], [[ids[0]]])
+        self.assertEqual([c.get("note") for c in self.held().values()], ["", r.comments.CUT, r.comments.CUT])
+        self.assertEqual([c["state"] for c in self.held().values()], ["changed", "open", "open"])
+        # The next part of a change is missing, so the change is not whole.
+        half = "Done.\n```edits\n" + self.edit("C1", 2, "drift", "a drift") + "[C1 P3]\n<<<<<<<\nthou"
+        reply, _ = self.ask(half, ids[1])
+        self.assertEqual((reply.get("proposals"), self.held()[ids[1]]["note"]), (None, r.comments.CUT))
+        # The connection failed while the model wrote.
+        def fails(agent, stage, upto, extra, turn):
+            turn.set_text(whole + "[C3 P")
+            raise r.AgentError("Connection lost.")
+        self.room._call = fails
+        self.room.paper("book-send", dict(comments=ids[1:], agent="gpt", draft=self.room.drafts.version))
+        self.room.worker.join(20)
+        reply = self.room.data["messages"][-1]
+        self.assertEqual(reply["status"], "ok")
+        self.assertTrue(reply["text"].endswith("The reply broke off. Connection lost."))
+        self.assertNotIn("<<<", reply["text"])
+        self.assertTrue(self.room.data["failed"]["gpt"])
+        # Nothing whole arrived: a plain error, and the comments are open.
+        self.room._call = lambda agent, stage, upto, extra, turn: (_ for _ in ()).throw(r.AgentError("Connection lost."))
+        self.room.paper("book-send", dict(comments=[ids[2]], agent="gpt", draft=self.room.drafts.version))
+        self.room.worker.join(20)
+        self.assertEqual((self.room.data["messages"][-1]["status"], self.held()[ids[2]]["state"]), ("error", "open"))
+        # Words after the block, or a second block, do no harm.
+        reply, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 3, "long", "short") + "```\nThat is all.", ids[2])
+        self.assertEqual((reply["text"], len(reply["proposals"])), ("Done.\n\nThat is all.", 1))
+
     def test_shared_split_deleted_and_broken_changes(self):
         a = self.add("Two paragraphs.", self.part(0, "The noise \\cite{a}"))
         b = self.add("Same place.", self.part(0, "hides"))
@@ -1415,7 +1485,7 @@ class Comments(Base):
         self.assertEqual(both["asked"], "Two paragraphs.\nSame place.")
         self.assertEqual([o.get("change") for o in reply["answers"]], [both["id"], both["id"], gone["id"], None])
         self.assertEqual(gone["revisions"], {self.blocks[1]["key"]: ""})
-        self.assertEqual(self.decide(True, both["id"], gone["id"]), {"done": 2})
+        self.assertEqual(self.decide(True, both["id"], gone["id"]), {"done": 2, "unfit": 0})
         self.assertEqual(set(self.held()), {d})
         chapter = self.room.paper("book-drafts", {"draft": reply["proposals"][0]["id"]})["chapters"][0]["blocks"]
         self.assertEqual([(x["number"], bool(x.get("deleted"))) for x in chapter if x["kind"] == "prose"],
@@ -1438,7 +1508,8 @@ class Comments(Base):
     def test_stop_failure_rewording_and_replacement(self):
         one = self.add("Shorter.", self.part(0, "large"))
         started, release = threading.Event(), threading.Event()
-        def wait(*args):
+        def wait(agent, stage, upto, extra, turn):
+            turn.set_text("Shortening the sentence.\n```edits\n[C1 P1]\n<<<<<<<\nlarge")
             started.set()
             release.wait(10)
             raise r.Stopped()
@@ -1455,6 +1526,9 @@ class Comments(Base):
         self.room.stop()
         release.set()
         self.room.worker.join(10)
+        stopped = [m for m in self.room.data["messages"] if m.get("status") == "stopped"]
+        self.assertEqual([(m["who"], m["text"]) for m in stopped], [("gpt", "Shortening the sentence.")])
+        self.assertNotIn("proposals", stopped[0])
         self.assertEqual({c["state"] for c in self.held().values()}, {"open"})
         for wanted in ([], ["0"*12], [one, one], None):
             with self.assertRaises(r.UserError):
@@ -1975,6 +2049,27 @@ class Board(Base):
         with self.assertRaises(r.UserError):
             self.room.approve(self.room.data["messages"][-1]["id"])
         self.assertFalse((self.top / "board/proj/DECISIONS.md").exists())
+
+    def test_an_archived_chat_leaves_the_lists_until_someone_writes_in_it(self):
+        room = self.app.rooms[self.app.new_room(str(self.p))]
+        room.post("gpt", "Which one?", stage="answer", status="ok", question=dict(question="Which one?", options=["A", "B"], recommended=0))
+        entry = lambda: next(t for t in self.app.overview()["threads"] if t["id"] == room.data["id"])
+        self.assertEqual((entry()["pending"], len(self.app.overview()["waiting"])), (True, 1))
+        date = room.data["updated"]
+        room.archive(True)
+        self.assertEqual((entry()["archived"], entry()["pending"], entry()["updated"], self.app.overview()["waiting"]), (True, False, date, []))
+        self.assertTrue(json.loads((self.app.home / "threads" / (room.data["id"] + ".json")).read_text())["archived"])
+        self.assertTrue(room.view()["archived"])
+        room.archive(False)
+        self.assertEqual((entry()["archived"], len(self.app.overview()["waiting"])), (False, 1))
+        room.archive(True)
+        room.send("Go on.", "ask", ["gpt"], 1)
+        room.worker.join(60)
+        self.assertFalse(entry()["archived"])
+        room.busy = "Answer: GPT"
+        with self.assertRaisesRegex(r.UserError, "Wait for the answer"):
+            room.archive(True)
+        room.busy = None
 
     def test_renamed_title_is_kept(self):
         room = self.app.rooms[self.app.new_room(str(self.p))]
@@ -2807,7 +2902,7 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
             for name in (key, "gpt"):
                 self.assertIn('id="logo-' + name + '"', page)
                 self.assertIn(r.LOGOS[name], page)
-            self.assertIn("@" + key, page)
+            self.assertIn('everyone = ["%s","gpt"]' % key, page)
             self.assertIn(r.NAMES[key] + " drafts", page)
             if key == "gemini":
                 self.assertNotIn("Claude", page)

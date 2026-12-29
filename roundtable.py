@@ -800,15 +800,16 @@ class Room:
                 "deferred": self.data.get("deferred", []),
                 "candidate": self.candidate(), "summary_card": self.summary_card(),
                 "busy": self.busy, "writing": self.writing, "live": json.loads(json.dumps(self.live)),
+                "archived": bool(self.data.get("archived")),
             }
 
     def summary(self):
         with self.lock:
             preview, speaker = self.preview()
-            waiting = self.waiting()
+            waiting = [] if self.data.get("archived") else self.waiting()
             return dict(id=self.data["id"], project=self.data["project"], title=self.data["title"],
                         updated=self.data["updated"], preview=preview, speaker=speaker, busy=bool(self.busy),
-                        pending=bool(waiting), waiting=waiting)
+                        pending=bool(waiting), waiting=waiting, archived=bool(self.data.get("archived")))
 
     def handled(self):
         return {m.get("reply_to") or m["closed_for"] for m in self.data["messages"]
@@ -914,23 +915,31 @@ class Room:
         return {"id": uuid.uuid4().hex[:12], "who": who, "text": text, "ts": time.time(), **extra}
 
     def post(self, who, text, **extra):
-        shared = bool(extra.get("book")) and ("revisions" in extra or bool(extra.get("proposals")))
+        return self.post_all(who, [dict(extra, text=text)])[0]
+
+    def post_all(self, who, notes):
+        """Add messages with a single save, and tell open readers once."""
+        shared = any(n.get("book") and ("revisions" in n or n.get("proposals")) for n in notes)
         # Always room -> drafts. Never lock a sibling room or wait for a model here.
         with self.lock, self.drafts.lock if shared else nullcontext():
-            if shared:
-                extra["edition"] = len(self.drafts.records) + 1
-            message = self._message(who, text, **extra)
-            data = dict(self.data, messages=[*self.data["messages"], message], updated=message["ts"])
-            handled = message.get("reply_to") or message.get("closed_for")
-            if handled and handled in data.get("deferred", []):
-                data["deferred"] = [mid for mid in data["deferred"] if mid != handled]
+            first = len(self.drafts.records) + 1
+            messages = [self._message(who, **dict(note, **({"edition": first + i} if shared else {}))) for i, note in enumerate(notes)]
+            data = dict(self.data, messages=[*self.data["messages"], *messages], updated=messages[-1]["ts"])
+            handled = {m.get("reply_to") or m.get("closed_for") for m in messages}
+            if handled.intersection(data.get("deferred", [])):
+                data["deferred"] = [mid for mid in data["deferred"] if mid not in handled]
             self.save(data)
             self.data.update(data)
             if shared:
-                self.drafts.index(self.data, message)
+                for message in messages:
+                    self.drafts.index(self.data, message)
+                items = self.app.comments.get(self.data["project"], [])
+                if (kept := comments.follow(items, messages)) != items:
+                    self.app.keep_comments(self, kept)
                 self.broadcast(self.drafts.clients, {"type":"draft", "version":self.drafts.version})
-            self.emit_message(message)
-            return message
+            for message in messages:
+                self.emit_message(message)
+            return messages
 
     def emit_message(self, message):
         event = {"type": "message", "message": message}
@@ -1124,23 +1133,16 @@ class Room:
 
     def review_comments(self, body):
         """Decide on the change for one comment, or on several in a row."""
-        ids, accept, done = body.get("changes"), body.get("accept"), 0
+        ids, accept = body.get("changes"), body.get("accept")
         if not isinstance(ids, list) or not 0 < len(ids) <= comments.MOST:
             raise UserError("Choose a change.")
-        for ident in ids:
-            try:
-                change, records = comments.decide(self.project, ident, accept, self.drafts)
-            except ValueError as exc:
-                if not done:
-                    raise
-                return {"done": done, "note": str(exc)}
-            for record in records:
-                self.post("system", **record)
-            # A comment rewritten since then still waits for its answer.
-            current = {c["id"] for c in self.app.comments.get(self.data["project"], []) if c.get("change") == ident and c["state"] == "changed"}
-            self.mark_comments({i: None if accept else dict(state="open", change=None) for i in current})
-            done += 1
-        return {"done": done}
+        done, unfit = comments.decide(self.project, ids, accept, self.drafts, lambda records: self.post_all("system", records))
+        if not done:
+            raise UserError("The text of this change is different now. Its comment is open again." if unfit else "This change was already decided.")
+        # A comment rewritten since then still waits for its answer.
+        self.mark_comments({c["id"]: None if accept else dict(state="open", change=None) for c in self.app.comments.get(self.data["project"], [])
+                            if c.get("change") in done and c["state"] == "changed"})
+        return {"done": len(done), "unfit": len(unfit)}
 
     # -- Entry points
     def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None):
@@ -1166,6 +1168,7 @@ class Room:
                         or (origin["who"] == "system" and not origin.get("report_for"))):
                     raise UserError("Choose a message, card or report in this chat.")
                 fields["quote"] = quote
+            self.archive(False)  # Whoever writes in an archived chat goes on with it.
             if self.busy:
                 fields["aside_targets"] = targets
                 self.post("user", text, aside=True, **fields)
@@ -1234,6 +1237,16 @@ class Room:
             self.data["title"], self.data["named"] = title, True  # Keep user-supplied titles.
             self.save()
             self.emit({"type": "title", "title": title})
+
+    def archive(self, away):
+        """Take a chat out of the list, or bring it back. Nothing else changes, and its date stays."""
+        with self.lock:
+            if away and self.busy:
+                raise UserError("Wait for the answer, then archive this chat.")
+            if away != bool(self.data.get("archived")):
+                self.data["archived"] = away
+                self.save()
+                self.emit({"type": "archived", "archived": away})
 
     def choose(self, agent, model, effort):
         """Use these settings on the next turn and as defaults for new chats."""
@@ -1636,14 +1649,20 @@ class Room:
             sys.stderr.write("Roundtable internal error: %r\n" % exc)
             status, text = "error", "Internal error: %r" % exc
         with self.lock:
+            if status == "error" and stage == "rewrite" and (found := comments.revision(turn.text, turn.reading, True))[1]:
+                status, text = "ok", "\n\n".join(filter(None, [found[0], "The reply broke off. " + text]))
+            else:
+                found = None
+            if status == "stopped" and stage == "rewrite":
+                text = text.partition("```edits")[0].strip()
             if stage != "readback":
                 if turn.session:
                     self.data["sessions"][agent] = turn.session
-                self.data["failed"][agent] = status == "error"
-                if status == "ok":
+                self.data["failed"][agent] = status == "error" or bool(found)
+                if status == "ok" and not found:
                     self.data["seen"][agent] = upto
             if status == "ok" and stage == "rewrite":
-                text, changes, outcome = comments.revision(text, turn.reading)
+                text, changes, outcome = (text, *found[1:]) if found else comments.revision(text, turn.reading)
                 text = text or "The changes are ready to review."
                 meta = dict(meta, answers=outcome, joined=True)
                 if changes:
@@ -2443,6 +2462,8 @@ class Handler(BaseHTTPRequestHandler):
                 return room.choose(body["agent"], str(body.get("model") or ""), str(body.get("effort") or ""))
             if action == "rename":
                 return room.rename(str(body.get("title") or ""))
+            if action == "archive":
+                return room.archive(body.get("archived") is True)
             if action == "stop":
                 return room.stop()
             if action == "approve":

@@ -287,12 +287,76 @@ function decisionDot(t) {
     "aria-label": "Go to pending decision in " + t.title, onclick: () => selectChat(t.id, true) }) : null;
 }
 
-function chatRow(t, detail) {
-  return el("li", {}, decisionDot(t),
-    el("button", { type: "button", class: t.busy ? "busy" : "", title: t.title, "aria-current": String(room?.id === t.id),
+function chatRow(t, detail, more = "") {
+  return el("li", { "data-row": t.id }, decisionDot(t),
+    el("button", { type: "button", class: "chat " + more + (t.busy ? " busy" : ""), title: [t.title, detail].filter(Boolean).join("\n"), "aria-current": String(room?.id === t.id),
       onclick: () => selectChat(t.id) },
       el("span", { class: "line" }, el("b", {}, t.title), el("time", {}, when(t.updated))),
       detail ? el("span", { class: "line" }, el("small", {}, detail)) : null));
+}
+
+/* Chats that are done leave the list and stay in Archived. A new message brings a chat back. */
+const undoable = new Map();
+let held = null; // The chat a finger rested on shows what a pointer would show.
+function sideRow(t, detail, more) {
+  if (undoable.has(t.id)) return el("li", { class: "gone" }, el("span", {}, "Archived"),
+    el("button", { type: "button", onclick: () => archive(t, false) }, "Undo"));
+  const row = chatRow(t, detail, more), name = t.archived ? "Move back to its project" : "Archive";
+  row.classList.toggle("held", held === t.id);
+  if (!t.busy) row.append(el("button", { type: "button", class: "away", title: name, "aria-label": name + ": " + t.title,
+    onclick: () => archive(t, !t.archived, true) }, icon(t.archived ? "restore" : "archive")));
+  return row;
+}
+
+async function archive(t, away, listed = false) {
+  held = null;
+  clearTimeout(undoable.get(t.id));
+  undoable.delete(t.id);
+  try {
+    await api("/api/threads/" + t.id + "/archive", { archived: away });
+    if (away && listed) undoable.set(t.id, setTimeout(() => { undoable.delete(t.id); drawSide(); }, 6000));
+    if (away && room?.id === t.id) {
+      const left = overview.threads.filter(o => o.id !== t.id && !o.archived);
+      const next = left.find(o => o.project === t.project) || left[0];
+      if (next) openThread(next.id, false, listed ? "kept" : "chosen");
+    }
+    if (!listed) toast(away ? "Archived. You find it at the end of the sidebar." : "Back in its project.");
+    await refresh();
+  } catch (error) { toast(error.message); }
+}
+
+{
+  const list = $("side-content");
+  let timer, from, done = false;
+  const hold = id => {
+    held = id;
+    for (const row of list.querySelectorAll("[data-row]")) row.classList.toggle("held", row.dataset.row === id);
+  };
+  list.addEventListener("pointerdown", event => {
+    const row = event.target.closest?.("[data-row]");
+    clearTimeout(timer);
+    done = false;
+    if (held && row?.dataset.row !== held) hold(null);
+    if (event.pointerType === "mouse" || !row || event.target.closest(".away, .pending-dot")) return;
+    from = event;
+    timer = setTimeout(() => { done = true; hold(row.dataset.row); }, 450);
+  });
+  list.addEventListener("pointermove", event => {
+    if (from && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 8) clearTimeout(timer);
+  });
+  for (const type of ["pointerup", "pointercancel"]) list.addEventListener(type, () => clearTimeout(timer));
+  list.addEventListener("click", event => { if (done) { done = false; event.preventDefault(); event.stopPropagation(); } }, true);
+  list.addEventListener("contextmenu", event => { if (held) event.preventDefault(); });
+}
+
+/* A project folds to its name. Each device remembers which ones. */
+function groupName(sign, name, key, open, ...rest) {
+  const button = el("button", { type: "button", class: "group-name", "aria-expanded": String(open), onclick: () => {
+    const now = !button.closest(".group").classList.toggle("shut");
+    button.setAttribute("aria-expanded", String(now));
+    localFlag(key, key === "show-archived" ? now : !now);
+  } }, icon(sign), el("strong", {}, name), ...rest, icon("down"));
+  return button;
 }
 
 const projectName = t => t.project.split("/").pop() || t.project;
@@ -325,7 +389,7 @@ function drawRecents() {
     return;
   }
   $("recent-hint").hidden = true;
-  const threads = overview.threads.slice(0, 6);
+  const threads = overview.threads.filter(t => !t.archived).slice(0, 6);
   const labels = recentLabels(threads);
   list.replaceChildren(...threads.map(t => recentButton(t, labels.get(t.id))));
 }
@@ -333,7 +397,7 @@ function drawRecents() {
 function searchChats() {
   const query = $("chat-query").value.trim().toLowerCase();
   const matches = overview.threads.filter(t => (t.title + " " + projectName(t)).toLowerCase().includes(query));
-  $("chat-results").replaceChildren(...matches.map(t => chatRow(t, projectName(t))));
+  $("chat-results").replaceChildren(...matches.map(t => chatRow(t, projectName(t) + (t.archived ? " · Archived" : ""))));
   if (!matches.length) $("chat-results").append(el("li", { class: "hint" }, "No matching chats"));
 }
 
@@ -348,9 +412,9 @@ function drawWaiting() {
     const changes = item.kind === "changes";
     const text = changes ? count(item.count, "change") + " to review" : item.text;
     const place = changes ? projectName(chat) : chat.title;
-    return el("button", { type:"button", class:"todo " + item.kind, title:text,
+    return el("button", { type:"button", class:"todo " + item.kind, title:text + "\n" + place,
       onclick:() => selectChat(item.chat, changes ? "changes" : item.message) },
-      el("b", {}, text), el("small", {}, { question:"Question", plan:"Plan", changes:"Manuscript" }[item.kind] + " · " + place));
+      el("b", {}, text), el("small", {}, el("span", {}, { question:"Question", plan:"Plan", changes:"Manuscript" }[item.kind] + " · "), place));
   }), shown.length < items.length ? el("button", { type:"button", class:"link",
     onclick:() => { allWaiting = true; drawWaiting(); } }, "Show " + (items.length - shown.length) + " more") : "");
 }
@@ -360,19 +424,25 @@ function drawSide() {
   drawWaiting();
   drawRecents();
   $("projects").replaceChildren(...overview.projects.map((project) => {
-    const threads = overview.threads.filter((t) => t.project === project.path);
-    return el("div", {},
-      el("div", { class: "project-head" },
-        el("strong", { title: project.path }, project.name),
-        threads.length ? null : el("button", { class: "link", type: "button", title: "Removes it from this list only. No files are touched", onclick: () => removeProject(project.path) }, "Remove"),
+    const all = overview.threads.filter((t) => t.project === project.path), threads = all.filter(t => !t.archived || undoable.has(t.id));
+    const key = "folded-" + project.path, open = !localFlag(key), name = groupName("folder", project.name, key, open);
+    name.title = project.path;
+    return el("div", { class: "group" + (open ? "" : " shut") },
+      el("div", { class: "project-head" }, name,
+        all.length ? null : el("button", { class: "link", type: "button", title: "Removes it from this list only. No files are touched", onclick: () => removeProject(project.path) }, "Remove"),
         el("button", { class: "add", type: "button", title: "New chat", "aria-label": "New chat in " + project.name,
           disabled: !project.exists, onclick: () => newThread(project.path) }, icon("add"))),
       project.exists ? null : el("p", { class: "problem" }, "Folder missing: " + project.path),
       el("ul", { class: "threads" }, ...threads.map(t => {
         const preview = t.speaker ? speakerName(t.speaker) + ": " + t.preview : t.preview;
-        return chatRow(t, t.busy ? "Typing…" : preview);
+        return sideRow(t, t.busy ? "Typing…" : preview);
       })));
   }));
+  const away = overview.threads.filter(t => t.archived && !undoable.has(t.id) && overview.projects.some(p => p.path === t.project));
+  const open = localFlag("show-archived");
+  $("archived").replaceChildren(...away.length ? [el("div", { class: "group" + (open ? "" : " shut") },
+    el("div", { class: "project-head" }, groupName("archive", "Archived", "show-archived", open, el("span", { id: "archived-count" }, away.length))),
+    el("ul", { class: "threads" }, ...away.map(t => sideRow(t, projectName(t), "of"))))] : []);
   drawAgents();
 }
 
@@ -456,6 +526,7 @@ document.addEventListener("visibilitychange", () => { refreshVisibleLimits(); re
 async function newThread(project) {
   try {
     const { id } = await api("/api/threads", { project });
+    localFlag("folded-" + project, false);
     await refresh();
     openThread(id);
   } catch (error) { toast(error.message); }
@@ -516,7 +587,7 @@ function land(target) {
 }
 
 function openThread(id, pending = false, how = "chosen") {
-  closeDrawer();
+  if (how !== "kept") closeDrawer();
   if (pending && room?.id === id) return land(pending);
   if (events) events.close();
   book.close(true);
@@ -578,7 +649,7 @@ function receive(event, landing = false, how) {
       stick = true;
       currentMode = "ask";
       asked = lastAsked();
-      hidePicker();
+      hideCommands();
       showModels(false);
     }
     if (book.active()) book.sync();
@@ -636,6 +707,9 @@ function receive(event, landing = false, how) {
     room.choices = event.choices;
     drawModels();
     drawEmpty();
+  } else if (event.type === "archived") {
+    room.archived = event.archived;
+    refresh().catch(() => {});
   } else if (event.type === "title") {
     room.title = event.title;
     $("title").textContent = room.title;
@@ -670,6 +744,8 @@ function receive(event, landing = false, how) {
 function chatMenu(open) {
   $("chat-menu").hidden = !open;
   $("chat-leave").hidden = !book.active();
+  $("chat-archive").textContent = room?.archived ? "Move out of Archived" : "Archive";
+  $("chat-archive").disabled = !!room?.busy;
   $("title").setAttribute("aria-expanded",String(!!open));
 }
 
@@ -720,7 +796,7 @@ function drawEmpty() {
   if (box.hidden) return;
   if (room) {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
-      el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to mention someone."),
+      el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to choose who answers."),
       overview.options ? el("div", { class: "seats" }, ...everyone.map(seatLine)) : null);
   } else if (overview.projects.length) {
     const project = overview.projects.find((p) => p.exists);
@@ -916,7 +992,7 @@ function summaryCard(m) {
   const card = resultCard(m, "summary", "Debate summary",
     el("div", { class: "bubble", "data-id": m.id }, summaryBody(m)),
     actions(stale ? action("Update summary", e => act(e,"update-summary",{message:m.id}),"",true)
-      : action("Draft plan", e => act(e,"respond",{message:m.id}),"",true), closeAction(m)), turnInfo(m));
+      : action("Draft plan", e => act(e,"respond",{message:m.id}),"",true), closeAction(m)), workSteps(m));
   card.classList.add("optional");
   return card;
 }
@@ -938,7 +1014,7 @@ function planChoice(m) {
   const title = heading?.textContent || room.title;
   if (latestPlan !== m.id) {
     return record("plan", "Earlier draft", title, m.ts, speakerTag(m), body,
-      ...room.messages.filter(r => r.review_of === m.id).map(reviewNote), turnInfo(m));
+      ...room.messages.filter(r => r.review_of === m.id).map(reviewNote), workSteps(m));
   }
   const state = editing.get(m.id) || {};
   const content = el("div", { class: "plan-text", hidden: !state.open }, body);
@@ -1008,7 +1084,7 @@ function planChoice(m) {
     preview,
     basedOn ? el("p",{class:"hint"},"Updates " + planLabel(basedOn)) : null,
     outdated ? el("p",{class:"hint"},"Revise from the discussion or give specific feedback.") : null,
-    feedback, buttons, edit, content, turnInfo(m));
+    feedback, buttons, edit, content, workSteps(m));
 }
 
 function questionCard(m) {
@@ -1054,7 +1130,7 @@ function questionCard(m) {
     el("div", { class: "edit question" }, m.text ? el("div", {class:"bubble", "data-id":m.id}, markdown(m.text)) : null, choices, own,
       actions(action("Later",toggle,"quiet"), closeAction(m)));
   const card = resultCard(m, "feedback", deferred ? "Feedback · Deferred" : "Feedback",
-    el("strong", {}, q.question), body, turnInfo(m));
+    el("strong", {}, q.question), body, workSteps(m));
   if (deferred) card.classList.add("optional");
   return card;
 }
@@ -1070,20 +1146,20 @@ function decisionMessage(m) {
     return record(m.question ? "feedback" : summary ? "summary" : "plan", label, title, m.ts,
       speakerTag(m), summary ? summaryBody(m) : markdown(m.text),
       m.question ? el("p", {class:"hint"}, m.question.options.join(" · ")) : null,
-      ...room.messages.filter(r=>r.review_of===m.id).map(reviewNote), turnInfo(m));
+      ...room.messages.filter(r=>r.review_of===m.id).map(reviewNote), workSteps(m));
   }
   if (reply) {
     const chosen = m.question?.options[reply.selection];
     if (reply.summary_of && isProposal(reply)) {
       const title = reply.text.match(/^#{1,3}\s+(.+)$/m)?.[1] || room.title;
-      return record("summary", "Debate summary · Plan drafted", title, m.ts, speakerTag(m), summaryBody(m), turnInfo(m));
+      return record("summary", "Debate summary · Plan drafted", title, m.ts, speakerTag(m), summaryBody(m), workSteps(m));
     }
     return record(m.question ? "feedback" : "plan", chosen ? "Selected" : m.question ? "Answered" : "Revision requested",
       chosen || m.question?.question || room.title, reply.ts,
       speakerTag(m),
       m.text ? markdown(m.text) : null, m.question ? el("strong", {}, m.question.question) : null,
       ...room.messages.filter(r=>r.review_of===m.id).map(reviewNote),
-      reply.stage ? null : el("p", { class: "answer" }, reply.text), turnInfo(m));
+      reply.stage ? null : el("p", { class: "answer" }, reply.text), workSteps(m));
   }
   if (m.question) return questionCard(m);
   if (approved.has(m.id)) return el("div", {}, planCard(approved.get(m.id)));
@@ -1334,7 +1410,7 @@ function modelLabel(who, name) {
     (_, version, family) => family[0].toUpperCase() + family.slice(1) + " " + version);
 }
 
-// Only the turn's own settings belong in its byline. @mentions still use stable names.
+// Only the turn's own settings belong in its byline.
 function speakerModel({ who, model }) {
   if (!model) return NAMES[who];
   const known = overview.options?.[who]?.models.find(m => m.id === model);
@@ -1362,26 +1438,36 @@ function face(who, interactive = false) {
 }
 
 /* A computer shows the avatar, a byline and a bubble. A phone starts an answer with a line that
-   carries the logo and the model, gives the text the full width and closes with the `.foot` row.
-   The row repeats what the byline holds on a computer. The style sheet shows one of the two. */
+   carries the logo and the model and gives the text the full width. On both an answer closes with
+   the `.foot` row: its steps, copy, reply and the time at the left, the way into the text at the right. */
 function bubble(who, meta, content, foot) {
   return el("article", { class: "msg " + (who === "user" ? "me" : who) }, face(who,true),
     el("div", { class: "stack" }, el("div", { class: "meta" }, ...meta), ...content,
       el("div", { class: "foot" }, ...foot)));
 }
 
-function turnInfo(message) {
-  const steps = message.steps || [];
-  const info = message.secs == null ? "" : spent(message.secs);
-  if (!steps.length) return info ? el("p", { class: "now" }, info) : null;
-  const total = count(steps.length, "step");
-  const label = [info, total].filter(Boolean).join(" · ");
-  const summary = message.book && info
-    ? el("summary", {title:label, "aria-label":label}, info, el("span", {class:"step-count"}, " · " + total))
-    : el("summary", {}, label);
-  return el("details", { class: "steps" }, summary,
-    el("ol", {}, ...steps.map(s => el("li", {}, s))));
+// The working steps open below their line. Below an answer an arrow stands for them, on a card their number.
+function workSteps(message, label = count(message.steps?.length, "step")) {
+  if (!message.steps?.length) return null;
+  return el("details", { class: "steps" }, el("summary", { title: count(message.steps.length, "step") }, label),
+    el("ol", {}, ...message.steps.map(s => el("li", {}, s))));
 }
+
+function copyButton(text) {
+  const button = el("button", { type:"button", class:"copy", title:"Copy", "aria-label":"Copy", onclick:async () => {
+    try { await navigator.clipboard.writeText(text); }
+    catch { return toast("This browser did not allow copying. Select the text instead."); }
+    show("check","Copied");
+    clearTimeout(button.timer);
+    button.timer = setTimeout(show,1600,"copy","Copy");
+  } });
+  const show = (name, label) => { button.title = label; button.setAttribute("aria-label",label); button.replaceChildren(icon(name)); };
+  show("copy","Copy");
+  return button;
+}
+
+const replyButton = m => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
+  onclick:()=>setQuote(m.id)}, icon("reply"));
 
 /* Both speakers answer a debate round at the same time. Keep the pair together:
    facing each other where there is room, one below the other on a phone. */
@@ -1413,16 +1499,17 @@ function turnCard(message) {
   const earlier = message.earlier_question;
   const single = message.answers?.length === 1; // One comment needs no number.
   const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
-  const stamp = () => chatStamp(message.ts,label), trouble = () => state && el("span",{class:"bad"},state);
-  const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label,
-    stamp(), trouble()],
-    [text ? el("div", { class: "bubble", "data-id": message.id }, message.status === "error" ? el("div", { class: "body" }, text) : markdown(text)) : null,
+  const failed = message.status === "error", steps = workSteps(message,icon("right"));
+  steps?.firstChild.setAttribute("aria-label",steps.firstChild.title);
+  const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label],
+    [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : markdown(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
-    [turnInfo(message), trouble(), stamp()]);
+    [steps, text && !failed ? copyButton(text) : null, failed ? null : replyButton(message),
+      chatStamp(message.ts,label), state && el("span",{class:"bad"},state)]);
   const foot = card.querySelector(".foot");
   let settled = false;
-  if (message.status === "error") card.classList.add("error");
+  if (failed) card.classList.add("error");
   if (message.book && message.status === "ok") {
     const list = message.answers && book.answers(message);
     const change = message.revisions ? message : single && message.proposals?.[0];
@@ -1432,19 +1519,18 @@ function turnCard(message) {
   }
   // While the text is open, any answer can be put into it.
   if (book.active() && !settled && text && message.status === "ok" && !message.answers?.[0]?.id && ADVICE.includes(message.stage))
-    foot.append(action("Use feedback", () => setQuote(message.id,true),"",true));
-  if (foot.querySelector("button") || message.book && foot.querySelector(".steps, .now")) foot.classList.add("book-response");
+    foot.append(action("Use feedback", () => setQuote(message.id,true),"use-feedback",true));
   return card;
 }
 
 function liveCard(agent, state) {
   const body = el("div", { class: "bubble" });
   const now = el("p", { class: "now" });
-  const time = [0, 1].map(() => el("span", { class: "elapsed" }));
+  const time = el("span", { class: "elapsed" });
   liveNodes[agent] = { body, now, time, text: null };
   const label = state.stage === "rewrite" || state.paired ? "" : labelOf(state);
-  const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null, time[0]],
-    [body], [now, time[1]]);
+  const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null],
+    [body], [time, now]);
   card.dataset.live = agent;
   fillLive(agent, state);
   return card;
@@ -1459,8 +1545,7 @@ function fillLive(agent, state) {
     nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "typing" }, el("span", { class: "sr" }, "Typing"), el("i"), el("i"), el("i")));
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
-  const elapsed = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
-  for (const node of nodes.time) node.textContent = elapsed;
+  nodes.time.textContent = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
 }
 
 function scheduleLive() {
@@ -1561,33 +1646,22 @@ function messageNode(m) {
       [about, el("b", {title:clock(m.ts)}, NAMES.user)], // The answers show the time. The author's own bubbles stay plain.
       [origin || null, quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, markdown(m.text))],
       [about && el("span", {class:"about"}, about)]);
-    if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) {
-      const foot = card.querySelector(".foot");
-      book.addRevision(foot,m);
-      foot.classList.add("book-response");
-    }
+    if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) book.addRevision(card.querySelector(".foot"),m);
   } else if (m.who === "system") {
     card = el("p", { class: "note" + (m.status === "error" ? " bad" : "") }, m.text);
   } else card = turnCard(m);
-  if (!(m.bare && m.who === "user") && !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for)) {
-    const bar = card.querySelector("header, .record-body, .meta");
-    if (bar) {
-      const replyButton = () => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
-        onclick:()=>setQuote(m.id)}, icon("reply"));
-      const reply = replyButton();
-      const foot = card.querySelector(".foot"), time = foot?.querySelector(":scope > .chat-time");
-      if (time) time.after(replyButton());
-      else foot?.append(replyButton());
-      const menu = bar.querySelector(".popup");
-      if (menu) {
-        const item = action("Reply", () => setQuote(m.id));
-        item.setAttribute("role","menuitem");
-        menu.append(item);
-      } else if (bar.matches(".record-body")) {
-        reply.append("Reply");
-        (bar.querySelector(".acts") || bar).append(reply);
-      } else if (m.who === "user") bar.prepend(reply);
-      else bar.append(reply);
+  // A card keeps its arrow in the header. An answer has it in its closing row, the author's own words need none.
+  const bar = !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for) && card.querySelector("header, .record-body");
+  if (bar) {
+    const menu = bar.querySelector(".popup");
+    if (menu) {
+      const item = action("Reply", () => setQuote(m.id));
+      item.setAttribute("role","menuitem");
+      menu.append(item);
+    } else {
+      const reply = replyButton(m);
+      if (bar.matches(".record-body")) reply.append("Reply");
+      (bar.matches(".record-body") && bar.querySelector(".acts") || bar).append(reply);
     }
   }
   card.id = "message-" + m.id;
@@ -1773,7 +1847,7 @@ function showModels(open, agent) {
   const panel = $("model-panel");
   panel.hidden = !open;
   if (open) {
-    hidePicker();
+    hideCommands();
     panel.dataset.agent = agent;
     drawModels();
     $("model-done").focus({ preventScroll: true });
@@ -1920,46 +1994,89 @@ function ask(who) {
   drawComposer();
 }
 
-// The button at the left of the lower row shows who gets the message. It opens into a strip with the other choices.
-// Several can discuss, but one of them writes a change, so there it offers the other one.
+// The button at the left of the lower row shows who gets the message. It unfolds into one switch for each of them.
+// Several can discuss, but only one writes a change.
 const crowd = who => who === BOTH ? "both" : NAMES[who];
 const seatFace = who => who === BOTH ? [...everyone.flatMap(seat => [...face(seat).childNodes])] : [...face(who).childNodes];
 let seated;
-function drawWho(who, change, named) {
-  const button = $("who"), label = named ? "Named in the message" : change ? NAMES[who] + " writes the change" : "Talking with " + crowd(who);
-  button.disabled = named;
-  if (seated !== who + !!change + named) unfold(false);
-  seated = who + !!change + named;
+function drawWho(who, change) {
+  const button = $("who"), label = change ? NAMES[who] + " writes the change" : "Talking with " + crowd(who);
+  if (seated !== !!change) unfold(false);
+  seated = !!change;
   if (button.dataset.seat !== who) {
     button.dataset.seat = who;
     button.className = "face " + who;
     button.replaceChildren(...seatFace(who));
   }
   button.dataset.change = change ? "yes" : "";
-  button.title = named ? label : label + (change ? ". Let the other one write" : ". Change who answers");
+  button.title = label + (change ? ". Change who writes" : ". Change who answers");
   button.setAttribute("aria-label",button.title);
+  drawSwitches();
 }
+function drawSwitches() {
+  for (const row of document.querySelectorAll("#who-strip button")) row.setAttribute("aria-checked",String([BOTH,row.dataset.seat].includes($("who").dataset.seat)));
+}
+let unfolded = 0, called = false; // Called with an @. Then the keys in the message box work the switches.
 function unfold(open) {
   $("who-strip")?.remove();
+  called = false;
+  if ($("command-list").hidden) $("text").removeAttribute("aria-activedescendant");
   const logo = $("who"), change = !!logo.dataset.change;
   logo.setAttribute("aria-expanded",String(open));
   if (!open) return;
-  logo.before(el("div",{id:"who-strip"},...[...(change ? [] : [BOTH]),...everyone].filter(who => who !== logo.dataset.seat).map(who => {
-    const label = change ? "Let " + NAMES[who] + " write" : "Talk with " + crowd(who);
-    const pick = el("button",{type:"button",class:"face " + who,"data-seat":who,title:label,"aria-label":label,onclick:() => {
-      const keyboard = pick === document.activeElement;
-      if (change) book.setWriter(who); else ask(who);
-      unfold(false);
-      if (keyboard) logo.focus({preventScroll:true});
-    }},...seatFace(who));
-    return pick;
-  })));
+  unfolded = performance.now();
+  logo.before(el("div",{id:"who-strip",role:change ? "radiogroup" : "group","aria-label":change ? "Who writes" : "Who answers"},...everyone.map(who =>
+    el("button",{type:"button",id:"seat-" + who,role:change ? "radio" : "checkbox",class:who,"data-seat":who,title:NAMES[who],"aria-label":NAMES[who],onclick:event => {
+      if (event.detail && performance.now()-unfolded < 300) return; // The second half of a double tap on the logo.
+      dropSign();
+      const now = logo.dataset.seat;
+      if (now === who) return fold(); // Somebody always answers. A tap on the only one closes the switches.
+      if (change) book.setWriter(who); else ask(now === BOTH ? everyone.find(seat => seat !== who) : BOTH);
+    }},face(who),icon("check")))));
+  drawSwitches();
 }
-$("who").onclick = () => unfold(!$("who-strip"));
+function fold() {
+  const inside = $("who-strip")?.contains(document.activeElement);
+  unfold(false);
+  if (inside) $("who").focus({preventScroll:true});
+}
+$("who").onclick = event => {
+  unfold(!$("who-strip"));
+  if (!event.detail) $("who-strip")?.firstElementChild.focus({preventScroll:true}); // Opened with the keyboard.
+};
 document.addEventListener("pointerdown",event => {
   if ($("who-strip") && !event.target.closest("#who-strip, #who")) unfold(false);
 });
-document.addEventListener("keydown",event => { if (event.key === "Escape") unfold(false); });
+document.addEventListener("keydown",event => { if (event.key === "Escape") fold(); });
+// An @ in the message calls the switches. It only stays as a character when somebody writes on. The mark starts on the
+// one who does not answer yet.
+const signed = () => { const box = $("text"), at = box.selectionStart; return at === box.selectionEnd && /(?:^|[^\w@＠])[@＠]$/.test(box.value.slice(0,at)); };
+function callSwitches() {
+  if ($("who").hidden || !signed()) return;
+  unfold(true);
+  called = true;
+  mark(document.querySelector("#who-strip [aria-checked=false]") || $("who-strip").firstElementChild);
+}
+function mark(row) {
+  for (const each of $("who-strip").children) each.classList.toggle("marked",each === row);
+  $("text").setAttribute("aria-activedescendant",row.id);
+}
+function dropSign() {
+  const box = $("text"), at = box.selectionStart;
+  if (!called || !signed()) return;
+  box.setRangeText("",at - 1,at,"end");
+  grow();
+}
+function switchKey(event) {
+  if (!called || event.isComposing || event.keyCode === 229) return false;
+  const row = document.querySelector("#who-strip .marked");
+  if (["ArrowUp","ArrowDown"].includes(event.key)) mark(row.nextElementSibling || row.previousElementSibling);
+  else if (event.key === "Enter" && !event.shiftKey || event.key === "Tab") row.click();
+  else if (event.key === "Escape") { dropSign(); unfold(false); }
+  else return false;
+  event.preventDefault();
+  return true;
+}
 // Keep the phone keyboard as it is while switching.
 document.querySelector(".buttons").addEventListener("mousedown",event => {
   if (event.target.closest("#who-strip, #who")) event.preventDefault();
@@ -2036,7 +2153,7 @@ function drawButtons() {
   $("send").classList.toggle("idle",!ready);
   $("who").hidden = away || firstRead || !plain;
   if ($("who").hidden) unfold(false);
-  const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(words), who = to.length > 1 ? BOTH : to[0];
+  const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(), who = to.length > 1 ? BOTH : to[0];
   $("send").dataset.agent = who;
   $("send").title = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan" }[currentMode] ||
     (firstRead ? "First read by " : "Send to ") + crowd(who);
@@ -2045,21 +2162,12 @@ function drawButtons() {
     currentMode === "plan" ? "What should the plan cover?" : direct ? "Note for " + crowd(who) + " (optional)" :
     about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
     (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + " · / for commands";
-  // A name in the message decides by itself.
-  const named = mentioned(words).length;
-  if (!$("who").hidden) drawWho(who,about,named === 1 || named > 1 && !about);
+  if (!$("who").hidden) drawWho(who,about);
 }
 
-/* Mentions in a message override the choice in the box. */
-function mentioned(text) {
-  text = text.replace(/＠/g, "@");
-  if (/@(全体|所有人|all)/i.test(text)) return everyone;
-  const named = { __partner__: /@__partner__/i, gpt: /@(gpt|codex)/i };
-  return everyone.filter(who => named[who].test(text));
-}
 // Several can discuss, but one of them writes a change.
-function recipients(text) {
-  const named = mentioned(text), to = named.length ? named : asked === BOTH ? everyone : [asked];
+function recipients() {
+  const to = asked === BOTH ? everyone : [asked];
   return to.length > 1 && !room?.busy && book.about() ? [book.writer()] : to;
 }
 
@@ -2071,7 +2179,7 @@ function grow() {
   box.style.height = box.scrollHeight + "px";
 }
 
-/* Slash commands and mentions share keyboard and touch handling. */
+/* Slash commands. */
 const commands = {
   plan: ["Draft a plan", "plan"],
   debate: ["Compare views", "debate"],
@@ -2084,14 +2192,14 @@ const retired = {
   model: "Tap a model's logo or name to change its settings.",
   delegate: "Approved plans open from the icon at the top right.",
 };
-function hidePicker() {
-  $("mention").hidden = true;
-  $("mention").replaceChildren();
+function hideCommands() {
+  $("command-list").hidden = true;
+  $("command-list").replaceChildren();
   $("text").removeAttribute("aria-activedescendant");
 }
 
 function activateCommand(command) {
-  hidePicker();
+  hideCommands();
   showModels(false);
   $("send-error").textContent = "";
   drawButtons();
@@ -2113,50 +2221,37 @@ function activateCommand(command) {
 
 let picked = 0;
 
-function mentionAt() {
+function commandAt() {
   const box = $("text");
   if (box.selectionStart !== box.selectionEnd) return null;
-  const before = box.value.slice(0, box.selectionStart);
-  const slash = before.match(/(?:^|\s)[/／]([a-z]*)$/i);
-  if (slash) {
-    const word = slash[1].toLowerCase();
-    // The text is either still to be opened or there to be read.
-    const who = room?.busy ? [] : Object.keys(commands).filter(key => key.startsWith(word) && key !== (book.active() ? "revise" : "read"));
-    return who.length ? { slash: true, who, from: box.selectionStart - word.length - 1, to: box.selectionStart } : null;
-  }
-  if (currentMode !== "ask") return null;
-  const typed = before.match(/(?:^|[^\w@＠])[@＠](\w*)$/);
-  if (!typed) return null;
-  const word = typed[1].toLowerCase();
-  const who = ["__partner__", "gpt"].filter((a) => a.startsWith(word) && a !== word);
-  return who.length ? { who, from: box.selectionStart - word.length - 1, to: box.selectionStart } : null;
+  const slash = box.value.slice(0, box.selectionStart).match(/(?:^|\s)[/／]([a-z]*)$/i);
+  if (!slash) return null;
+  const word = slash[1].toLowerCase();
+  // The text is either still to be opened or there to be read.
+  const names = room?.busy ? [] : Object.keys(commands).filter(key => key.startsWith(word) && key !== (book.active() ? "revise" : "read"));
+  return names.length ? { names, from: box.selectionStart - word.length - 1, to: box.selectionStart } : null;
 }
 
-function drawMention(index = 0) {
-  const at = mentionAt();
-  if (!at) return hidePicker();
+function drawCommands(index = 0) {
+  const at = commandAt();
+  if (!at) return hideCommands();
   showModels(false);
-  const menu = $("mention");
+  const menu = $("command-list");
   menu.hidden = false;
-  menu.classList.toggle("commands", !!at.slash);
-  menu.setAttribute("aria-label", at.slash ? "Commands" : "Who to ask");
-  picked = (index + at.who.length) % at.who.length;
-  menu.replaceChildren(...at.who.map((agent, i) => el("li", { role: "option", id: "pick-" + i,
-    class: at.slash ? "command" : agent, "aria-selected": String(i === picked),
+  picked = (index + at.names.length) % at.names.length;
+  menu.replaceChildren(...at.names.map((name, i) => el("li", { role: "option", id: "pick-" + i, "aria-selected": String(i === picked),
     // iOS may blur the textarea and hide the list before a synthetic click arrives.
     ontouchstart: (e) => {
       if (e.touches.length !== 1) return;
       e.preventDefault();
-      pick(agent, at);
+      pick(name, at);
     },
     onpointerdown: (e) => {
       if (e.pointerType === "touch" && "ontouchstart" in window) return;
       e.preventDefault();
-      if (e.pointerType !== "mouse" && e.isPrimary) pick(agent, at);
+      if (e.pointerType !== "mouse" && e.isPrimary) pick(name, at);
     },
-    onclick: () => pick(agent, at) }, ...(at.slash
-      ? [icon(commands[agent][1]), el("code", {}, "/" + agent), el("small", {}, commands[agent][0])]
-      : [face(agent), NAMES[agent]]))));
+    onclick: () => pick(name, at) }, icon(commands[name][1]), el("code", {}, "/" + name), el("small", {}, commands[name][0]))));
   $("text").setAttribute("aria-activedescendant", "pick-" + picked);
   const choice = menu.children[picked];
   if (choice.offsetTop < menu.scrollTop) menu.scrollTop = choice.offsetTop;
@@ -2164,26 +2259,23 @@ function drawMention(index = 0) {
     menu.scrollTop = choice.offsetTop + choice.offsetHeight - menu.clientHeight;
 }
 
-function pick(agent, at) {
+function pick(name, at) {
   const box = $("text");
-  if ($("mention").hidden || !at || !at.who.includes(agent)) return;
-  const rest = box.value.slice(at.to);
-  const name = at.slash ? "" : "@" + NAMES[agent] + (/^\s/.test(rest) ? "" : " ");
-  hidePicker();
+  if ($("command-list").hidden) return;
+  hideCommands();
   box.focus({ preventScroll: true });
-  box.setRangeText(name, at.from, at.to, "end");
-  if (at.slash) return activateCommand(agent);
-  grow();
+  box.setRangeText("", at.from, at.to, "end");
+  activateCommand(name);
 }
 
-function mentionKey(event) {
-  if ($("mention").hidden || event.isComposing || event.keyCode === 229) return false;
-  const at = mentionAt();
+function commandKey(event) {
+  if ($("command-list").hidden || event.isComposing || event.keyCode === 229) return false;
+  const at = commandAt();
   if (!at) return false;
-  if (event.key === "ArrowDown") drawMention(picked + 1);
-  else if (event.key === "ArrowUp") drawMention(picked - 1);
-  else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") pick(at.who[picked], at);
-  else if (event.key === "Escape") hidePicker();
+  if (event.key === "ArrowDown") drawCommands(picked + 1);
+  else if (event.key === "ArrowUp") drawCommands(picked - 1);
+  else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") pick(at.names[picked], at);
+  else if (event.key === "Escape") hideCommands();
   else return false;
   event.preventDefault();
   return true;
@@ -2202,9 +2294,9 @@ async function send(event) {
   }
   const command = text.match(/^\s*[/／](plan|debate|revise|read)(?:\s+|$)/i) || text.match(/^\s*[/／]([a-z]*)$/i);
   const key = command && Object.keys(commands).find(name => name.startsWith(command[1].toLowerCase()));
-  if (key && key !== command[1].toLowerCase() && mentionAt()?.slash) {
+  if (key && key !== command[1].toLowerCase() && commandAt()) {
     box.focus({ preventScroll: true });
-    drawMention();
+    drawCommands();
     return;
   }
   if (key) {
@@ -2221,7 +2313,7 @@ async function send(event) {
   // Feedback that has to wait stays where it is.
   const goes = kept && (use || !kept.use), done = () => { if (goes) quotes.delete(id); };
   const message = { text, mode, quote:kept && !kept.use ? kept.id : undefined, feedback:use || undefined, rounds:Number($("rounds").value), targets:mode === "debate" ? everyone :
-    mode === "plan" ? [document.querySelector("input[name=author]:checked").value] : recipients(text) };
+    mode === "plan" ? [document.querySelector("input[name=author]:checked").value] : recipients() };
   $("send-error").textContent = "";
   $("send").disabled = true;
   sending.add(id);
@@ -2237,7 +2329,7 @@ async function send(event) {
     done();
     drafts.delete(id);
     box.value = "";
-    hidePicker();
+    hideCommands();
     grow();
     stick = true;
     follow();
@@ -2368,14 +2460,29 @@ $("add-project").addEventListener("submit", async (event) => {
   try {
     await api("/api/projects", { path: $("project-path").value });
     $("project-path").value = "";
+    $("add-project").classList.remove("open");
     await refresh();
   } catch (error) { $("project-error").textContent = error.message; }
+});
+// On a computer the field for a new project opens from its line and closes again when it is left empty.
+$("project-new").onclick = () => { $("add-project").classList.add("open"); $("project-path").focus(); };
+$("add-project").addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  $("project-path").value = $("project-error").textContent = "";
+  $("add-project").classList.remove("open");
+  $("project-new").focus();
+});
+$("add-project").addEventListener("focusout", event => {
+  if ($("add-project").contains(event.relatedTarget) || $("project-path").value.trim()) return;
+  $("project-error").textContent = "";
+  $("add-project").classList.remove("open");
 });
 $("composer").addEventListener("submit", send);
 $("composer").addEventListener("change", drawComposer);
 $("title").onclick = event => { event.stopPropagation(); chatMenu(room && $("chat-menu").hidden); };
 $("chat-rename").onclick = editTitle;
 $("chat-save").onclick = saveChat;
+$("chat-archive").onclick = () => { chatMenu(false); archive(room, !room.archived); };
 $("chat-leave").onclick = () => { chatMenu(false); book.close(); };
 $("clear-mode").onclick = () => activateCommand("chat");
 $("first-drop").onclick = () => setFirstRead(false);
@@ -2389,12 +2496,12 @@ document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
   unfold(false);
-  grow(); drawMention();
+  grow(); drawCommands(); callSwitches();
 });
-$("text").addEventListener("click", () => drawMention());
-$("text").addEventListener("blur", hidePicker);
+$("text").addEventListener("click", () => drawCommands());
+$("text").addEventListener("blur", hideCommands);
 $("text").addEventListener("keydown", (event) => {
-  if (mentionKey(event)) return;
+  if (commandKey(event) || switchKey(event)) return;
   if (event.key === "Escape" && !event.isComposing) { // The manuscript stays open.
     if (currentMode !== "ask") activateCommand("chat");
     else if (attachedQuote()) setQuote(null);
@@ -2418,7 +2525,7 @@ $("find-chat").onclick = () => {
 $("chat-query").oninput = searchChats;
 $("chat-query").onkeydown = event => {
   if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229)
-    $("chat-results").querySelector("button:not(.pending-dot)")?.click();
+    $("chat-results").querySelector(".chat")?.click();
 };
 $("search-close").onclick = () => $("chat-search").close();
 $("menu").addEventListener("click", (event) => {

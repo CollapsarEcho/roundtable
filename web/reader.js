@@ -903,8 +903,8 @@ function makeReader() {
       if (!left.length) return toast("These changes were already decided.");
       every.disabled = true;
       try {
-        const {done,note} = await call("-review",{changes:left,accept:true});
-        toast(note ? done + " accepted. " + note : count(done,"change") + " accepted.");
+        const {done,unfit} = await call("-review",{changes:left,accept:true});
+        toast(count(done,"change") + " accepted." + (unfit ? " " + unfit + " overlapped with another change. " + (unfit > 1 ? "Their comments are" : "Its comment is") + " open again." : ""));
       } catch (error) { toast(error.message); }
       finally { every.disabled = !!room?.busy; }
     },"accept-all",true);

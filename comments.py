@@ -3,6 +3,7 @@ A model reads all comments at once, finds the places to change, and names the co
 import json
 import re
 import uuid
+from difflib import SequenceMatcher
 
 import manuscript
 import passage
@@ -12,6 +13,7 @@ NEAR, MATERIAL = 24_000, 400_000  # What goes along with a turn, and what a mode
 AT = "comment:"  # A change answers a comment, not a paragraph, so this is what it is filed under.
 UNFIT = "The change did not fit the text. The comment is open again."
 SILENT = "The reply does not mention this comment. It is open again."
+CUT = "The reply broke off before this comment was done. It is open again."
 
 
 def checked(project, body):
@@ -35,6 +37,34 @@ def nearest(text, words, at):
     """Where these words stand now. Several equal places: the one closest to where they were."""
     spots = [m.start() for m in re.finditer("(?=" + re.escape(words) + ")", text)] if words else []
     return min(spots, key=lambda n: abs(n - at)) if spots else None
+
+
+def moved(before, now, at):
+    """Where a place in an earlier wording lies in today's wording."""
+    a, b = (re.findall(r"\w+|\W", t) for t in (before, now))
+    start = 0
+    for _, i, j, m, n in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        length = sum(map(len, a[i:j]))
+        if at < start + length:
+            return sum(map(len, b[:m])) + min(at - start, sum(map(len, b[m:n])))
+        start += length
+    return len(now)
+
+
+def follow(items, records):
+    """Comments keep their place among equal words when an edit moves the words around them."""
+    result = []
+    for c in items:
+        parts = []
+        for p in c["parts"]:
+            for m in records:
+                before, now = m.get("previous", {}).get(p["key"]), m.get("revisions", {}).get(p["key"])
+                if before and now and now.count(p["text"]) > 1:
+                    a = nearest(now, p["text"], moved(before, now, p["span"][0]))
+                    p = dict(p, span=[a, a + len(p["text"])])
+            parts.append(p)
+        result.append(c if parts == c["parts"] else dict(c, parts=parts))
+    return result
 
 
 class Text:
@@ -74,7 +104,7 @@ class Text:
             groups.setdefault((edit["path"], edit["key"]), []).append(edit)
         for (path, key), edits in groups.items():
             here = self.find(path, key, [e["old"] for e in edits])
-            text = here and replaced(self.words(here), edits)
+            text = here and replaced(self.words(here), edits, change["previous"].get(key))
             if text is None or here in result:
                 return None
             result[here] = text
@@ -86,10 +116,12 @@ class Text:
         return dict(sorted(found.items(), key=lambda item: self.order(next(iter(item[1])))))
 
 
-def replaced(text, edits):
+def replaced(text, edits, before=None):
+    """The text after these edits, or None if they do not fit. Other edits may have moved the words since."""
     spots = []
     for e in edits:
-        a = nearest(text, e["old"], e["at"])
+        shifted = before and before != text and text.count(e["old"]) > 1
+        a = nearest(text, e["old"], moved(before, text, e["at"]) if shifted else e["at"])
         if a is None:
             return None
         spots.append((a, a + len(e["old"]), e["new"]))
@@ -397,21 +429,31 @@ def silent(text, count):
     return [n for n in range(1, count + 1) if n not in named] if count > 1 and named else []
 
 
-def revision(reply, reading):
-    """Split a reply into its text, one change per comment, and what became of each comment."""
+def revision(reply, reading, cut=False):
+    """Split a reply into its text, one change per comment, and what became of each comment.
+    A reply that broke off keeps every change that was written to its end."""
     asked = reading["asked"]
     numbers = range(1, len(asked) + 1)
-    text, mark, block = reply.replace("\r\n", "\n").partition("```edits")
+    text, *blocks = re.split(r"```edits[ \t]*(?:\n|\Z)", reply.replace("\r\n", "\n"))
+    body, rest = "", ""
+    for block in blocks:
+        inside, *after = re.split(r"(?m)^```[ \t]*$", block, maxsplit=1)
+        if after:
+            text += after[0]
+        elif found := list(PAIR.finditer(inside)):  # The end is missing.
+            inside, rest = inside[:found[-1].end()], inside[found[-1].end():]
+        else:
+            inside, rest = "", inside
+        body += inside
+    cut = cut or bool(rest.strip())
     if len(asked) == 1:  # One request needs no number.
         text = re.sub(r"^\s*\*\*C?1\.?\*\*\.?\s*", "", text)
     left_out = {n: dict(note=SILENT) for n in silent(text, len(asked))}
     result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **(found.get(n) or left_out.get(n, {}))} for n, c in enumerate(asked, 1)]
-    if not mark:
-        return text.strip(), [], result({})
-    body = re.fullmatch(r"(?s)[ \t]*\n(.*?)\n?```\s*", block)
-    head, *entries = HEADER.split(body[1]) if body else [block]
+    head, *entries = HEADER.split(body)
     if not entries:
-        return text.strip(), [], result({n: dict(note=UNFIT) for n in numbers} if head.strip() else {})
+        note = CUT if cut else UNFIT if head.strip() else None
+        return text.strip(), [], result({n: dict(note=note) for n in numbers} if note else {})
     # Comments that share a replacement are decided together.
     owner = {n: n for n in numbers}
     edits, bad = [], set()
@@ -434,11 +476,17 @@ def revision(reply, reading):
                 bad.add(who[0])
             elif spot[1] != new:
                 edits.append((who[0], dict(path=reading["paths"][key], key=key, at=spot[0], old=spot[1], new=new)))
+    # The change that broke off is not whole, whether it was the next one or another part of the last one.
+    broken = HEADER.findall(rest) or [(entries[-3], "")] if rest.strip() else []
+    unfinished = {owner[n] for names, _ in broken for n in map(int, re.findall(r"\d+", names)) if n in owner}
     changes, outcome = [], {}
     for group in dict.fromkeys(owner.values()):
         members = [n for n in numbers if owner[n] == group]
         mine = [e for n, e in edits if owner[n] == group]
         failed = any(owner[n] == group for n in bad)
+        if group in unfinished or cut and not mine and not failed:
+            outcome.update({n: dict(note=CUT) for n in members})
+            continue
         after = {}
         for key in dict.fromkeys(e["key"] for e in mine):
             before = reading["words"][key]
@@ -460,32 +508,50 @@ def revision(reply, reading):
     return text.strip(), changes, result(outcome)
 
 
-def decide(project, ident, accept, drafts):
-    """One decision on everything a comment changed. Each file gets its own record."""
-    change = drafts.state()[1].get(AT + str(ident))
-    if not change or type(accept) is not bool:
-        raise ValueError("This change was already decided.")
-    name = change["book"]["label"]
-    if not accept:
-        return change, [dict(book=dict(change["book"], keys=[], layout=[]), writing="decision", proposal=change["id"],
-                             revisions={}, previous={}, text=name + " · Kept current text")]
-    text = Text(project, drafts)
-    fit = text.fit(change)
-    if not fit:
-        raise ValueError("The text of this change is different now. Discard it and send the comment again.")
-    records = {}
-    for key, after in fit.items():
-        ch = text.blocks[key][0]
-        record = records.setdefault(ch["path"], dict(
-            book=dict(path=ch["path"], stamp=ch["stamp"], at=AT + change["id"], keys=[], layout=[], label=name),
-            writing="decision", proposal=change["id"], revisions={}, previous={}, text=name + " · Revision accepted"))
-        record["book"]["keys"].append(key)
-        record["previous"][key] = text.words(key)
-        parts = manuscript.fragments(after)
-        if len(parts) == 1:
-            record["revisions"][key] = after
+def decide(project, idents, accept, drafts, post):
+    """Decide on changes in a row, each on the text that the ones before it left. Returns those done and those that
+    no longer fit because another change rewrote their words. Each file gets its own record."""
+    if type(accept) is not bool:
+        raise ValueError("Choose a change.")
+    pending = drafts.state()[1]
+    text, done, unfit, records = None, [], [], []
+    for ident in idents:
+        change = pending.pop(AT + str(ident), None)
+        if not change:
+            continue  # Decided on another device in the meantime.
+        name = change["book"]["label"]
+        if not accept:
+            records.append(dict(book=dict(change["book"], keys=[], layout=[]), writing="decision", proposal=change["id"],
+                                revisions={}, previous={}, text=name + " · Kept current text"))
+            done.append(ident)
             continue
-        split = [manuscript.digest(f"{key}\0{change['id']}\0{n}") for n in range(len(parts))]
-        record["book"]["layout"].append(dict(path=ch["path"], at=key, split=split))
-        record["revisions"].update(zip(split, parts))
-    return change, list(records.values())
+        text = text or Text(project, drafts)
+        fit = text.fit(change)
+        if not fit:
+            unfit.append(ident)
+            continue
+        mine = {}
+        for key, after in fit.items():
+            ch = text.blocks[key][0]
+            record = mine.setdefault(ch["path"], dict(
+                book=dict(path=ch["path"], stamp=ch["stamp"], at=AT + change["id"], keys=[], layout=[], label=name),
+                writing="decision", proposal=change["id"], revisions={}, previous={}, text=name + " · Revision accepted"))
+            record["book"]["keys"].append(key)
+            record["previous"][key] = text.words(key)
+            parts = manuscript.fragments(after)
+            if len(parts) == 1:
+                record["revisions"][key] = after
+                continue
+            split = [manuscript.digest(f"{key}\0{change['id']}\0{n}") for n in range(len(parts))]
+            record["book"]["layout"].append(dict(path=ch["path"], at=key, split=split))
+            record["revisions"].update(zip(split, parts))
+        records += mine.values()
+        done.append(ident)
+        if any(m["book"]["layout"] or "" in m["revisions"].values() for m in mine.values()):
+            post(records)  # Paragraphs came or went, so read the text anew.
+            text, records = None, []
+        else:
+            text.saved.update({key: m for m in mine.values() for key in m["revisions"]})
+    if records:
+        post(records)
+    return done, unfit

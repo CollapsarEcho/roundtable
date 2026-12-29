@@ -45,7 +45,7 @@ function makeComments(reader) {
     const found = find(c);
     return found.length < c.parts.length || found.some(p => !p.words);
   }
-  const CHANGED = "The marked text has changed";
+  const CHANGED = "The marked text has changed", UNFIT = "Another change rewrote these words. Send it again";
   function inOrder(comments) {
     const spot = new Map(comments.map(c => {
       const [first] = find(c);
@@ -315,7 +315,7 @@ function makeComments(reader) {
     if (removed.has(c.id)) return el("li",{class:"gone"},el("span",{},"Comment deleted"),action("Undo",() => restore(c)));
     const now = state(c), waits = now === "open", on = waits && !aside() && wanted(c);
     const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? "Being answered" :
-      [c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
+      [c.state === "changed" ? UNFIT : c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
     const tick = waits ? el("button",{type:"button",class:"tick",role:"checkbox","aria-checked":String(on),
       "aria-label":on ? "Goes with the message" : "Left out of the message",title:on ? "Goes with the message" : "Left out of the message",
       onclick:() => {
