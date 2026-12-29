@@ -1,10 +1,14 @@
 // The author changes a paragraph by hand: in place, without a model, and out of the chat's way.
-// Comments on any words. They are sent together and decided one by one.
-// The author changes a paragraph by hand: in place, without a model, and out of the chat's way.
+// Exercise the fallback in one phone profile, with native sizing in the others.
+if (reduced) {
+  still.insertRule("textarea.by-hand { field-sizing: fixed !important; }");
+  const supports = CSS.supports.bind(CSS);
+  CSS.supports = (property, ...args) => property !== "field-sizing" && supports(property, ...args);
+}
 const checkEditing=async paras=>{
   const own=$("book-pages"), area=$("book-actions"), rect=n=>n.getBoundingClientRect(), field=()=>own.querySelector("textarea"), line=n=>paras()[n].parentElement, acts=()=>own.querySelector(".hand-acts"), keys=()=>[...acts()?.children||[]].map(b=>b.textContent).join();
   const type=text=>{ field().value=text; field().dispatchEvent(new Event("input")); }, tapText=n=>{ getSelection().removeAllRanges(); paras()[n].click(); };
-  if(!splitView && input.offsetWidth){ $("chat-hide").click(); await settled(); }
+  if(!splitView && $("scroll").offsetHeight){ $("chat-hide").click(); await settled(); }
   const n=[...paras()].findIndex(p=>p.textContent.length>40 && !p.querySelector("math,.tex-preview,a,sup")), words=()=>paras()[n].textContent.replace(/\s+/g," ").trim(), before=words(), height=rect(paras()[n]).height, count=room.messages.length, cards=$("log").childElementCount;
   paras()[n].scrollIntoView({block:"center"}); await tick(); const at=rect(paras()[n]).top;
   { const r=rect(marker(paras()[n])); check(marker(paras()[n]).contains(document.elementFromPoint(r.left+12,r.top+12)) && r.width<200 && (narrow.matches || getComputedStyle(marker(paras()[n])).cursor==="pointer"),"the number cannot be tapped"); }

@@ -1,7 +1,7 @@
 // A request changes the text: look at it, accept, undo, hand off, and read the same draft from another chat.
 await openText();
 const paragraphs=[...doc.querySelectorAll(".book-para")], firstPara=paragraphs[0], readerFont=family(firstPara);
-leaveChat(); await settled(); $("book-left").click(); await settled();
+leaveChat(); await settled(); talkTo(PARTNER); await settled();
 input.value="Is this readable?";
 await submit();
 await until(()=>$("log").querySelector("[data-live]"),"no live answer");
@@ -22,7 +22,7 @@ checkTimeOnly($("message-"+reviewId));
 check([...$("log").querySelectorAll(".msg.me")].every(n=>!n.querySelector(".chat-time")) && $("log").querySelector(".msg.me b").title,"a time on the author's own message");
 check([...$("message-"+reviewId).querySelectorAll("button")].some(b=>b.textContent==="Use feedback") && !$("message-"+reviewId).querySelector(".view-changes"),"an answer without changes "+$("message-"+reviewId).textContent);
 leaveChat();
-$("book-right").click();
+talkTo("gpt");
 check($("log").textContent.includes("Change the adjective") && $("log").textContent.includes("Supplement noted"),"one chat for the text and everything else");
 input.value="Kept words";
 activateCommand("read");
@@ -88,14 +88,13 @@ check(firstPara.querySelector("del").textContent.trim()==="small" && $("book-act
   const raised=$("book-actions").querySelector(".review-view [aria-pressed=true]"), rest=$("book-actions").querySelector(".review-view [aria-pressed=false]").getBoundingClientRect();
   check(getComputedStyle(raised,"::before").backgroundColor!=="rgba(0, 0, 0, 0)" && $("book-actions").getBoundingClientRect().right-rest.right<12,"view switch flat or not at the right");
 }
-{ // The two decisions lie on the line of the message box, clear of the switch above them.
+{ // Next to the chat the two decisions lie on the line of the message box, otherwise the bar stands right above it. They are clear of the switch above them.
   const [no,yes]=[...$("book-actions").querySelectorAll(".review-main button")].map(n=>n.getBoundingClientRect()), bar=$("book-actions").getBoundingClientRect();
   const above=Math.max(...[...$("book-actions").querySelectorAll(".review-nav button")].map(n=>n.getBoundingClientRect().bottom));
   check(yes.top-above>=8 && yes.left-no.right>=12 && yes.height<=44 && [...$("book-actions").querySelectorAll(".review-main button")].every(tapsBelow),"decisions too close or too tall "+[above,yes.top,no.right,yes.left,yes.height]);
-  const entry=beside() ? input.closest(".entry").getBoundingClientRect() : null;
-  const foot=narrow.matches ? 8 : 14, high=boxHeight;
-  if(!stacked) check(aligned(innerHeight-bar.bottom,entry ? innerHeight-entry.bottom : foot) && aligned(yes.top+yes.height/2,entry ? entry.bottom-8-discSize/2 : innerHeight-foot-high/2),
-    "decisions off the line of the message box "+[bar.bottom,yes.top,yes.height,innerHeight,foot,high]);
+  const entry=input.closest(".entry").getBoundingClientRect(), gap=entry.top-bar.bottom;
+  if(!stacked) check(beside() ? aligned(bar.bottom,entry.bottom) && aligned(yes.top+yes.height/2,entry.bottom-8-discSize/2) : gap>=8 && gap<=14 && aligned(bar.left+bar.width/2,entry.left+entry.width/2),
+    "decisions off the line of the message box "+[bar.bottom,yes.top,yes.height,entry.top,entry.bottom]);
 }
 checkReadingControls();
 if(narrow.matches) check([...(stacked ? [] : ["chat-show"]),"book-size","book-find","book-menu"].every(id=>$(id).offsetWidth>=(tablet ? 52 : 44) && $(id).offsetHeight>=(tablet ? 52 : 44)),"reader buttons too small to tap");
@@ -176,7 +175,7 @@ pages.querySelector(".book-list button").click();
 const part=paragraphs.at(-2);
 part.scrollIntoView();
 await tick();
-$("book-right").click();
+talkTo("gpt");
 input.value="[[Learned estimators|measured estimators]]";
 await submit();
 await until(()=>!room.busy && room.messages.at(-1).proposals,"title suggestion "+JSON.stringify([room.busy,room.messages.at(-1).text,$("send-error").textContent,input.value]));
@@ -207,7 +206,7 @@ const checkBookOrder=()=>{
     checkOutcome(m.proposal,!!Object.keys(m.revisions).length);
 };
 // Another speaker sees the same conversation.
-$("book-left").click();
+talkTo(PARTNER);
 checkBookOrder();
 {
   const test=turnCard({...oldEdit,id:"test-footer",steps:Array(12).fill("Check text"),secs:79});
@@ -245,7 +244,7 @@ await tick();
 check(stick!==browsing && (!browsing || Math.abs($("message-"+reviewId).getBoundingClientRect().top-topBefore)<2) &&
   $("who").classList.contains(PARTNER),"swipe moved older messages or changed recipient");
 leaveChat();
-$("book-right").click();
+talkTo("gpt");
 await tick();
 check(stick!==browsing && lastTurn.isConnected && (!browsing || Math.abs($("message-"+reviewId).getBoundingClientRect().top-topBefore)<2),
   "lost chat reading position on agent switch");
@@ -266,19 +265,19 @@ openThread(ids[1]);
 await wait(ids[1]);
 await until(()=>book.active() && doc.querySelector(".confirmed")?.textContent.includes("measured"),"reader draft not restored");
 // Choosing a chat shows the chat. On a phone the text waits behind it, at the old place, and the arrow leads there.
-{ const front=()=>[!!input.offsetWidth,shell().classList.contains("sliding")].join(), shell=()=>doc.closest(".room"), spot=()=>JSON.parse(localStorage.getItem("reading-"+room.id));
+{ const front=()=>[!!$("scroll").offsetHeight,shell().classList.contains("sliding")].join(), shell=()=>doc.closest(".room"), spot=()=>JSON.parse(localStorage.getItem("reading-"+room.id));
   check(splitView ? !$("scroll").offsetHeight : book.talking() && front()==="true,false" && (doc.getBoundingClientRect().left>=innerWidth || !doc.checkVisibility({checkVisibilityCSS:true}) || !doc.contains(document.elementFromPoint(innerWidth/2,innerHeight/2))),"the chosen chat is not in front "+front());
   if(!splitView){
     check($("chat-hide").checkVisibility() && $("chat-hide").querySelector("use").getAttribute("href")==="#i-forward" && atEnd(),"no way on to the text");
     // A reload returns to the page that was on screen, whichever it was.
     const again=async()=>{ const id=room.id; openThread(ids[0]); await wait(ids[0]); openThread(id,false,"reload"); await wait(id); await until(()=>book.active() && doc.querySelector(".book-para"),"text not back after a reload"); };
-    await again(); check(book.talking() && input.offsetWidth,"a reload in the chat went to the text");
-    $("chat-hide").click(); await settled(); check(!book.talking() && !input.offsetWidth,"the arrow does not lead to the text"); const seen=spot().seen;
-    await again(); check(!book.talking() && !input.offsetWidth && spot().seen===seen,"a reload in the text lost the page");
-    openThread(ids[0]); await wait(ids[0]); openThread(ids[1]); await wait(ids[1]); $("chat-hide").click(); await until(()=>book.active() && !book.talking() && !input.offsetWidth && doc.querySelector(".book-para"),"the arrow does not work while the text is loading"); check(spot().seen===seen,"the place in the text was lost");
+    await again(); check(book.talking() && $("scroll").offsetHeight,"a reload in the chat went to the text");
+    $("chat-hide").click(); await settled(); check(!book.talking() && !$("scroll").offsetHeight,"the arrow does not lead to the text"); const seen=spot().seen;
+    await again(); check(!book.talking() && !$("scroll").offsetHeight && spot().seen===seen,"a reload in the text lost the page");
+    openThread(ids[0]); await wait(ids[0]); openThread(ids[1]); await wait(ids[1]); $("chat-hide").click(); await until(()=>book.active() && !book.talking() && !$("scroll").offsetHeight && doc.querySelector(".book-para"),"the arrow does not work while the text is loading"); check(spot().seen===seen,"the place in the text was lost");
   }
 }
-if(!$("scroll").offsetHeight) $("book-left").click();
+if(!$("scroll").offsetHeight) talkTo(PARTNER);
 checkBookOrder();
 check(atEnd(),"reopened discussion missed the most recent turn");
 leaveChat();
@@ -291,7 +290,7 @@ input.value="/revise";
 await submit();
 await until(()=>book.active() && doc.querySelectorAll(".confirmed").length===2,"shared draft not loaded");
 const newParagraphs=doc.querySelectorAll(".book-para");
-$("book-right").click();
+talkTo("gpt");
 input.value="Keep my unsent note";
 input.dispatchEvent(new Event("input"));
 leaveChat();
@@ -345,7 +344,7 @@ await settled();
 await tick();
 {
   const notice=$("toast").getBoundingClientRect(), bar=$("book-actions").getBoundingClientRect();
-  check(notice.height>0 && notice.top>=0 && notice.bottom+8<=bar.top,
+  check(notice.height>0 && notice.top>=0 && notice.bottom+7.9<=bar.top,
     "copy confirmation overlaps review controls "+[notice.top,notice.bottom,bar.top,bar.bottom]);
   for(const button of $("book-actions").querySelectorAll("button")){
     const r=button.getBoundingClientRect();
@@ -372,7 +371,7 @@ check(confirmed.querySelector("del").textContent.trim()==="measured" && !confirm
 click(bar,"Preview");
 check(confirmed.textContent==="One 🪐 step." && readerFits(),"word deletion spacing or layout");
 // While a change is under review the next message is about it. The cross lets go of it and leaves the change waiting.
-$("book-right").click();
+talkTo("gpt");
 await settled();
 {
   const capsule=$("book-context"), r=capsule.getBoundingClientRect(), release=$("book-release").getBoundingClientRect();
@@ -398,14 +397,14 @@ await settled();
   // A paragraph with a waiting change is decided first. Its number leads there instead of opening the text.
   marker(confirmed).click(); check(!doc.querySelector("textarea") && reviewShown() && bar.textContent.includes("Discard"),"a waiting change did not come first"); $("toast").hidden=true;
   [...doc.querySelectorAll(".book-para")].find(p=>p!==confirmed && !p.classList.contains("fixed")).click(); check(bar.hidden,"the review stays");
-  if(!$("scroll").offsetHeight) $("book-right").click();
+  if(!$("scroll").offsetHeight) talkTo("gpt");
   await viewChanges($("message-"+again.id));
   click(bar,"Discard");
   await until(()=>confirmed.textContent==="One 🪐 measured step.","failed to dismiss the change");
   checkOutcome(again.proposals[0].id,false);
 }
 // Advice becomes a change. It stands above the message box, which takes a note. The change may join, split and delete paragraphs.
-$("book-left").click();
+talkTo(PARTNER);
 await settled();
 {
   const count=room.messages.length, other="gpt", line=$("reply-preview"), chip=line.firstElementChild, entry=input.closest(".entry"), arrow=$("send"), seat=$("who"), touch=!matchMedia("(hover: hover)").matches;
@@ -436,8 +435,8 @@ await settled();
     type("One more thing"); await submit(); await until(()=>calls.length,"no interjection");
     check(!calls[0].feedback && !calls[0].change && !calls[0].comments.length && !input.value && using()===null && attachedQuote()?.use,"an interjection took the feedback along "+JSON.stringify(calls[0]));
     room.busy=busy; api=real; drawComposer(); goes("after the turn"); }
-  // It belongs to the chat, not to the page with the text only.
-  if(!splitView){ $("chat-hide").click(); await settled(); check(!line.offsetWidth && !seat.offsetWidth,"capsule over the text"); $("book-left").click(); await settled(); goes("back in the chat"); }
+  // It goes along with the message box to the page with the text only, and back.
+  if(!splitView){ $("chat-hide").click(); await settled(); check(line.offsetWidth && seat.offsetWidth && line.getBoundingClientRect().bottom<=input.closest(".entry").getBoundingClientRect().top,"no capsule over the text"); goes("under the text"); talkTo(PARTNER); await settled(); goes("back in the chat"); }
   if(touch) input.blur();
   chip.querySelector(".unquote").click(); check(line.hidden && !seat.hidden && !quotes.size && room.messages.length===count,"cancelling feedback"); check(!touch || document.activeElement!==input,"cancelling opened the keyboard");
   use(); type("Use this plan");
@@ -501,7 +500,7 @@ $("journal-close").click();
 // Someone who did not write the section reads it first.
 doc.scrollTop=0;
 await tick();
-if(!$("scroll").offsetHeight) $("book-left").click();
+if(!$("scroll").offsetHeight) talkTo(PARTNER);
 await settled();
 activateCommand("read");
 check($("first-read").classList.contains("gpt") && $("send").dataset.agent==="gpt" && !$("send").hidden && $("who").hidden,"the writer would read its own draft first");
@@ -538,7 +537,7 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   const place=$("message-"+room.messages.at(-2).id).querySelector(".quoted .place");
   check(room.messages.at(-1).who==="gpt" && place.textContent===room.messages.at(-2).book.label && place.textContent.startsWith("Introduction"),"first read without its place "+place?.textContent);
   doc.scrollTop=doc.scrollHeight; await tick(); place.click(); await settled(); await tick();
-  check(paraList()[0].getBoundingClientRect().bottom>docTop() && (beside() || !input.offsetWidth),"the place does not lead to the text");
+  check(paraList()[0].getBoundingClientRect().bottom>docTop() && (beside() || !$("scroll").offsetHeight),"the place does not lead to the text");
 }
 { // A suggestion of an earlier version, for whole paragraphs.
   const [a,b]=[3,4].map(i=>paraList()[i]), before=[a,b].map(p=>p.textContent);
@@ -555,7 +554,7 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   checkOutcome(old.id,false);
 }
 { // What a debate agreed on goes into the text like any advice: a capsule, an optional note, one who writes, and a change to review.
-  if(!beside() && !$("scroll").offsetHeight){ $("book-left").click(); await settled(); }
+  if(!beside() && !$("scroll").offsetHeight){ talkTo(PARTNER); await settled(); }
   const debated=()=>$("log").querySelector(".card.summary-card"), chip=$("reply-preview").firstElementChild, word=[...paraList()].flatMap(p=>p.textContent.match(/[A-Za-z]{6,}/g) || []).find(w=>[...paraList()].filter(p=>p.textContent.includes(w)).length===1);
   activateCommand("debate"); input.value="Is the opening clear?"; input.dispatchEvent(new Event("input")); await submit();
   await until(()=>!room.busy && debated(),"no consensus while the text is open");

@@ -1,8 +1,11 @@
 // Several changes at once, folded and narrow screens, edits applied in the project, and the chat with the text closed.
 await openText();
 { // The text after two changes. The second one deletes one paragraph and splits another.
-  if(!input.offsetWidth) $("book-right").click();
-  await settled(); input.value="Is this readable?"; await submit(); await until(()=>!room.busy && room.messages.at(-1).who!=="user","no answer about the text");
+  talkTo("gpt");
+  await settled();
+  const previous=room.messages.at(-1)?.id;
+  input.value="Is this readable?"; await submit();
+  await until(()=>!room.busy && room.messages.at(-1)?.id!==previous && room.messages.at(-1)?.who==="gpt","no answer about the text");
   const accepted=async text=>{
     const m=await request(text);
     await api("/api/threads/"+room.id+"/book-review",{changes:[m.proposals[0].id],accept:true,draft:room.draft_version});
@@ -43,7 +46,7 @@ await openText();
   check(!place().includes(" of ") && doc.querySelector(".fixed ins"),"single change shows a counter");
   await until(()=>room && !room.busy,"idle");
   // Leave two changes, decide the first, and expect the second.
-  $("book-right").click(); await settled(); $("book-release").click();
+  talkTo("gpt"); await settled(); $("book-release").click();
   doc.scrollTop=0; await tick();
   const third=await request("[[Combined|Joined]]");
   check($("book-count").textContent==="2","two changes again");
@@ -52,7 +55,7 @@ await openText();
   click(bar,"Discard");
   await until(()=>$("book-count").textContent==="1" && !bar.hidden && doc.querySelector(".fixed ins"),"did not continue with the next change");
   // Beside the text a decision does not need to close the chat.
-  if(splitView){ $("book-right").click(); checkSplit(); }
+  if(splitView){ talkTo("gpt"); checkSplit(); }
   click(bar,"Discard");
   await until(()=>$("book-count").hidden && bar.hidden,"last decision");
   if(splitView) await checkStaying();
@@ -65,6 +68,38 @@ if(splitView){ // The header stays, except in a slim window without the chat.
   await until(()=>shown($("book-tools"))!==slim && ($("book-strip").offsetWidth>0 && shown($("book-strip")))===slim,"header while reading on");
   doc.scrollTop-=40;
   await until(()=>shown($("book-tools")) && barsInPlace(),"header did not return");
+}
+if(!stacked){ // Written under the text, the author stays with the text. A change shows itself there, and the way to the chat says when an answer waits.
+  leaveChat(); await settled(); doc.scrollTop=0; await tick();
+  const show=$("chat-show"), entry=input.closest(".entry"), box=n=>n.getBoundingClientRect(), alone=()=>!$("scroll").offsetHeight && book.active();
+  const write=async text=>{ input.focus(); input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); await settled(); check(box(entry).height>=51+discSize-1 && $("send").offsetWidth,"no room to write "+box(entry).height); await submit(); };
+  const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
+  await write("Is this readable?");
+  check(alone() && !input.value && (document.activeElement===input)===splitView,"sending left the text, or the keyboard stayed "+document.activeElement.id);
+  await until(()=>!room.busy && show.classList.contains("news"),"the way to the chat does not tell of an answer"); await settled();
+  check(alone() && show.classList.contains("gpt") && show.title==="Show chat · new answer from GPT" && !reviewShown(),"an answer without a change "+show.title); checkReadingControls();
+  const last=room.messages.at(-1).id; show.click(); await settled(); await tick();
+  check($("scroll").offsetHeight && !show.classList.contains("news") && box($("message-"+last)).bottom<=box($("composer")).top+1,"the new answer is not in view");
+  leaveChat(); await settled(); check(!show.classList.contains("news"),"the dot stayed after reading");
+  await write("[[Combined|Joined]]"); await until(reviewShown,"the change did not show itself"); await tick(); await settled();
+  check(alone() && doc.querySelector(".fixed ins") && !show.classList.contains("news"),"the change did not open in the text"); checkReadingControls();
+  // Writing what should be different. A phone has no room for the review bar next to the keyboard, and a tap in the text only ends the writing.
+  input.focus(); await settled();
+  check(handsOn && !tablet ? !bar.offsetHeight : bar.offsetHeight && box(bar).bottom<=box(entry).top-7,"review bar while writing "+[bar.offsetHeight,box(bar).bottom,box(entry).top]);
+  if(handsOn && !splitView){
+    const p=doc.querySelectorAll(".book-para")[3], put={bubbles:true,cancelable:true,composed:true};
+    p.dispatchEvent(new PointerEvent("pointerdown",{...put,pointerType:"touch"})); p.click(); await settled();
+    check(document.activeElement!==input && reviewShown() && doc.querySelector(".fixed ins"),"a tap to end the writing put the change away"); checkReadingControls();
+  }
+  input.blur(); await settled();
+  // Reading on takes the message box away. The change under review stays.
+  if(narrow.matches && handsOn){
+    doc.style.paddingBottom="1500px"; await tick(); for(const y of [40,140,300]){ doc.scrollTop=y; await tick(); }
+    await until(()=>doc.closest(".room").classList.contains("bars-away"),"bars stayed"); await settled();
+    check(box(entry).top>=innerHeight-1 && box(bar).bottom<=innerHeight-7 && box(bar).bottom>innerHeight-40 && bar.contains(document.elementFromPoint(box(bar).left+60,box(bar).bottom-20)),"the review bar left with the message box "+[box(entry).top,box(bar).bottom,innerHeight]);
+    doc.style.paddingBottom=""; doc.scrollTop=0; await until(()=>!doc.closest(".room").classList.contains("bars-away"),"bars away at the top"); await settled();
+  }
+  await drop(); talkTo("gpt"); await settled(); leaveChat(); await settled();
 }
 if(stacked){ // While the chat is folded, a change shows itself in the text, and the arrow says when an answer waits.
   if(!beside()){ $("chat-rise").click(); await settled(); }
@@ -131,13 +166,15 @@ if(narrow.matches && !splitView){
     await tick();
   }
   await until(()=>shell.classList.contains("bars-away") && !shown($("book-tools")) && shown(strip),"header stayed while reading on");
-  check(strip.textContent.includes("¶") && $("book-left").offsetWidth && $("book-right").offsetWidth,"position strip or speakers missing");
+  check(strip.textContent.includes("¶") && input.closest(".entry").getBoundingClientRect().top>=innerHeight,"no position strip, or the message box stayed");
   doc.scrollTop-=40;
   await until(()=>!shell.classList.contains("bars-away") && shown($("book-tools")) && barsInPlace(),"header did not return");
   doc.scrollTop+=80;
   await until(()=>shown(strip),"header did not hide again");
   strip.click();
   await until(()=>shown($("book-tools")),"strip tap did not return the header");
+  const rests=what=>until(()=>!$("composer").getAnimations().length && aligned(input.closest(".entry").getBoundingClientRect().bottom,innerHeight-8),what);
+  await rests("strip tap did not return the message box");
   // The chat follows the finger from the left, where the arrow in the reader points. Stopping half way changes nothing.
   check($("chat-show").querySelector("use").getAttribute("href")==="#i-back" && $("chat-hide").querySelector("use").getAttribute("href")==="#i-forward","arrows between text and chat");
   const y=doc.scrollTop, point=x=>({clientX:x,clientY:300,identifier:1});
@@ -145,25 +182,33 @@ if(narrow.matches && !splitView){
     {touches:type==="touchend"?[]:[point(x)],changedTouches:[point(x)]}));
   const from=60;
   matchMedia=watch; // With the real movement from here on.
+  { // Out of a text that has the whole screen the message box rises. It does not appear all at once.
+    const low=()=>input.closest(".entry").getBoundingClientRect().top;
+    doc.scrollTop+=80; await until(()=>low()>=innerHeight,"the message box stayed while reading on");
+    touch(line,"touchstart",from); touch(line,"touchmove",from+30); touch(line,"touchmove",from+90);
+    check(watch("(prefers-reduced-motion: reduce)").matches || low()>innerHeight-boxHeight-8,"the message box appeared all at once "+low()); await rests("the message box did not rise with the chat");
+    await new Promise(r=>setTimeout(r,120)); touch(line,"touchend",from+90); await settled();
+    doc.scrollTop=y; await until(()=>!shell.classList.contains("bars-away"),"header did not return"); await rests("message box away after a half swipe");
+  }
   touch(line,"touchstart",from); touch(line,"touchmove",from+30); touch(line,"touchmove",from+90);
   check(shell.classList.contains("sliding") && aligned($("scroll").getBoundingClientRect().right,90) && doc.getBoundingClientRect().left>0 &&
     aligned($("composer").getBoundingClientRect().left,0) && shown(doc),"chat does not follow the finger");
   {
-    const pill=$("book-pill").getBoundingClientRect().width, full=input.closest(".entry").getBoundingClientRect().width;
+    const frame=input.closest(".entry").getBoundingClientRect(), full=51+discSize;
     const show=$("chat-show").getBoundingClientRect(), name=$("book-index").getBoundingClientRect(), header=$("title").closest("header").getBoundingClientRect();
     check(aligned(header.right,90) && show.width>=44 && name.left>=show.right-1,"headers overlap during a swipe "+[header.right,show.left,show.right,name.left]);
-    check(aligned(pill,discSize+6+(full-discSize-6)*90/shell.clientWidth),"message box does not follow the finger "+[pill,full]);
+    check(aligned(frame.height,boxHeight+(full-boxHeight)*90/shell.clientWidth) && aligned(frame.bottom,innerHeight-8) && aligned($("who").getBoundingClientRect().bottom,frame.bottom-8),"message box does not follow the finger "+[frame.height,boxHeight+(full-boxHeight)*90/shell.clientWidth,frame.bottom,innerHeight,$("who").getBoundingClientRect().bottom]);
   }
   await new Promise(r=>setTimeout(r,120));
   touch(line,"touchend",from+90);
   await settled();
-  check(!shell.classList.contains("discuss") && !input.offsetWidth &&
+  check(!shell.classList.contains("discuss") && !$("scroll").offsetHeight &&
     getComputedStyle(doc).transform==="none" && Math.abs(doc.scrollTop-y)<1,"cancelled swipe changed the reader");
   checkReadingControls();
   touch(line,"touchstart",from); touch(line,"touchmove",from+30); touch(line,"touchmove",innerWidth-40);
   await new Promise(r=>setTimeout(r,120));
   touch(line,"touchend",innerWidth-40); await settled();
-  check(shell.classList.contains("discuss") && input.offsetWidth && getComputedStyle($("scroll")).transform==="none","long swipe did not open the chat");
+  check(shell.classList.contains("discuss") && $("scroll").offsetHeight && getComputedStyle($("scroll")).transform==="none","long swipe did not open the chat");
   await swipeOn($("scroll"),-100);
   checkReadingControls();
 }
@@ -210,9 +255,10 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
       (!narrow.matches || Math.abs(innerWidth-(arrow.querySelector("svg").getBoundingClientRect().right-2)-tip)<1),"arrow placement");
     input.value="A line begun without the text"; arrow.click();
     await until(()=>book.active() && doc.querySelector(".book-para"),"arrow did not open the text");
-    check(!input.offsetWidth,"the arrow should show the text, not the chat");
+    check(!$("scroll").offsetHeight,"the arrow should show the text, not the chat");
     // One message box: what is typed stays, with the text or without it.
-    $("book-right").click(); await until(()=>input.offsetWidth,"chat not open");
+    check(input.offsetWidth && input.value==="A line begun without the text","the message did not come along to the text");
+    talkTo("gpt"); await until(()=>$("scroll").offsetHeight,"chat not open");
     check(input.value==="A line begun without the text" && !$("book-line").offsetHeight,"the message was lost on the way to the text");
     leaveReader();
     check(!book.active() && input.value==="A line begun without the text","the message was lost on the way back");

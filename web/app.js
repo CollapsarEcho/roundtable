@@ -85,7 +85,7 @@ for (const type of ["pointerdown","click","keydown"]) document.addEventListener(
 
 function placeFloats() {
   const room = document.querySelector(".room"), box = $("journal"), note = $("toast");
-  const split = room.classList.contains("apart"), low = room.classList.contains("chat-low"), apart = split && !low;
+  const split = room.classList.contains("apart"), apart = split && !room.classList.contains("chat-low");
   const placed = split || !narrow.matches, spot = !note.hidden && noticeSpot();
   const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
   const noticeAt = (left, right, foot) => {
@@ -105,8 +105,7 @@ function placeFloats() {
     top = bar.getBoundingClientRect().top;
     bottom = usingText ? book.foot() : $("composer").getBoundingClientRect().bottom;
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
-  } else if (low) foot = 12 + bottom - Math.min(...[$("chat-rise"),$("book-actions")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
-  else if (book.active()) foot = Math.max(76,$("book-actions").offsetHeight + 26);
+  } else if (book.active()) foot = 12 + bottom - Math.min(...[$("chat-rise"),$("book-actions"),$("composer")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
   else foot = $("composer").offsetHeight + 24;
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) {
     set(box,name,value);
@@ -2365,6 +2364,7 @@ async function sendFirstRead() {
     await book.firstRead(wish.trim());
     if (room?.id !== chat) return;
     if ($("text").value === wish) { $("text").value = ""; drafts.delete(chat); }
+    book.rest();
     firstRead = false;
     book.readHere();
     drawComposer(); grow();
@@ -2394,11 +2394,10 @@ function drawButtons() {
   const busy = !!room?.busy, words = $("text").value, typed = !!words.trim(), plain = busy || currentMode === "ask";
   const about = plain && !(firstRead && !busy) && book.about(); // Feedback, comments or a change that the message belongs to.
   const direct = ["feedback","comments"].includes(about), ready = typed || direct || firstRead && !busy;
-  const away = book.active() && !book.talking(); // Only the text is on screen. A running answer can still be stopped.
   $("stop").hidden = !busy; // Next to the arrow once there is something to add.
-  $("send").hidden = away || busy && !ready;
+  $("send").hidden = busy && !ready;
   $("send").classList.toggle("idle",!ready);
-  $("who").hidden = away || firstRead || !plain;
+  $("who").hidden = firstRead || !plain;
   if ($("who").hidden) unfold(false);
   const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(), who = to.length > 1 ? BOTH : to[0];
   $("send").dataset.agent = who;
@@ -2533,7 +2532,7 @@ async function send(event) {
   if (firstRead && room && !room.busy && !$("send").disabled) return sendFirstRead();
   const box = $("text");
   let text = box.value;
-  if (!room || $("send").disabled || !box.closest(".discuss") || !(text.trim() || currentMode === "ask" && ["feedback","comments"].includes(book.about()))) return;
+  if (!room || $("send").disabled || !(text.trim() || currentMode === "ask" && ["feedback","comments"].includes(book.about()))) return;
   const gone = text.match(/^\s*[/／](run|model|delegate)(?:\s|$)/i);
   if (gone) {
     $("send-error").textContent = retired[gone[1].toLowerCase()];
@@ -2576,6 +2575,7 @@ async function send(event) {
     done();
     drafts.delete(id);
     box.value = "";
+    book.rest();
     hideCommands();
     grow();
     stick = true;

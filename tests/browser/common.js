@@ -113,6 +113,8 @@ const stacked=splitView && innerHeight>innerWidth;
 // The chat folds down to its message box.
 const beside=()=>splitView && !!$("scroll").offsetHeight;
 const covering=()=>!splitView && !!$("scroll").offsetHeight;
+// Open the chat to ask one of them.
+const talkTo=who=>{ ask(who); if(!$("scroll").offsetHeight) $(stacked ? "chat-rise" : "chat-show").click(); };
 // On a phone the chat has the whole screen.
 const leaveChat=()=>{ if($("scroll").offsetHeight) $("chat-hide").click(); };
 const docTop=()=>doc.getBoundingClientRect().top+(narrow.matches && !beside() ? (tablet ? 68 : 55) : 0);
@@ -148,51 +150,37 @@ const barsInPlace=()=>{
     (!$("scroll").offsetHeight || aligned($("scroll").getBoundingClientRect().top,(beside() ? $("title").closest("header") : $("book-tools")).getBoundingClientRect().bottom)) &&
     (!beside() || innerWidth>innerHeight || cardInPlace());
 };
+// The message box stays at the foot of the text when the chat is away. On a phone it has one row until something is written.
 const checkReadingControls=()=>{
-  const left=$("book-left"),right=$("book-right"),bar=$("composer");
-  const a=left.getBoundingClientRect(),b=right.getBoundingClientRect(),paper=doc.getBoundingClientRect();
-  // The page slides in underneath the buttons. The buttons stay at the room edges.
-  const roomBox=doc.closest(".room").getBoundingClientRect();
-  check(!!input.offsetWidth===stacked && !!$("send").offsetWidth===stacked && document.activeElement!==input &&
-    (reviewShown() || !parseFloat(getComputedStyle(bar).borderTopWidth)) && barsInPlace() && readerFits(),
-    "unexpected reader layout "+[innerWidth,input.offsetWidth,$("send").offsetWidth,input.value,document.activeElement.id,
-      getComputedStyle(bar).borderTopWidth,barsInPlace(),readerFits()]);
-  if(splitView){ // One button in the header opens the chat, so no logos float over the text.
-    check(!left.offsetWidth && !right.offsetWidth && aligned(paper.bottom,innerHeight) && (stacked ? !$("book-card").offsetHeight : $("chat-show").offsetWidth>=44),"reader next to a hidden chat");
-    const bar=$("book-actions").getBoundingClientRect(), arrow=$("chat-rise").getBoundingClientRect();
-    check(!bar.width || !arrow.width || bar.bottom<=arrow.top,"the review bar covers the arrow "+[bar.bottom,arrow.top]);
-    check([...$("book-actions").querySelectorAll("button")].every(n=>{ const r=n.getBoundingClientRect();
-      return n.scrollWidth<=n.clientWidth+1 && r.left>=bar.left && r.right<=bar.right && r.bottom<=innerHeight && n.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); }),"review bar in the wide reader");
-    return;
-  }
-  if(reviewShown()){
-    check([left,right].every(n=>getComputedStyle(n).visibility==="hidden") && ($("book-actions").querySelector(".review-author")?.offsetHeight ?? 44)>=44,
-      "large logos crowd the review bar");
-  } else check([left,right].every(n=>{ const r=n.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
-    return [[-20,0],[20,0],[0,-20],[0,20]].every(([dx,dy])=>n.contains(document.elementFromPoint(x+dx,y+dy))); }) && aligned(a.top,b.top) &&
-    (tablet && narrow.matches ? aligned(a.left,Math.max(28,(innerWidth-860)/2)+8) && aligned(innerWidth-b.right,a.left) : a.left-roomBox.left<30 && roomBox.right-b.right<30) && innerHeight-a.bottom<60 &&
-    [left,right].every(node=>{
-      const box=node.getBoundingClientRect();
-      return node.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
-    }),"reading buttons not reachable "+[innerWidth,a.left,b.right,a.top,b.top,innerHeight,
-      ...[a,b].map(box=>document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.outerHTML.slice(0,70))]);
-  check(aligned(paper.bottom,innerHeight) && a.bottom<paper.bottom && a.top>paper.top,
-    "reading area must continue behind the floating buttons to the bottom");
-  if ($("book-actions").hidden && $("stop").hidden)
-    check(doc.contains(document.elementFromPoint((a.right+b.left)/2,a.top+a.height/2)),
-      "space between the floating buttons blocks the manuscript");
-  // The review bar replaces the two large logos.
-  const joinedBar=reviewShown();
-  let edge=joinedBar ? 0 : a.right;
+  const at=n=>n.getBoundingClientRect(), dock=$("composer"), frame=at(input.closest(".entry")), paper=at(doc), seat=at($("who")), arrow=$("stop").hidden ? $("send") : $("stop"), tip=at(arrow);
+  const sees=(n,dx=0,dy=0)=>{ const r=at(n); return n.contains(document.elementFromPoint(r.left+r.width/2+dx,r.top+r.height/2+dy)); };
+  check(!$("scroll").offsetHeight && (!narrow.matches || stacked || document.activeElement!==input) && barsInPlace() && readerFits(),
+    "unexpected reader layout "+[innerWidth,$("scroll").offsetHeight,document.activeElement.id,barsInPlace(),readerFits()]);
+  check(input.offsetWidth && [$("who"),arrow].every(n=>[[-14,0],[14,0],[0,-14],[0,14]].every(([x,y])=>sees(n,x,y))) && sees(input),"the message box cannot be reached under the text");
+  check(innerHeight-frame.bottom>=8 && innerHeight-frame.bottom<20 && aligned(seat.bottom,tip.bottom) && aligned(frame.bottom-seat.bottom,8) && seat.left-frame.left<10 && frame.right-tip.right<10 && seat.width===discSize,
+    "message box out of place "+[innerHeight-frame.bottom,frame.bottom-seat.bottom,seat.left-frame.left]);
+  const slim=narrow.matches && !stacked && !input.value;
+  check(slim ? aligned(frame.height,boxHeight) && at(input).left+parseFloat(getComputedStyle(input).paddingLeft)>=seat.right && at(input).right-parseFloat(getComputedStyle(input).paddingRight)<=tip.left : frame.height>boxHeight+20 && at(input).bottom<=seat.top,
+    "rows of the message box "+[slim,frame.height,at(input).bottom,seat.top]);
+  check(aligned(paper.bottom,innerHeight) && frame.left>=paper.left && frame.right<=paper.right,"the text does not run on under the message box");
+  if($("book-actions").hidden && !$("book-line").offsetHeight && !stacked) check(doc.contains(document.elementFromPoint(frame.left+frame.width/2,frame.top-14)),"something covers the text above the message box");
+  if(splitView) check(stacked ? !$("book-card").offsetHeight : $("chat-show").offsetWidth>=44,"no way back to the hidden chat");
+  if(!reviewShown()) return;
+  // The review bar stands on it, with a gap for the finger.
+  const bar=at($("book-actions")), over=stacked ? $("chat-rise") : input.closest(".entry");
+  check(at(over).top-bar.bottom>=(stacked ? 0 : 7) && bar.top>paper.top+100 && ($("book-actions").querySelector(".review-author")?.offsetHeight ?? 44)>=(narrow.matches || handsOn ? 44 : 32),"the review bar crowds the message box "+[bar.bottom,at(over).top]);
+  check([...$("book-actions").querySelectorAll("button")].filter(n=>n.offsetWidth).every(n=>{ const r=at(n); return n.scrollWidth<=n.clientWidth+1 && r.left>=bar.left && r.right<=bar.right && r.bottom<=bar.bottom && sees(n); }),"review bar in the reader");
+  let edge=0;
+  const lower=at($("book-actions").querySelector(".review-main"));
+  if(splitView) return;
   for(const button of $("book-actions").querySelectorAll(".review-nav button")){
     if(innerWidth<=350 && button.matches(".review-place") && !button.offsetWidth) continue;
-    const box=button.getBoundingClientRect(), frame=bar.getBoundingClientRect();
-    check(box.height>=44 && box.width>=40 && box.left>=frame.left && box.right<=frame.right && box.bottom<=innerHeight &&
-      box.bottom<=a.top+1,"review position row: "+button.textContent);
+    const box=at(button);
+    check(box.height>=44 && box.width>=40 && box.left>=bar.left && box.right<=bar.right && box.bottom<=lower.top+1,"review position row: "+button.textContent);
   }
   for(const button of $("book-actions").querySelectorAll(".review-main button")){
     const box=button.getBoundingClientRect();
-    check(joinedBar && box.left>=edge && box.right<=innerWidth &&
+    check(box.left>=edge && box.right<=innerWidth &&
       box.width>=44 && button.scrollWidth<=button.clientWidth+1 &&
       button.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)),
       "review control clipped or misplaced: "+[button.textContent,innerWidth,box.left,box.width,button.scrollWidth,button.clientWidth]);
@@ -223,7 +211,7 @@ const checkCompactBox=()=>{
 const checkCompactEntry=checkCompactBox;
 // Check end positions first. The transition has its own checks below.
 const watch=matchMedia;
-const settled=()=>until(()=>!["sliding","rising","sinking"].some(c=>doc.closest(".room").classList.contains(c)),"swipe did not settle");
+const settled=()=>until(()=>!["sliding","rising","sinking","parting","moving"].some(c=>doc.closest(".room").matches("."+c+",:has(.entry."+c+")")) && ![$("composer"),input.closest(".entry")].some(n=>n.getAnimations().length),"swipe did not settle");
 const swipeOn=async (pane,dx,dy=2)=>{
   const x=innerWidth/2;
   const touch=(type,clientX,clientY)=>{
@@ -341,14 +329,14 @@ const checkStaying=async()=>{
     $("chat-hide").click(); await settled();
     if(stacked) check(barsInPlace() && readerFits(),"the folded chat");
     else { const b=$("chat-show").getBoundingClientRect();
-      check(!input.offsetWidth && b.width>=40 && b.right<=$("book-index").getBoundingClientRect().left && !$("chat-hide").offsetWidth && readerFits() &&
+      check(!$("scroll").offsetHeight && input.offsetWidth && b.width>=40 && b.right<=$("book-index").getBoundingClientRect().left && !$("chat-hide").offsetWidth && readerFits() &&
         $("chat-show").contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),"no way back to the hidden chat"); }
     $(stacked ? "chat-rise" : "chat-show").click(); await settled(); stays("hiding and showing"); check($("chat-hide").title==="Hide chat" && !$("chat-show").offsetWidth,"toggle label");
     if(!shown) $("chat-hide").click();
     await settled();
     leaveReader(); await until(()=>!book.active(),"reader still open");
     await book.open(); await until(()=>book.active() && doc.querySelector(".book-para"),"reader not reopened");
-    check(!!$("scroll").offsetHeight===shown && !!input.offsetWidth===(shown || stacked),"split not remembered "+shown);
+    check(!!$("scroll").offsetHeight===shown && input.offsetWidth,"split not remembered "+shown);
   }
 };
 const leaveReader=()=>{ // As the author does it: close the pane, or use the menu of the chat's title.
@@ -397,10 +385,12 @@ const checkOutcome=(id,accepted)=>{
 const paraList=()=>doc.querySelectorAll(".book-para");
 const bar=$("book-actions");
 const request=async text=>{ // A request without comments. The answer holds one change.
-  if(!$("scroll").offsetHeight) $("book-right").click();
+  if(!$("scroll").offsetHeight) talkTo("gpt");
   await settled();
+  // The POST may finish before the new messages arrive. Do not reuse the previous suggestion.
+  const previous=room.messages.at(-1)?.id;
   input.value=text; await submit();
-  await until(()=>!room.busy && room.messages.at(-1).proposals && $("message-"+room.messages.at(-1).id),"no change for "+text);
+  await until(()=>!room.busy && room.messages.at(-1)?.id!==previous && room.messages.at(-1)?.proposals && $("message-"+room.messages.at(-1).id),"no change for "+text);
   await book.sync(true); // The reply can arrive a moment before its change. The bar can open at once then.
   return room.messages.at(-1);
 };

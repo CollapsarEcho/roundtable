@@ -163,12 +163,12 @@ check(readerFits() && doc.clientHeight>200 && firstPara.textContent.includes("sm
 for(const node of [$("book-tools"),$("book-strip")]) node.style.transition="none";
 if(splitView){ // The first /revise opens the reader next to the chat, with nothing chosen.
   check(beside() && !doc.querySelector(".fixed") && !$("book-context").children.length && $("title").offsetWidth,"reader did not open next to the chat");
-  $("chat-hide").click(); await until(()=>!["sliding","sinking"].some(c=>doc.closest(".room").classList.contains(c)),"chat did not leave");
+  $("chat-hide").click(); await settled();
 }
 checkReadingControls();
 const startScroll=doc.scrollTop;
 doc.scrollTop=doc.scrollHeight;
-check(paragraphs.at(-1).getBoundingClientRect().bottom<(splitView ? innerHeight : $("book-left").getBoundingClientRect().top),
+check(paragraphs.at(-1).getBoundingClientRect().bottom<input.closest(".entry").getBoundingClientRect().top,
   "last paragraph cannot scroll clear of floating controls");
 doc.scrollTop=startScroll;
 matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
@@ -244,7 +244,7 @@ if(sheet.matches) {
   input.dispatchEvent(new Event("input"));
   leaveChat();
   checkReadingControls();
-  $("book-right").click();
+  talkTo("gpt");
   const typeNote=text=>{
     input.value=text;
     input.dispatchEvent(new Event("input"));
@@ -255,7 +255,7 @@ if(sheet.matches) {
     const icon=$("who"), send=$("send"), seat=rect(icon), box=rect(input.closest(".entry"));
     check(barsInPlace() && !$("book-context").children.length && rect(input).left-box.left<4 && rect(input).bottom<=seat.top,
       "wrong controls in the "+name+" composer");
-    check(seat.width===discSize && seat.height===discSize && !$("book-left").offsetWidth && !$("book-right").offsetWidth &&
+    check(seat.width===discSize && seat.height===discSize &&
       seat.left-box.left<10 && box.right-rect(send.querySelector("svg")).right<10 && send.classList.contains("idle")===!typing &&
       icon.classList.contains(who) && icon.querySelector("svg") && input.placeholder.includes(name) &&
       send.getAttribute("aria-label")==="Send to "+name && send.dataset.agent===who && send.querySelector("svg"),
@@ -322,7 +322,7 @@ if(sheet.matches) {
   checkChatSpeaker("gpt");
   leaveChat();
   checkReadingControls();
-  $("book-left").click();
+  talkTo(PARTNER);
   checkChatSpeaker(PARTNER);
   await swipeOn($("scroll"),-100);
   checkReadingControls();
@@ -336,7 +336,7 @@ if(sheet.matches) {
   leaveChat();
   checkReadingControls();
   check(input.value==="Keep these notes","returning to the text lost the note");
-  $("book-right").click();
+  talkTo("gpt");
   typeNote("");
   check($("send").classList.contains("idle"),"clearing a note left the arrow ready");
   checkCompactEntry();
@@ -385,52 +385,48 @@ await tick();
 await tick();
 await tick();
 check(!modal.open && $("book-index").textContent.includes("Brief section") && tiny.getBoundingClientRect().top>docTop() && book.section().length,"the contents led elsewhere "+$("book-index").textContent);
-if(!reduced && !splitView){
-  // The logos never change size. The chosen one carries the message box to its place and back.
+if(!reduced && !stacked){
+  // One message box for both. Its lower edge, logo and arrow stay where they are while the pages change. Side by side it
+  // travels from its old place to the new one.
   matchMedia=watch;
-  const box=n=>n.getBoundingClientRect(), pill=$("book-pill"), frame=input.closest(".entry");
-  const same=(a,b,what)=>check(["left","top","width","height"].every(k=>Math.abs(a[k]-b[k])<1.5),
-    what+" "+JSON.stringify([a,b]));
-  const raf=requestAnimationFrame;
+  leaveChat(); await settled();
+  const box=n=>n.getBoundingClientRect(), frame=input.closest(".entry"), time=splitView ? 300 : 1000, raf=requestAnimationFrame;
+  const same=(a,b,what,sides=["left","top","width","height"])=>check(sides.every(k=>Math.abs(a[k]-b[k])<1.5),what+" "+JSON.stringify([a,b]));
   const at=p=>{
-    const moves=document.getAnimations().filter(m=>m.effect.getTiming().duration===1000);
+    const moves=document.getAnimations().filter(m=>m.effect.getTiming().duration===time);
     check(moves.length>5,"no transition");
-    moves.forEach(m=>m.currentTime=p*1000);
+    moves.forEach(m=>{ m.pause(); m.currentTime=p*time; });
   };
-  for(const [side,who] of [["book-right","gpt"],["book-left",PARTNER]]){
-    const seat=$(side), logo=()=>seat.querySelector(".face"), start=box(logo());
-    const disc=discSize;
-    check(aligned(start.width,disc) && aligned(start.height,disc),"reader logo size");
-    requestAnimationFrame=()=>0; // Hold the movement still.
-    seat.click();
-    at(0);
-    same(box(logo()),start,"logo jumped when the chat opened");
-    same(box(pill),{left:start.left-3,top:start.top-3,width:disc+6,height:disc+6},"message box did not start as the logo rim");
-    at(.5);
-    check(aligned(box(logo()).width,disc) && box(pill).width>disc+6 && box(pill).width<box(frame).width &&
-      box(pill).left<=box(logo()).left && box(pill).right>=box(logo()).right,"message box does not follow the logo "+[who,box(pill).width,box(pill).right,box(logo()).right]);
-    at(1);
-    same(box(logo()),box($("who")),"logo jumped into the message box");
-    same(box(pill),box(frame),"message box jumped into place");
-    requestAnimationFrame=raf;
-    leaveChat(); // Interrupting finishes the first change.
-    requestAnimationFrame=()=>0;
-    at(0);
-    same(box(logo()),start,"logo did not return to its place");
-    requestAnimationFrame=raf;
-    seat.click();
-    await settled();
-    check(!document.getAnimations().some(m=>m.effect.getTiming().duration===1000) && !$("book-left").offsetWidth &&
-      $("who").classList.contains(who) && getComputedStyle(frame).opacity==="1","transition did not finish");
-    leaveChat();
-    await settled();
-    same(box(logo()),start,"logo moved after returning");
-  }
+  const words=()=>{ const r=box(input), css=getComputedStyle(input); return r.left+parseFloat(css.paddingLeft); };
+  const go=(on,p)=>{ requestAnimationFrame=()=>0; $(on ? "chat-show" : "chat-hide").click(); at(p); }; // Held still.
+  const end=async on=>{ requestAnimationFrame=raf; $(on ? "chat-hide" : "chat-show").click(); await settled(); $(on ? "chat-show" : "chat-hide").click(); await settled(); }; // Interrupting finishes the first change.
+  const under=[box(frame),box($("who")),box($("send")),words()];
+  go(true,0);
+  same(box(frame),under[0],"the message box jumped when the chat opened"); same(box($("who")),under[1],"the logo jumped"); check(Math.abs(words()-under[3])<1.5,"its words jumped "+[words(),under[3]]);
+  at(.5);
+  const half=box(frame);
+  if(!splitView){
+    check(aligned(half.bottom,under[0].bottom) && half.height>under[0].height && half.height<51+discSize,"the message box does not grow from its upper edge "+half.height);
+    same(box($("who")),under[1],"the logo moved"); same(box($("send")),under[2],"the arrow moved");
+  } else check(half.left<under[0].left && half.width<under[0].width,"the message box does not travel "+[half.left,half.width]);
+  await end(true);
+  const next=[box(frame),box($("who")),words()];
+  check($("scroll").offsetHeight && !document.getAnimations().some(m=>m.effect.getTiming().duration===time),"transition did not finish");
+  go(false,splitView ? 0 : 1); // On a phone one movement runs forwards and backwards.
+  same(box(frame),next[0],"the message box jumped when the chat left"); same(box($("who")),next[1],"the logo jumped on the way back"); check(Math.abs(words()-next[2])<1.5,"its words jumped on the way back "+[words(),next[2]]);
+  if(splitView) check(Math.abs(box($("scroll")).left-box(document.querySelector(".room")).left)<1.5 && $("scroll").offsetHeight,"the leaving chat jumped");
+  await end(false);
+  same(box(frame),under[0],"the message box did not return to its place");
+  // Writing opens the second row, and an empty box closes it again. In a wide window the cursor goes along with the box.
+  input.focus(); await settled();
+  check(box(frame).height>=51+discSize-1 && aligned(box(frame).bottom,under[0].bottom) && box(input).bottom<=box($("who")).top,"no second row for writing "+box(frame).height);
+  if(splitView){ book.talk(); await settled(); check(document.activeElement===input,"the cursor stayed behind"); $("chat-hide").click(); await settled(); check(document.activeElement===input,"the cursor stayed in the chat"); }
+  input.blur(); await settled(); same(box(frame),under[0],"the second row stayed");
   matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
 }
 doc.scrollTop=0;
 await tick();
-$("book-left").click();
+talkTo(PARTNER);
 check($("who").classList.contains(PARTNER) && $("scroll").clientHeight>100,"reader chat");
 checkCompactEntry();
 check(barsInPlace(),"the header moved when opening the chat");

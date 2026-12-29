@@ -65,7 +65,7 @@ const checkComments=async paras=>{
   check(room.comments[1].parts.length===2 && marks().length===3,"one comment on two paragraphs "+marks().length);
   await write("Why is this here?",words(P[4],"Background 3"));
   await write("One too many",words(P[5],"Background 4"));
-  if(splitView) $("chat-show").click(); else $("book-right").click();
+  talkTo("gpt");
   await settled();
   const seat=$("who"), arrow=$("send"), entry=input.closest(".entry");
   check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
@@ -172,7 +172,8 @@ const checkComments=async paras=>{
     doc.scrollTop=doc.scrollHeight; await rests();
     if(rect(P[3]).bottom<rect(doc).top){ check(at()==="2 of 2 places","scrolling lost the place "+at()); up.click(); await tick(); check(at()==="2 of 2 places" && seen(P[3]),"up passes over the last place "+at()); }
     doc.scrollTop=doc.scrollHeight; await rests(); doc.scrollTop=0; await rests(); check(at()==="1 of 2 places","the number does not follow the text "+at());
-    down.click(); await tick(); click(bar,"Preview"); await tick(); const kept=bar.querySelector(".review-places small").textContent; click(bar,"Changes"); await tick();
+    const covered=rect(P[2]).top>=rect(bar).top; down.click(); await tick(); if(covered){ check(at()==="1 of 2 places" && seen(P[2]),"a place behind the review bar was passed over "+at()); down.click(); await tick(); }
+    click(bar,"Preview"); await tick(); const kept=bar.querySelector(".review-places small").textContent; click(bar,"Changes"); await tick();
     check(kept==="2 of 2 places" && bar.querySelector(".review-places small").textContent===kept,"the views show different places "+kept);
     bar.querySelectorAll(".review-places .review-step")[0].click(); await tick();
     asked().click(); await tick(); check(seen(P[2]) && bar.querySelector(".review-places small").textContent==="1 of 2 places","the comment does not lead to its place"); }
@@ -189,7 +190,7 @@ const checkComments=async paras=>{
   }
   // A comment whose words are gone stays and says so.
   { const real=room.comments; room.comments=[...real,{...real[0],id:"0123456789ab",state:"open",text:"On old words",parts:[{key:real[0].parts[0].key,span:[0,9],text:"Gone from the text"}]}];
-    if(!$("scroll").offsetHeight) $("book-right").click(); await settled(); notes.click(); await tick();
+    if(!$("scroll").offsetHeight) talkTo("gpt"); await settled(); notes.click(); await tick();
     const old=rows().find(l=>l.textContent.includes("On old words"));
     check(old?.querySelector("em")?.textContent==="The marked text has changed" && rows().filter(l=>l.textContent.includes("has changed")).length===1,"no word about the changed text "+rows().map(l=>l.textContent));
     room.comments=real; notes.click(); book.comments.draw(); }
@@ -221,28 +222,28 @@ const checkComments=async paras=>{
     $("book-menu").click(); await tick(); check(entry().textContent.includes("1 of 2 places") && fits(),"Drafts does not count the part "+entry().textContent);
     click(entry(),"Undo"); await until(()=>!modal.open && bar.querySelector(".review-scope") && asked().textContent==="Join these two" && room.comments.length===2 && at()?.endsWith("of 2 places"),"the parts do not wait again "+bar.textContent);
     every(bar,"Accept"); await until(()=>room.comments.length===1 && P[2].textContent===words[0],"not accepted the third time"); await tick(); }
-  if(bar.hidden){ if(!$("scroll").offsetHeight) $("book-right").click(); await settled(); click(answers()[0],"View changes"); await settled(); }
+  if(bar.hidden){ if(!$("scroll").offsetHeight) talkTo("gpt"); await settled(); click(answers()[0],"View changes"); await settled(); }
   click(bar,"Discard"); await until(()=>bar.hidden,"not discarded");
   check(room.comments.find(c=>c.text==="Make it shorter").state==="open" && P[1].textContent.startsWith("Background 0") && marks().length===1,"the comment is not open again");
-  if(!$("scroll").offsetHeight) $("book-right").click();
+  if(!$("scroll").offsetHeight) talkTo("gpt");
   await settled();
   check(answers().map(l=>l.querySelector(".view-changes").textContent).join()==="Discarded,Accepted" && !reply.querySelector(".accept-all"),"outcomes in the chat "+answers().map(l=>l.textContent));
   // Comments written while a model works can be sent at once. All changes come together, after the last answer.
-  { const chatOn=async()=>{ if(!$("scroll").offsetHeight){ (splitView ? $(stacked ? "chat-rise" : "chat-show") : $("book-right")).click(); await settled(); } }, textOn=async()=>{ if(!splitView && $("scroll").offsetHeight){ $("chat-hide").click(); await settled(); } };
+  { const chatOn=async()=>{ if(!$("scroll").offsetHeight){ talkTo("gpt"); await settled(); } }, textOn=async()=>{ if(!splitView && $("scroll").offsetHeight){ $("chat-hide").click(); await settled(); } };
     const onward=()=>api("/api/test-onward",{}), about=text=>[...list.querySelectorAll("li")].find(l=>l.textContent.includes(text))?.querySelector("em")?.textContent, find=text=>room.comments.find(c=>c.text===text), notesOf=async f=>{ if(list.hidden) notes.click(); await tick(); const found=f(); book.comments.fold(); return found; };
     await chatOn(); await notesOf(()=>list.querySelector(".tick").click()); check(arrow.classList.contains("idle"),"the first comment stays for later");
     await textOn(); await write("Set 4",words(P[5],"Background 4")); await chatOn();
     check(notes.textContent==="1 of 2 comments" && !arrow.classList.contains("idle"),"one comment to send "+notes.textContent); const said=room.messages.length; await submit();
     await until(()=>room.busy && find("Set 4").state==="sent" && $("stop").offsetWidth && !arrow.offsetWidth,"no answer runs");
     await textOn(); await write("Set 5",words(P[6],"Background 5")); await write("Set 6",words(P[7],"Background 6")); await chatOn();
-    check(room.busy && !notes.classList.contains("off") && notes.textContent==="2 of 3 comments" && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)" && arrow.title==="Send next" && [$("stop"),arrow].every(b=>b.offsetWidth && b.contains(document.elementFromPoint(rect(b).left+rect(b).width/2,rect(b).top+rect(b).height/2))) && rect(arrow).left-rect($("stop")).right===12 && rect(seat).right<rect($("stop")).left && readerFits(),"new comments cannot be sent during an answer "+[notes.textContent,input.placeholder,arrow.title]);
+    check(room.busy && !notes.classList.contains("off") && notes.textContent==="2 of 3 comments" && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)" && arrow.title==="Send next" && [$("stop"),arrow].every(b=>b.offsetWidth && b.contains(document.elementFromPoint(rect(b).left+rect(b).width/2,rect(b).top+rect(b).height/2))) && rect(arrow).left-rect($("stop")).right===12 && rect(seat).right<rect($("stop")).left && readerFits(),"new comments cannot be sent during an answer "+[notes.textContent,input.placeholder,arrow.title,readerFits(),$("stop").offsetWidth,arrow.offsetWidth,rect(arrow).left-rect($("stop")).right,rect(seat).right,rect($("stop")).left,...[$("stop"),arrow].map(b=>document.elementFromPoint(rect(b).left+rect(b).width/2,rect(b).top+rect(b).height/2)?.outerHTML.slice(0,80))]);
     await submit(); await until(()=>find("Set 5").queued && find("Set 6").queued && !arrow.offsetWidth && $("stop").offsetWidth,"the comments are not next in line "+$("send-error").textContent);
     check(room.messages.length===said+2 && room.messages.at(-1).comments.length===2 && !$("send-error").textContent && notes.textContent==="1 comment","what was sent "+notes.textContent);
     check((await notesOf(()=>[about("Set 4"),about("Set 5"),list.querySelectorAll(".drop").length])).join()==="Being answered,Next in line,1","where the comments stand");
     await onward(); await until(()=>room.messages.at(-1).batch && find("Set 4").held,"no first answer"); await tick(); await tick();
     const cards=()=>room.messages.filter(m=>m.batch).map(m=>$("message-"+m.id));
     check(room.busy && cards().length===1 && !cards()[0].querySelector(".view-changes,.answers") && cards()[0].querySelector(".with-others").textContent==="Waits for the others" && cards()[0].querySelector(".foot").scrollWidth<=cards()[0].querySelector(".foot").clientWidth+1,"the first change is offered on its own "+cards()[0].textContent);
-    check($("book-count").hidden && bar.hidden && P[5].textContent.startsWith("Background 4") && !doc.querySelector(".show-diff") && !$("chat-rise").className,"the first change came up before the others");
+    check($("book-count").hidden && bar.hidden && P[5].textContent.startsWith("Background 4") && !doc.querySelector(".show-diff") && !document.querySelector("#chat-rise.news,#chat-show.news"),"the first change came up before the others");
     check((await notesOf(()=>[about("Set 4"),about("Set 5")])).join()==="Change ready. Comes with the others,Being answered","where the comments stand after the first answer");
     $("book-menu").click(); await tick(); check(!pages.querySelector('[data-draft="Pending"]') && ![...pages.querySelectorAll(".draft-entry")].some(n=>n.textContent.includes("Set 4")),"Drafts shows a change that waits for others"); $("journal-close").click();
     await onward(); await until(()=>!room.busy && cards().length===2 && !$("book-count").hidden,"no second answer"); await chatOn(); await tick();
