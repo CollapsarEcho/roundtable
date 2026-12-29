@@ -1088,18 +1088,20 @@ class Room:
             message["feedback"], note = source["text"], note or "Revise the text using this feedback."
         if not chosen and not note:
             raise UserError("Write something first")
-        edits = bool(chosen or body.get("change") or body.get("feedback"))
-        if edits and (len(targets) != 1 or mode != "ask"):
+        writes = bool(body.get("change") or body.get("feedback"))
+        if (chosen or writes) and mode != "ask" or writes and len(targets) != 1:
             raise UserError("Choose one of them to change the text.")
         reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note),
                                  attach=not all(self.app.agents[a].reads_files for a in targets))
-        reading, note = reply.pop("extra"), passage.check_text(note or "Please address these comments.")
-        if self.busy and not edits:
+        reading, note = reply.pop("extra"), passage.check_text(
+            note or ("Please give your feedback on these comments." if len(targets) > 1 else "Please address these comments."))
+        if self.busy and not (chosen or writes):
             return self.send(note, mode, targets, 1, quote=quote, seen=body["seen"])
-        if len(targets) > 1 or mode != "ask":  # They discuss the text. One of them can change it afterwards.
-            return self.send(note, mode, targets, body.get("rounds", 1), quote=quote, seen=body["seen"], reading=reading)
-        if not body.get("text"):
+        if not str(body.get("text") or "").strip():
             reply["bare"] = bool(chosen or source)  # The chat shows only the comments, or the reply to use.
+        if len(targets) > 1 or mode != "ask":  # They discuss the text or the comments. One of them can change it afterwards.
+            about = {k: reply[k] for k in ("comments", "bare") if reply.get(k)}
+            return self.send(note, mode, targets, body.get("rounds", 1), reply=about, quote=quote, seen=body.get("seen"), reading=reading)
         if source:
             reply["uses"] = source["id"]
         self.send(note, "ask", targets, 1, reply={k: v for k, v in reply.items() if v is not False}, quote=quote, reading=reading)
@@ -1331,7 +1333,7 @@ class Room:
 
     # -- Workflow
     def _answer(self, who, upto, reading, reply):
-        """One of them can also change an open manuscript. Two answer independently and only discuss it."""
+        """One of them can also change an open manuscript. Two answer independently and only discuss it, or the comments."""
         if reading and len(who) == 1 and reply.get("writing"):
             self._round(who, "rewrite", upto=upto, reading=reading, **reply)
         else:
@@ -1406,8 +1408,8 @@ class Room:
         if start is None:
             start = messages.index(source) + 1
         for i, m in enumerate(messages[start:], start):
-            if m.get("writing") and (m.get("comments") or m.get("follows") or m["writing"] == "readback"
-                                     or any(a.get("proposals") for a in messages[i+1:i+2])):
+            if m.get("comments") or m.get("writing") and (m.get("follows") or m["writing"] == "readback"
+                                                          or any(a.get("proposals") for a in messages[i+1:i+2])):
                 continue
             if m.get("report_for"):
                 if not source.get("base_plan") or source["base_plan"] == m["report_for"]:
@@ -1772,7 +1774,8 @@ class Room:
                 folder = os.path.realpath(self.table(reading["pages"]))
                 readable.append(folder)
             extra = "\n\n".join(filter(None, [comments.material(reading, folder), extra]))
-            work = comments.task(reading, folder) if stage == "rewrite" else None
+            work = (comments.task(reading, folder) if stage == "rewrite" else STAGES[stage].format(other=NAMES[other(agent, self.app.seats)])
+                    + "\n\n" + comments.views(reading, folder) if stage == "paired_answer" and reading["listed"] else None)
 
         for attempt in (1, 2):
             with self.lock:

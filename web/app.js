@@ -648,7 +648,7 @@ function receive(event, landing = false, how) {
     if (fresh) {
       stick = true;
       currentMode = "ask";
-      asked = lastAsked();
+      asked = "gpt";
       hideCommands();
       showModels(false);
     }
@@ -1582,8 +1582,9 @@ function quoteSnippet(m, use = false) {
 }
 
 /* What the next message goes with stands above the box as capsules. The purple ones go with it, the grey ones wait.
-   One message at a time, either to reply to or to use as feedback. Feedback goes alone: comments and a change under
-   review wait, and so does feedback during a turn, a first read, a plan or a debate, or while the text is closed. */
+   One message at a time, either to reply to or to use as feedback. Feedback takes along the comments that it answers.
+   Other comments and a change under review wait, and so does feedback during a turn, a first read, a plan or a debate,
+   or while the text is closed. */
 function attachedQuote() {
   const quote = room && quotes.get(room.id);
   return quote && (!quote.use || book.active()) ? quote : null;
@@ -1974,28 +1975,20 @@ function changes(before, after, format = prose) {
 
 // What the next message starts: an answer, a plan or a debate. The manuscript can be open during all of them.
 let currentMode = "ask";
-// Who answers: one of them or both. Each chat remembers it.
+// Who answers: one of them or both. A chat always opens with GPT.
 const BOTH = "both", everyone = ["__partner__","gpt"];
 let asked = "gpt";
 // A first read takes the section alone. Its capsule stands above the message box, and words already typed wait.
 let firstRead = false;
 const book = makeReader();
 
-function lastAsked() {
-  try {
-    const kept = localStorage.getItem("asked-" + room.id) || JSON.parse(localStorage.getItem("reading-" + room.id))?.lastAgent;
-    return [BOTH,...everyone].includes(kept) ? kept : "gpt";
-  } catch { return "gpt"; }
-}
-
 function ask(who) {
   asked = who;
-  try { localStorage.setItem("asked-" + room.id,who); } catch {}
   drawComposer();
 }
 
-// The button at the left of the lower row shows who gets the message. It unfolds into one switch for each of them.
-// Several can discuss, but only one writes a change.
+// The button at the left of the lower row shows who gets the message. It unfolds into the choices, and one tap picks:
+// both together, or one of them. Both can discuss, but only one writes a change, so then there are two choices.
 const crowd = who => who === BOTH ? "both" : NAMES[who];
 const seatFace = who => who === BOTH ? [...everyone.flatMap(seat => [...face(seat).childNodes])] : [...face(who).childNodes];
 let seated;
@@ -2004,6 +1997,7 @@ function drawWho(who, change) {
   if (seated !== !!change) unfold(false);
   seated = !!change;
   if (button.dataset.seat !== who) {
+    unfold(false);
     button.dataset.seat = who;
     button.className = "face " + who;
     button.replaceChildren(...seatFace(who));
@@ -2011,12 +2005,8 @@ function drawWho(who, change) {
   button.dataset.change = change ? "yes" : "";
   button.title = label + (change ? ". Change who writes" : ". Change who answers");
   button.setAttribute("aria-label",button.title);
-  drawSwitches();
 }
-function drawSwitches() {
-  for (const row of document.querySelectorAll("#who-strip button")) row.setAttribute("aria-checked",String([BOTH,row.dataset.seat].includes($("who").dataset.seat)));
-}
-let unfolded = 0, called = false; // Called with an @. Then the keys in the message box work the switches.
+let unfolded = 0, called = false; // Called with an @. Then the keys in the message box move through the choices.
 function unfold(open) {
   $("who-strip")?.remove();
   called = false;
@@ -2025,15 +2015,15 @@ function unfold(open) {
   logo.setAttribute("aria-expanded",String(open));
   if (!open) return;
   unfolded = performance.now();
-  logo.before(el("div",{id:"who-strip",role:change ? "radiogroup" : "group","aria-label":change ? "Who writes" : "Who answers"},...everyone.map(who =>
-    el("button",{type:"button",id:"seat-" + who,role:change ? "radio" : "checkbox",class:who,"data-seat":who,title:NAMES[who],"aria-label":NAMES[who],onclick:event => {
+  logo.before(el("div",{id:"who-strip",role:"radiogroup","aria-label":change ? "Who writes" : "Who answers"},...(change ? everyone : [BOTH,...everyone]).map(who => {
+    const name = who === BOTH ? "Both" : NAMES[who];
+    return el("button",{type:"button",id:"seat-" + who,role:"radio",class:who,"data-seat":who,"aria-checked":String(who === logo.dataset.seat),title:name,"aria-label":name,onclick:event => {
       if (event.detail && performance.now()-unfolded < 300) return; // The second half of a double tap on the logo.
       dropSign();
-      const now = logo.dataset.seat;
-      if (now === who) return fold(); // Somebody always answers. A tap on the only one closes the switches.
-      if (change) book.setWriter(who); else ask(now === BOTH ? everyone.find(seat => seat !== who) : BOTH);
-    }},face(who),icon("check")))));
-  drawSwitches();
+      fold();
+      if (change) book.setWriter(who); else ask(who);
+    }},el("span",{class:"face","aria-hidden":"true"},...seatFace(who)));
+  })));
 }
 function fold() {
   const inside = $("who-strip")?.contains(document.activeElement);
@@ -2042,20 +2032,27 @@ function fold() {
 }
 $("who").onclick = event => {
   unfold(!$("who-strip"));
-  if (!event.detail) $("who-strip")?.firstElementChild.focus({preventScroll:true}); // Opened with the keyboard.
+  if (!event.detail) $("who-strip")?.querySelector("[aria-checked=true]").focus({preventScroll:true}); // Opened with the keyboard.
 };
 document.addEventListener("pointerdown",event => {
   if ($("who-strip") && !event.target.closest("#who-strip, #who")) unfold(false);
 });
-document.addEventListener("keydown",event => { if (event.key === "Escape") fold(); });
-// An @ in the message calls the switches. It only stays as a character when somebody writes on. The mark starts on the
-// one who does not answer yet.
+document.addEventListener("keydown",event => {
+  if (event.key === "Escape") return fold();
+  const row = document.activeElement?.closest("#who-strip button");
+  if (!row || !["ArrowUp","ArrowDown"].includes(event.key)) return;
+  event.preventDefault();
+  beside(row,event.key).focus({preventScroll:true});
+});
+const beside = (row, key) => key === "ArrowUp" ? row.previousElementSibling || row.parentElement.lastElementChild : row.nextElementSibling || row.parentElement.firstElementChild;
+// An @ in the message calls the choices. It only stays as a character when somebody writes on. The mark starts on the
+// other one, so @ and Enter change over.
 const signed = () => { const box = $("text"), at = box.selectionStart; return at === box.selectionEnd && /(?:^|[^\w@＠])[@＠]$/.test(box.value.slice(0,at)); };
-function callSwitches() {
+function callChoices() {
   if ($("who").hidden || !signed()) return;
   unfold(true);
   called = true;
-  mark(document.querySelector("#who-strip [aria-checked=false]") || $("who-strip").firstElementChild);
+  mark($("seat-" + everyone.find(who => who !== $("who").dataset.seat)));
 }
 function mark(row) {
   for (const each of $("who-strip").children) each.classList.toggle("marked",each === row);
@@ -2067,10 +2064,10 @@ function dropSign() {
   box.setRangeText("",at - 1,at,"end");
   grow();
 }
-function switchKey(event) {
+function choiceKey(event) {
   if (!called || event.isComposing || event.keyCode === 229) return false;
   const row = document.querySelector("#who-strip .marked");
-  if (["ArrowUp","ArrowDown"].includes(event.key)) mark(row.nextElementSibling || row.previousElementSibling);
+  if (["ArrowUp","ArrowDown"].includes(event.key)) mark(beside(row,event.key));
   else if (event.key === "Enter" && !event.shiftKey || event.key === "Tab") row.click();
   else if (event.key === "Escape") { dropSign(); unfold(false); }
   else return false;
@@ -2156,19 +2153,19 @@ function drawButtons() {
   const to = firstRead ? [book.firstReader()] : !plain ? everyone : recipients(), who = to.length > 1 ? BOTH : to[0];
   $("send").dataset.agent = who;
   $("send").title = busy ? "Interject" : { debate: "Start debate", plan: "Draft plan" }[currentMode] ||
-    (firstRead ? "First read by " : "Send to ") + crowd(who);
+    (firstRead ? "First read by " : about === "comments" && who === BOTH ? "Ask for feedback from " : "Send to ") + crowd(who);
   $("send").setAttribute("aria-label",$("send").title);
   $("text").placeholder = busy ? "Add a message" : currentMode === "debate" ? "What should they debate?" :
-    currentMode === "plan" ? "What should the plan cover?" : direct ? "Note for " + crowd(who) + " (optional)" :
+    currentMode === "plan" ? "What should the plan cover?" : direct ? (who === BOTH ? "Feedback from both · note optional" : "Note for " + NAMES[who] + " (optional)") :
     about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
     (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + " · / for commands";
-  if (!$("who").hidden) drawWho(who,about);
+  if (!$("who").hidden) drawWho(who,about && about !== "comments");
 }
 
-// Several can discuss, but one of them writes a change.
+// Both can discuss, also comments. Feedback to use and a change under review go to the one who writes.
 function recipients() {
   const to = asked === BOTH ? everyone : [asked];
-  return to.length > 1 && !room?.busy && book.about() ? [book.writer()] : to;
+  return to.length > 1 && !room?.busy && ["feedback","change"].includes(book.about()) ? [book.writer()] : to;
 }
 
 function grow() {
@@ -2496,12 +2493,12 @@ document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
   unfold(false);
-  grow(); drawCommands(); callSwitches();
+  grow(); drawCommands(); callChoices();
 });
 $("text").addEventListener("click", () => drawCommands());
 $("text").addEventListener("blur", hideCommands);
 $("text").addEventListener("keydown", (event) => {
-  if (commandKey(event) || switchKey(event)) return;
+  if (commandKey(event) || choiceKey(event)) return;
   if (event.key === "Escape" && !event.isComposing) { // The manuscript stays open.
     if (currentMode !== "ask") activateCommand("chat");
     else if (attachedQuote()) setQuote(null);

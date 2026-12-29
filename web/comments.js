@@ -3,7 +3,7 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, release, ready, call, redraw, split, still} = reader;
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
@@ -14,9 +14,31 @@ function makeComments(reader) {
   // A change that no longer fits, or that somebody took back, leaves its comment open.
   const state = c => c.state !== "changed" ? c.state : change(c.change) ? "changed" : "open";
   const unsent = () => all().filter(c => state(c) === "open");
-  const wanted = c => choices.get(c.id) ?? true;
-  const attached = () => aside() || room.busy ? [] : // They wait for the running answer.
-     inOrder(unsent().filter(wanted));
+  const attached = () => room.busy ? [] : inOrder(unsent().filter(going())); // They wait for the running answer.
+  // Which comments go with the next message. Feedback takes those along that it answers. Once both have given their
+  // feedback on a comment, it waits until the author picks one of the two, or ticks it again.
+  function going() {
+    if (aside()) return () => false;
+    const source = feedback(), given = source ? answered(source) : heard();
+    return c => source ? given.has(c.id) && choices.get(c.id) !== false : choices.get(c.id) ?? !given.has(c.id);
+  }
+  const both = m => m.stage === "paired_answer" && m.status === "ok";
+  function answered(id) {
+    const i = room.messages.findIndex(m => m.id === id);
+    const question = i >= 0 && both(room.messages[i]) && room.messages.slice(0,i).findLast(m => m.who === "user" && !m.aside);
+    return new Set((question?.comments || []).map(c => c.id));
+  }
+  function heard() {
+    const words = new Map();
+    let question;
+    for (const m of room.messages) {
+      if (m.who === "user" && !m.aside) {
+        question = m.comments;
+        for (const c of question || []) words.delete(c.id); // Asked again. Only the latest answer counts.
+      } else if (question && both(m)) for (const c of question) words.set(c.id,c.text);
+    }
+    return new Set(unsent().filter(c => words.get(c.id) === c.text).map(c => c.id)); // Not when it was rewritten since.
+  }
 
   /* ---------- Where a comment stands ---------- */
 
@@ -311,15 +333,17 @@ function makeComments(reader) {
     draw();
   }
 
-  function row(c) {
+  function row(c, goes, given) {
     if (removed.has(c.id)) return el("li",{class:"gone"},el("span",{},"Comment deleted"),action("Undo",() => restore(c)));
-    const now = state(c), waits = now === "open", on = waits && !aside() && wanted(c);
+    const now = state(c), waits = now === "open", on = waits && goes(c);
     const about = now === "changed" ? "Change ready. Tap to review" : now === "sent" ? "Being answered" :
-      [c.state === "changed" ? UNFIT : c.note,outdated(c) && CHANGED].filter(Boolean).join(" · ");
+      [c.state === "changed" ? UNFIT : c.note || given.has(c.id) && "Both gave feedback",outdated(c) && CHANGED].filter(Boolean).join(" · ");
     const tick = waits ? el("button",{type:"button",class:"tick",role:"checkbox","aria-checked":String(on),
       "aria-label":on ? "Goes with the message" : "Left out of the message",title:on ? "Goes with the message" : "Left out of the message",
       onclick:() => {
-        if (aside()) release();
+        if (aside() || feedback() && !answered(feedback()).has(c.id)) release();
+        const group = [...heard()]; // The first tick brings back all that both gave feedback on.
+        if (!on && !feedback() && group.includes(c.id) && !group.some(id => choices.has(id))) for (const id of group) choices.set(id,true);
         choices.set(c.id,!on);
         draw(); redraw();
       }},icon("check")) : el("span",{class:"tick"},icon(now === "sent" ? "history" : "edit"));
@@ -367,7 +391,8 @@ function makeComments(reader) {
     const shown = inOrder([...all(),...[...removed.values()].filter(c => !room.comments.some(x => x.id === c.id))]);
     if (!shown.length) list.hidden = true;
     const y = list.scrollTop;
-    list.replaceChildren(el("ol",{},...shown.map(row)));
+    const goes = room.busy ? () => false : going(), given = heard();
+    list.replaceChildren(el("ol",{},...shown.map(c => row(c,goes,given))));
     list.scrollTop = y;
     redraw();
   }

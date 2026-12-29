@@ -135,7 +135,7 @@ I wrote the first draft.}
     # The paper has comments: one changes a place, one two places, and one only asks.
     whole = lambda i, start: " ".join([f"{start} {i}. More reading."] + [f"Background {i}. More reading."] * 8)
     edits = [("C1 P2", 0), ("C2 P3", 1), ("C2 P4", 2)]
-    r.Room._call = lambda self, who, stage, *args: (
+    r.Room._call = lambda self, who, stage, *args: "**1.** Cut it.\n\n**2.** Join them.\n\n**3.** Keep it." if stage == "paired_answer" else (
         "**1.** Shorter.\n\n**2.** Joined.\n\n**3.** The reader needs it.\n\n```edits\n" + "".join(
             f"[{at}]\n<<<<<<<\n{whole(i, 'Background')}\n=======\n{whole(i, 'Setting')}\n>>>>>>>\n" for at, i in edits) + "```")
     done = threading.Event()
@@ -469,21 +469,21 @@ const report=api; // Some checks put something else in the place of api.
    await until(()=>seats()[1].textContent==="Astra 6.3 · xhigh","default effort not shown again");
    $("model-done").click(); room.messages=kept; $("log").hidden=false; drawEmpty(); check($("empty").hidden,"blank page over the chat");
  }
- { // An @ calls the switches of the model button. The keys work them, the words stay, and writing on closes them.
+ { // An @ calls the choices of the model button. The keys move through them, the words stay, and writing on closes them.
    const type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); }, key=name=>{ const e=new KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}); input.dispatchEvent(e); return e.defaultPrevented; };
    const strip=()=>$("who-strip"), marked=()=>strip()?.querySelector(".marked")?.dataset.seat, was=asked, count=room.messages.length;
    ask("gpt"); input.focus(); type("Look at this @");
-   check(strip() && $("command-list").hidden && marked()===PARTNER && input.getAttribute("aria-activedescendant")==="seat-"+PARTNER && document.activeElement===input,"an @ did not call the switches "+marked());
-   check(key("Enter") && asked==="both" && input.value==="Look at this " && strip(),"Enter did not tick "+[asked,input.value]);
-   check(key("ArrowDown") && marked()==="gpt" && key("Enter") && asked===PARTNER && input.value==="Look at this ","the arrows did not reach the other one "+[asked,input.value]);
-   type("Look at this again"); check(!strip() && !input.hasAttribute("aria-activedescendant") && !key("ArrowDown"),"writing on did not close the switches");
+   check(strip() && $("command-list").hidden && marked()===PARTNER && input.getAttribute("aria-activedescendant")==="seat-"+PARTNER && document.activeElement===input,"an @ did not call the choices "+marked());
+   check(key("Enter") && asked===PARTNER && input.value==="Look at this " && !strip() && document.activeElement===input && !input.hasAttribute("aria-activedescendant"),"Enter did not choose "+[asked,input.value]);
+   type("Look at this @"); check(marked()==="gpt" && key("ArrowDown") && marked()==="both" && key("ArrowUp") && marked()==="gpt" && key("ArrowUp") && marked()===PARTNER && key("ArrowUp") && marked()==="both" && key("Enter") && asked==="both" && input.value==="Look at this ","the arrows did not reach both "+[asked,input.value]);
+   ask(PARTNER); type("Look @"); type("Look @ again"); check(!strip() && !input.hasAttribute("aria-activedescendant") && !key("ArrowDown"),"writing on did not close the choices");
    type("@"); check(strip() && marked()==="gpt" && key("Escape") && !strip() && !input.value && asked===PARTNER,"Escape left something behind");
    type("@"); type("@property"); check(!strip() && input.value==="@property" && $("send").dataset.agent===PARTNER,"a word with an @ was taken for a choice");
-   type("me@"); check(!strip(),"an address called the switches");
-   type("Now @"); $("seat-gpt").click(); check(asked==="both" && input.value==="Now ","a tap left the @ in the words "+input.value);
-   check(room.messages.length===count,"Enter on a switch sent the message");
-   activateCommand("plan"); type("@"); check(!strip(),"switches for a plan"); activateCommand("chat");
-   const kept="asked-"+room.id; type(""); ask(was); localStorage.removeItem(kept); input.blur();
+   type("me@"); check(!strip(),"an address called the choices");
+   type("Now @"); $("seat-both").click(); check(asked==="both" && input.value==="Now ","a tap left the @ in the words "+input.value);
+   check(room.messages.length===count,"Enter on a choice sent the message");
+   activateCommand("plan"); type("@"); check(!strip(),"choices for a plan"); activateCommand("chat");
+   type(""); ask(was); input.blur();
  }
  input.value=""; grow();
  const modelOptions=$("model-fields").querySelector("fieldset.gpt select").options;
@@ -1020,7 +1020,7 @@ const report=api; // Some checks put something else in the place of api.
  check(preview.hidden && !input.value,"reply crossed rooms");
  openThread(ids[1]); await wait(ids[1]);
  check(!preview.hidden && input.value.includes("web."),"reply draft lost");
- check(asked==="gpt" && !localStorage.getItem("asked-"+room.id) && $("who").classList.contains("gpt"),"a new chat should ask GPT");
+ check(asked==="gpt" && $("who").classList.contains("gpt"),"a new chat should ask GPT");
  ask("both"); await submit(); ask("gpt");
  await until(()=>!room.busy && summary()?.textContent.includes("Update summary"),"stale summary not flagged");
  check(preview.hidden && !summary().textContent.includes("Draft plan") && !dot(),"reply sent with wrong state");
@@ -1758,35 +1758,38 @@ const report=api; // Some checks put something else in the place of api.
  $("who").click();
  check(modelPanel.hidden,"logo in the message box opened model settings");
  {
-   // The logo unfolds into one switch for each of them, in the corner of the message box. The lower logo stands where the button was.
+   // The logo unfolds into three choices in the corner of the message box. The lowest logo stands where the button was. One tap picks.
    $("toast").hidden=true; // Left over from an earlier check.
    const strip=()=>$("who-strip"), rect=n=>n.getBoundingClientRect(), log=$("scroll").scrollTop;
    await Promise.all(strip().getAnimations().map(a=>a.finished));
-   const row=who=>strip().querySelector("[data-seat="+who+"]"), ticks=()=>[...strip().children].filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join();
-   const [up,low]=[...strip().children].map(rect), here=rect($("who")), frame=rect(strip()), box=rect(input.closest(".entry")), logos=[...strip().querySelectorAll(".face")].map(rect);
-   check([...strip().children].map(b=>b.dataset.seat).join()===PARTNER+",gpt" && ticks()===PARTNER && aligned(frame.left,box.left) && aligned(frame.bottom,box.bottom) &&
-     aligned(logos[1].left,here.left) && aligned(logos[1].top,here.top) && aligned(logos[0].left,here.left) && up.bottom+1<low.top && up.height===discSize+6 && up.width===low.width && frame.top>=0 && frame.right<rect($("send")).left &&
-     [...strip().children].every(b=>[8,rect(b).width-8].every(x=>b.contains(document.elementFromPoint(rect(b).left+x,rect(b).top+rect(b).height/2)))),"switches misplaced "+JSON.stringify([frame,box,here,logos,up,low,ticks()]));
-   // Both switched on, then the first one off again.
-   row("gpt").click();
-   check(ticks()===PARTNER+",gpt" && asked==="both" && $("who").classList.contains("both") && $("send").dataset.agent==="both","both switched on");
-   row(PARTNER).click();
-   check(ticks()==="gpt" && $("who").classList.contains("gpt") && input.placeholder.includes("GPT") && Math.abs($("scroll").scrollTop-log)<2,"one switched off");
-   row("gpt").click();
-   check(!strip() && asked==="gpt","the only one cannot be switched off, a tap closes");
-   // A quick second tap on the logo lands on the lower switch and must not change anything.
+   const row=who=>strip().querySelector("[data-seat="+who+"]"), on=()=>[...strip().children].filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join();
+   const rows=[...strip().children].map(rect), here=rect($("who")), frame=rect(strip()), box=rect(input.closest(".entry")), logos=[...strip().querySelectorAll(".face")].map(rect), firsts=[...strip().querySelectorAll("svg:first-child")].map(rect);
+   check([...strip().children].map(b=>b.dataset.seat).join()==="both,"+PARTNER+",gpt" && on()===PARTNER && aligned(frame.left,box.left) && aligned(frame.bottom,box.bottom) &&
+     aligned(logos[2].left,here.left) && aligned(logos[2].top,here.top) && firsts.every(r=>aligned(r.left,firsts[0].left)) && rows.every((r,i)=>r.height===discSize+6 && r.width===rows[0].width && (!i || rows[i-1].bottom+1<r.top)) && frame.top>=0 && frame.right<rect($("send")).left &&
+     row("both").querySelectorAll("svg").length===2 && logos[0].right<=rows[0].right && !strip().querySelector(".icon") &&
+     [...strip().children].every(b=>[8,rect(b).width-8].every(x=>b.contains(document.elementFromPoint(rect(b).left+x,rect(b).top+rect(b).height/2)))),"choices misplaced "+JSON.stringify([frame,box,here,logos,rows,firsts,on()]));
+   // The chosen row alone is grey, whatever its colour.
+   const tint=who=>getComputedStyle(row(who)).backgroundColor; check(tint(PARTNER)!==tint("gpt") && tint("both")===tint("gpt"),"the choice is not marked "+[tint(PARTNER),tint("gpt")]);
+   // One tap picks and closes, also on the one that is chosen.
+   row("both").click();
+   check(!strip() && asked==="both" && $("who").classList.contains("both") && $("send").dataset.agent==="both","both chosen");
+   $("who").click(); check(on()==="both","both not marked"); row("gpt").click();
+   check(!strip() && asked==="gpt" && $("who").classList.contains("gpt") && input.placeholder.includes("GPT") && Math.abs($("scroll").scrollTop-log)<2,"one chosen");
+   $("who").click(); row("gpt").click(); check(!strip() && asked==="gpt","a tap on the chosen one closes");
+   // A quick second tap on the logo lands on the lowest row and must not change anything.
    $("who").click(); row(PARTNER).dispatchEvent(new MouseEvent("click",{bubbles:true,detail:2}));
-   check(ticks()==="gpt","a double tap switched somebody"); fold();
-   $("who").focus(); $("who").click(); check(strip().contains(document.activeElement),"the keyboard does not reach the switches");
-   document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})); check(!strip() && document.activeElement===$("who"),"escape lost the place"); $("who").blur();
+   check(strip() && on()==="gpt" && asked==="gpt","a double tap chose somebody"); fold();
+   $("who").focus(); $("who").click(); check(document.activeElement===row("gpt"),"the keyboard does not reach the choices");
+   { const down=()=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true})); down(); check(document.activeElement===row("both"),"the arrows do not go round"); down(); check(document.activeElement===row(PARTNER),"the arrows do not move on"); }
+   document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); check(!strip() && document.activeElement===$("who"),"escape lost the place"); $("who").blur();
    $("who").click();
    document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
-   check(!strip() && $("who").classList.contains("gpt"),"tap outside did not close the switches");
+   check(!strip() && $("who").classList.contains("gpt"),"tap outside did not close the choices");
    $("who").click();
    input.value="Note"; input.dispatchEvent(new Event("input",{bubbles:true}));
-   check(!strip() && $("who").offsetWidth && !$("send").classList.contains("idle"),"switches stayed while writing");
+   check(!strip() && $("who").offsetWidth && !$("send").classList.contains("idle"),"choices stayed while writing");
    // The partner can also be changed with words in the box.
-   $("who").click(); row(PARTNER).click(); row("gpt").click(); fold();
+   $("who").click(); row(PARTNER).click();
    check(input.value==="Note" && $("who").classList.contains(PARTNER) && $("send").dataset.agent===PARTNER,"switching while writing");
    input.value=""; input.dispatchEvent(new Event("input",{bubbles:true}));
  }
@@ -2181,9 +2184,9 @@ const report=api; // Some checks put something else in the place of api.
  {
    const count=room.messages.length, other="gpt", line=$("reply-preview"), chip=line.firstElementChild, entry=input.closest(".entry"), arrow=$("send"), seat=$("who"), touch=!matchMedia("(hover: hover)").matches;
    const rect=n=>n.getBoundingClientRect(), use=()=>click($("message-"+reviewId),"Use feedback");
-   // While something is to be written only one of them can be switched on.
-   const write=who=>{ seat.click(); const picks=[...$("who-strip").children], on=()=>picks.filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join(); check(on()===seat.dataset.seat && on()!==who && $("who-strip").getAttribute("role")==="radiogroup" && rect($("who-strip")).top>=0,"switches of writers "+on());
-     picks.find(b=>b.dataset.seat===who).click(); check($("who-strip") && on()===who,"two writers "+on()); picks.find(b=>b.dataset.seat===who).click(); check(!$("who-strip"),"switches of writers stayed"); };
+   // While something is to be written there are only two choices.
+   const write=who=>{ seat.click(); const picks=[...$("who-strip").children], on=()=>picks.filter(b=>b.getAttribute("aria-checked")==="true").map(b=>b.dataset.seat).join(); check(picks.length===2 && on()===seat.dataset.seat && on()!==who && rect($("who-strip")).top>=0,"choice of writers "+on());
+     picks.find(b=>b.dataset.seat===who).click(); check(!$("who-strip") && seat.dataset.seat===who,"writer not chosen "+seat.dataset.seat); };
    const goes=why=>check(line.offsetWidth && chip.textContent.includes("Use feedback") && !chip.classList.contains("off") && !arrow.hidden && !arrow.classList.contains("idle") && seat.offsetWidth && !seat.disabled && seat.dataset.seat===arrow.dataset.agent && arrow.dataset.agent!=="both" && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","feedback should go "+why+" "+JSON.stringify([chip.className,arrow.className,seat.hidden,seat.dataset.seat,arrow.dataset.agent,input.placeholder]));
    const waits=why=>check(line.offsetWidth && chip.textContent.includes("Use feedback") && chip.classList.contains("off"),"feedback should wait "+why);
    const type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); };
@@ -2191,9 +2194,9 @@ const report=api; // Some checks put something else in the place of api.
    check(!modal.open && input.value==="Stays here" && (document.activeElement===input)===!touch,"feedback opened something or took the note"); goes("at once"); type(""); goes("without a word");
    { const c=rect(chip), e=rect(entry), hit=b=>b.contains(document.elementFromPoint(rect(b).left+18,rect(b).top+18));
      check(c.height===36 && Math.abs(c.left-e.left)<=1 && c.right<=e.right+1 && c.bottom+4<=e.top && c.top>=0 && hit(chip.querySelector(".unquote")),"feedback capsule misplaced "+JSON.stringify([c,e])); }
-   // The writer can also be changed with words in the box. An @ calls the switches here too.
+   // The writer can also be changed with words in the box. An @ calls the choices here too.
    type("Second point only"); write(other); check(arrow.dataset.agent===other && input.value==="Second point only","writer not switched"); goes("to the other");
-   type("Second point @"); check($("who-strip")?.getAttribute("role")==="radiogroup" && $("who-strip").querySelector(".marked").dataset.seat!==other,"an @ did not offer the other writer");
+   type("Second point @"); check($("who-strip")?.children.length===2 && $("who-strip").querySelector(".marked").dataset.seat!==other,"an @ did not offer the other writer");
    input.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})); check(!$("who-strip") && input.value==="Second point " && seat.dataset.seat===other,"Escape changed the writer"); type("");
    write(PARTNER); goes("back to the first");
    // One message at a time: a reply takes its place, and the other way round.
@@ -2444,9 +2447,9 @@ const report=api; // Some checks put something else in the place of api.
    const quoted=room.messages.at(-1).id; setQuote(quoted); check(!$("reply-preview").hidden && readerFits(),"reply next to the text"); setQuote(null);
    openThread(ids[0]); await wait(ids[0]); ask("gpt");
    openThread(ids[1]); await wait(ids[1]); await until(()=>book.active() && doc.querySelector(".book-para"),"text not reopened");
-   check(asked==="both","who answers was not kept for this chat"); leaveReader();
+   check(asked==="gpt" && $("who").classList.contains("gpt"),"a chat did not open with GPT"); leaveReader();
    openThread(ids[0]); await wait(ids[0]);
-   check(asked==="gpt" && $("who").classList.contains("gpt") && input.placeholder==="Message GPT · / for commands","who answers was not kept for the other chat");
+   check(asked==="gpt" && $("who").classList.contains("gpt") && input.placeholder==="Message GPT · / for commands","the other chat did not open with GPT");
    toast("Copied. A long notice should leave the assistant and send buttons reachable."); await tick();
    check($("toast").getBoundingClientRect().bottom <= $("composer").getBoundingClientRect().top, "notice covers ordinary chat controls");
    checkCompactBox(); openThread(ids[1]); await wait(ids[1]); checkCompactBox();
@@ -2573,13 +2576,16 @@ const report=api; // Some checks put something else in the place of api.
    check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
    check(seat.offsetWidth && !arrow.hidden && !arrow.disabled && !arrow.classList.contains("idle") && rect(arrow).right<=rect(entry).right && rect(input).bottom<=rect(seat).top && input.scrollWidth<=input.clientWidth+1 &&
      [...entry.querySelectorAll(".buttons button")].filter(b=>b.offsetWidth).length===2 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"the message box with comments");
-   // The model button names who writes, and its switches hand over to the other one, also with words in the box.
+   // The model button names who writes, and hands over to the other one, also with words in the box. Both can give feedback.
    await tick(); await tick(); // A notice moves up when the capsules make the message box taller.
-   { const was=arrow.dataset.agent, other=everyone.find(who=>who!==was), swap=()=>{ seat.click(); const off=()=>[...$("who-strip").children].filter(b=>b.getAttribute("aria-checked")==="false"); check(off().length===1,"both cannot write"); off()[0].click(); check(off().length===1,"both cannot write now"); fold(); };
+   { const was=arrow.dataset.agent, other=everyone.find(who=>who!==was), swap=()=>{ const next=everyone.find(who=>who!==seat.dataset.seat); seat.click(); check($("who-strip").children.length===3,"comments leave three choices"); $("seat-"+next).click(); check(!$("who-strip"),"choices stayed"); };
      check(seat.dataset.seat===was && was!=="both","who writes the change");
      input.value="x"; grow(); swap(); await settled(); await tick();
      check(seat.dataset.seat===other && arrow.dataset.agent===other && !arrow.hidden && notes.textContent==="4 comments" && input.placeholder==="Note for "+NAMES[other]+" (optional)","the comments did not go to the other partner");
-     input.value=""; grow(); swap(); await settled(); await tick(); check(arrow.dataset.agent===was,"not back with the first partner"); }
+     input.value=""; grow(); swap(); await settled(); await tick(); check(arrow.dataset.agent===was,"not back with the first partner");
+     seat.click(); $("seat-both").click(); await tick();
+     check(arrow.dataset.agent==="both" && seat.classList.contains("both") && input.placeholder==="Feedback from both · note optional" && arrow.title==="Ask for feedback from both" && !notes.classList.contains("off") && input.scrollWidth<=input.clientWidth+1 && input.clientHeight<=(plain.matches ? 44 : 40) && !arrow.classList.contains("idle"),"both and the comments "+JSON.stringify([input.placeholder,arrow.title,input.clientHeight]));
+     ask(was); }
    check(getComputedStyle(notes).backgroundColor!=="rgba(0, 0, 0, 0)","the capsule of the comments is not purple");
    // Feedback goes alone. The comments wait in grey, and a tick brings them back.
    { const reply="stand-in"; room.messages.push({id:reply,who:"gpt",status:"ok",stage:"answer",text:"Shorten the opening.",ts:1});
@@ -2614,7 +2620,25 @@ const report=api; // Some checks put something else in the place of api.
      check(document.elementFromPoint(low.left+20,low.top-4)?.closest("button")!==notes,"the comments reach up to the first read");
      $("first-drop").click(); await tick();
      check(!$("first-read").offsetWidth && !notes.classList.contains("off") && notes.textContent==="3 comments" && book.active() && input.offsetWidth,"the cross took more than the first read"); }
-   await submit();
+   // Both give feedback first. Nothing changes, the comments wait in grey, and the feedback that is used takes them along.
+   if(innerWidth<innerHeight) {
+     const was=seat.dataset.seat, pair=()=>room.messages.slice(-2), use=n=>[...$("message-"+pair()[n].id).querySelectorAll("button")].find(b=>b.textContent==="Use feedback");
+     const ticks=()=>[...list.querySelectorAll(".tick")], on=()=>ticks().filter(b=>b.getAttribute("aria-checked")==="true").length, waits=()=>notes.classList.contains("off") && notes.textContent==="3 comments";
+     ask("both"); await submit(); await until(()=>!room.busy && pair().every(m=>m.stage==="paired_answer" && m.status==="ok"),"no feedback from both "+$("send-error").textContent); await tick(); await tick();
+     const sent=$("message-"+room.messages.at(-3).id);
+     check(sent.querySelector(".sent-comments summary").textContent==="3 comments" && !sent.querySelector(".bubble") && use(0) && use(1) && !pair().some(m=>m.answers || m.proposals) && room.comments.every(c=>c.state==="open"),"feedback from both");
+     check(waits() && arrow.classList.contains("idle") && input.placeholder==="Discuss with both…" && book.about()!=="comments","comments go twice "+[notes.className,input.placeholder]);
+     notes.click(); await tick(); check(on()===0 && [...list.querySelectorAll("em")].filter(n=>n.textContent==="Both gave feedback").length===3,"waiting comments");
+     ticks()[1].click(); await tick(); check(on()===3 && !notes.classList.contains("off"),"one tick did not bring them back "+on());
+     ticks()[1].click(); await tick(); check(on()===2,"no way to leave one out"); ticks()[0].click(); ticks()[2].click(); await tick(); check(waits(),"still going"); notes.click();
+     // Written anew, a comment goes again.
+     { const c=room.comments[0], old=c.text; c.text="Other words"; room.comments=[...room.comments]; book.comments.reset(); book.comments.draw(); check(notes.textContent==="1 of 3 comments","a new wording was not offered "+notes.textContent); c.text=old; book.comments.draw(); check(waits(),"back to the old words"); }
+     use(1).click(); await tick();
+     check(book.about()==="feedback" && !notes.classList.contains("off") && notes.textContent==="3 comments" && !$("reply-preview").firstElementChild.classList.contains("off") && seat.dataset.seat==="gpt" && input.placeholder==="Note for GPT (optional)" && readerFits(),"feedback without its comments "+[notes.textContent,notes.className,input.placeholder]);
+     seat.click(); check($("who-strip").children.length===2,"both cannot write"); fold();
+     notes.click(); await tick(); ticks()[2].click(); await tick(); check(on()===2 && quotes.size && notes.textContent==="2 of 3 comments","leaving one out took the feedback away"); ticks()[2].click(); await tick(); check(on()===3,"not back"); notes.click();
+     input.value=""; grow(); await submit(); ask(was);
+   } else await submit();
    await until(()=>!room.busy && room.messages.at(-1).answers,"no answer to the comments "+$("send-error").textContent);
    await tick();
    const reply=$("message-"+room.messages.at(-1).id), mine=$("message-"+room.messages.at(-2).id), answers=()=>[...reply.querySelectorAll(".answers li")];

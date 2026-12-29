@@ -182,7 +182,7 @@ function makeReader() {
     if (!active() || !following) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus?.key, seen:following.key, size, scribe, chatHidden, talking
+        at:focus?.key, seen:following.key, size, chatHidden, talking
       }));
     } catch {}
   }
@@ -237,7 +237,7 @@ function makeReader() {
     localFlag("book-" + id, true);
     let pos = {};
     try { pos = JSON.parse(localStorage.getItem("reading-" + id)) || {}; } catch {}
-    scribe = [pos.scribe,pos.lastAgent].find(who => everyone.includes(who)) || "gpt";
+    scribe = "gpt";
     unsaved.clear();
     try { for (const [key,words] of JSON.parse(localStorage.getItem("unsaved-" + room.project)) || []) unsaved.set(key,words); } catch {}
     const read = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
@@ -667,14 +667,12 @@ function makeReader() {
   // What the next message goes with: a reply to use, comments, or the change under review.
   const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : candidate() && "change");
 
-  // Several can discuss the text, but one of them changes it: whoever answers here, or else wrote it last.
-  let pen; // Somebody else was chosen for the change under review.
-  const writer = () => asked !== BOTH ? asked : !using() && candidate() && (pen?.change === candidate().id ? pen.seat : author(candidate())) || scribe;
+  // Both can discuss the text, but one of them changes it: whoever answers here, or else the one chosen to write.
+  const writer = () => asked !== BOTH ? asked : scribe;
   function setWriter(seat) {
+    if (asked !== BOTH) return ask(seat);
     scribe = seat;
-    pen = candidate() && {change:candidate().id,seat};
-    remember();
-    if (asked !== BOTH) ask(seat); else drawButtons();
+    drawButtons();
   }
 
   function composer() {
@@ -719,7 +717,7 @@ function makeReader() {
         if (several) asked.append(el("small",{},count(focus.keys.size,"place")),icon("down"));
         area.append(asked);
       }
-      area.append(...reviewBar(by, () => { if (asked !== BOTH) ask(by); discuss(true); }, [place,
+      area.append(...reviewBar(by, () => { setWriter(by); discuss(true); }, [place,
         // A deletion has nothing left to preview.
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
         list.length > 1 ? go("left",-1,"Previous change") : null,
@@ -1146,9 +1144,8 @@ function makeReader() {
   // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
   // What is said during a turn, or together with feedback, leaves both where they are.
   async function send({mode,text,...message}) {
-    const alone = mode !== "ask" || room.busy || message.feedback, change = !alone && candidate(), ids = alone ? [] : change ?
+    const alone = mode !== "ask" || room.busy, change = !alone && !message.feedback && candidate(), ids = alone ? [] : change ?
       (change.comments || []).filter(id => room.comments.some(c => c.id === id)) : comments.attached().map(c => c.id);
-    if (message.targets.length === 1 && (change || ids.length || message.feedback)) scribe = message.targets[0];
     const i = room.messages.findIndex(m => m.id === message.feedback); // It is about what was on screen for the question.
     const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : change && [...focus.keys];
     await call("-send",{...message,mode,text,comments:ids,change:change ? change.id : undefined,seen:seen(place)});
@@ -1545,8 +1542,8 @@ function makeReader() {
   const comments = makeComments({active,locate,paragraphs,visit,split,still,call,
     inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
     change:id => pending.get("comment:" + id),
-    // The message is about something else for now: a first read, a plan, a debate, feedback or a change under review.
-    aside:() => firstRead || currentMode !== "ask" || !!using() || !!candidate(), ready,
+    // The message is about something else for now: a first read, a plan, a debate or a change under review.
+    aside:() => firstRead || currentMode !== "ask" || !using() && !!candidate(), feedback:() => using(), ready,
     release() { if (using()) quotes.delete(room.id); firstRead = false; currentMode = "ask"; drawComposer(); choose(null); },
     show(b, spot) {
       uncover();

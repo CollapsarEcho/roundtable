@@ -1246,7 +1246,7 @@ class Comments(Base):
         _, prompt = self.ask("Done.", seen=seen, feedback=next(m["id"] for m in answers if m["who"] == "claude"))
         self.assertIn("put into the text:\nclaude response", prompt)
         one = self.add("Shorter.", self.part(0, "large"))
-        for wrong in (dict(comments=[one], targets=["claude", "gpt"]), dict(comments=[one], targets=["gpt"], mode="debate"),
+        for wrong in (dict(comments=[one], targets=["claude", "gpt"], feedback=answers[0]["id"]), dict(comments=[one], targets=["gpt"], mode="debate"),
                       dict(targets=[], text="Hello", seen=seen), dict(targets=["claude", "gpt"], mode="plan", text="Plan", seen=seen)):
             with self.assertRaises(r.UserError):
                 self.room.paper("book-send", dict(wrong, draft=self.room.drafts.version))
@@ -1260,6 +1260,36 @@ class Comments(Base):
             self.assertIn("The paragraphs on the author's screen", calls[0]["prompt"])
             self.assertNotIn("The paragraphs on the author's screen", calls[-1]["prompt"])
             self.room._call = None
+
+    def test_both_give_feedback_on_comments_and_one_uses_it(self):
+        one, two = self.add("Too vague.", self.part(0, "large")), self.add("Why?", self.part(1, "drift"))
+        plan = self.reviewed()
+        self.room.paper("book-send", dict(targets=["claude", "gpt"], comments=[one, two], text=" ", seen=[self.blocks[0]["key"]]*2))
+        self.room.worker.join(10)
+        question, *answers = self.room.data["messages"][-3:]
+        self.assertEqual((question["bare"], [c["id"] for c in question["comments"]]), (True, [one, two]))
+        self.assertNotIn("writing", question)
+        self.assertTrue(all(m["stage"] == "paired_answer" and m["status"] == "ok" and "answers" not in m for m in answers))
+        for call in self.calls()[-2:]:  # Both see every comment in full, on their own, and neither sends a change.
+            for words in ("large", "Too vague.", "drift", "Why?", "answering in parallel", "Do not send edits", "**1.**"):
+                self.assertIn(words, call["prompt"])
+            self.assertNotIn("```edits", call["prompt"])
+        self.assertEqual({c["state"] for c in self.held().values()}, {"open"})  # Nothing is settled yet.
+        self.assertEqual((self.room.candidate()["message"], self.room.candidate()["state"]), (plan["id"], "reviewed"))
+        # The one who writes gets the comments and the feedback that was chosen, and settles both comments.
+        source = next(m for m in answers if m["who"] == "claude")
+        self.room.paper("book-send", dict(targets=["gpt"], comments=[one, two], feedback=source["id"], text="Only the first."))
+        self.room.worker.join(10)
+        for words in ("chose this reply", "claude response", "Too vague.", "Why?", "Only the first.", "```edits"):
+            self.assertIn(words, self.calls()[-1]["prompt"])
+        self.assertEqual(self.held(), {})  # Answered, so both are done.
+        one, two = self.add("Too vague.", self.part(0, "large")), self.add("Why?", self.part(1, "drift"))
+        reply, _ = self.ask("**1.** Done.\n\n**2.** It is needed.\n```edits\n" + self.edit("C1", 1, "is large", "is 5\\%") + "```",
+                            one, two, feedback=source["id"], text="Only the first.")
+        question = self.room.data["messages"][-2]
+        self.assertEqual((question["uses"], len(question["comments"]), question.get("bare")), (source["id"], 2, None))
+        self.assertEqual([a["id"] for a in reply["answers"]], [one, two])
+        self.assertEqual({i: c["state"] for i, c in self.held().items()}, {one: "changed"})
 
     def test_a_message_added_during_a_change_is_answered_afterwards(self):
         seen, prompts = [self.blocks[0]["key"]]*2, []

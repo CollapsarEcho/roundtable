@@ -1268,24 +1268,24 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 #who:disabled { opacity: 1; } /* A name in the message decides. */
 #composer #who { display: grid; place-items: center; background: color-mix(in srgb, var(--mark) 12%, var(--card)); }
 #composer #who[hidden] { display: none; }
-#composer :is(#who,#who-strip .face) svg { width: calc(var(--disc)*.66); height: calc(var(--disc)*.66); }
+#composer :is(#who,#who-strip .face) svg { flex: none; width: calc(var(--disc)*.66); height: calc(var(--disc)*.66); }
 /* Both answer: their logos stand side by side in a wider button. */
-#composer #who.both { display: flex; justify-content: center; gap: calc(var(--disc)*.2); width: auto; padding-inline: calc(var(--disc)*.24); border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
+#composer :is(#who.both,.both .face) { display: flex; justify-content: center; gap: calc(var(--disc)*.2); width: auto; padding-inline: calc(var(--disc)*.24); }
+#composer #who.both { border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
 #composer .both svg:first-child { color: var(--partner-mark); }
 #composer .both svg:last-child { color: var(--gpt); }
-/* The button unfolds upwards into one switch for each of them. It fills the corner of the message box, and the lower logo
-   stands where the button was. */
+/* The button unfolds upwards into the choices, and a tap picks one. They fill the corner of the message box, and the lowest
+   logo stands where the button was. A pale grey row is the one that is chosen. */
 #who-strip {
   --tap: calc(var(--disc) + 6px); position: absolute; z-index: 3; left: -8px; bottom: -8px; display: grid; gap: 2px; padding: 4px;
   background: var(--card); border: 1px solid var(--line); border-radius: 26px; box-shadow: 0 6px 24px -8px rgb(0 0 0 / .28);
 }
-#composer #who-strip button { display: flex; align-items: center; justify-content: space-between; width: calc(var(--disc)*2 + 28px); height: var(--tap); padding: 0 10px 0 3px; border-radius: 99px; color: var(--mark); }
-#composer #who-strip .face { background: none; color: inherit; }
-#who-strip .icon { width: calc(var(--disc)*.61); height: calc(var(--disc)*.61); padding: 2px; border: 1.5px solid var(--soft); border-radius: 50%; color: transparent; }
-#who-strip [aria-checked=true] .icon { border-color: var(--mark); background: var(--mark); color: var(--card); }
-#who-strip [aria-checked=false] .face { opacity: .45; }
-#who-strip button.marked { background: color-mix(in srgb, var(--mark) 14%, transparent); }
-@media (hover: hover) { #who-strip button:hover { background: color-mix(in srgb, var(--mark) 9%, transparent); } }
+#composer #who-strip button { display: flex; align-items: center; justify-content: flex-start; width: calc(var(--disc)*1.86 + 6px); height: var(--tap); padding: 0 3px; border-radius: 99px; color: var(--mark); }
+#composer #who-strip .face { padding-inline: 0; background: none; color: inherit; }
+#composer #who-strip .both .face { padding-inline: calc(var(--disc)*.17); } /* One column of first logos. */
+@media (hover: hover) { #who-strip button:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
+#composer #who-strip [aria-checked=true] { background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
+#who-strip button.marked { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 45%, transparent); } /* Where the keys are. */
 @media (prefers-reduced-motion: no-preference) {
   #who-strip { animation: unfold .2s cubic-bezier(.2,.8,.2,1); }
 }
