@@ -296,7 +296,7 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=()):
         if not c["id"]:
             note = [f"## C{n} · the author's latest message", "On the author's screen: P" + "–P".join(map(str, places))]
             if message.get("feedback"):
-                note += ["The author wants this earlier reply put into the text:", message["feedback"]]
+                note += [AGREED if message.get("agreed") else "The author wants this earlier reply put into the text:", message["feedback"]]
             notes.append("\n".join(note + tried(earlier.get(None))))
             continue
         quote = "\n\n".join(p["text"] for p in c["parts"])
@@ -369,6 +369,12 @@ def around(text, numbers, keys, neighbours):
             last = k
         return "\n\n".join(lines)
     return ""
+
+
+# What two models agreed on is not a licence for the rest of the summary.
+AGREED = ("The author wants the outcome of this debate put into the text. Make the changes that both sides agreed on and that its next steps "
+          "ask for in this manuscript. Where they disagreed or something still has to be checked, leave the text as it is, unless the author's "
+          "latest message decides it, and say briefly what you left out. Leave out steps that are not changes of the text:")
 
 
 def undecided(waiting, text, numbers):

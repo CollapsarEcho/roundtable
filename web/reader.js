@@ -104,6 +104,7 @@ function makeReader() {
     divider.setPointerCapture(e.pointerId);
     divider.classList.add("dragging");
     endSlide();
+    track(); // The text may have moved a moment ago.
     // A card pulled below its smallest height follows the pointer, and folds when it is let go there.
     const grip = tall.matches ? e.clientY - foot() : 0, before = shareNow();
     let moved = false, pull = 0, at = null, frame = 0;
@@ -1000,6 +1001,7 @@ function makeReader() {
     if (index.dataset.title !== title) {
       index.dataset.title = title;
       index.replaceChildren(...typeset(title));
+      index.parentNode.title = index.textContent; // In full, since a long one is cut off.
     }
     const at = following, name = at.section || title; // A paper counts through, so its section is enough.
     const strip = $("book-strip").firstElementChild, here = name + (at.mark ? " · " + at.mark : "");
@@ -1808,7 +1810,7 @@ function makeReader() {
   }
 
   function menu() {
-    menuPage = showPage("Shared draft · " + projectName(room));
+    menuPage = showPage("Drafts · " + projectName(room));
     sync();
     const total = [...saved.keys()].filter(k => aliases.has(k) || blocks.get(k).aliases || current(blocks.get(k)) !== blocks.get(k).text).length;
     const copy = action("Copy accepted edits",() => copyChecked(call("-copy",{}).then(r => r.text),

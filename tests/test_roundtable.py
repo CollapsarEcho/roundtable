@@ -174,6 +174,109 @@ class Limits(unittest.TestCase):
             self.assertEqual(set(pending.result(2)), {"claude", "gpt"})
 
 
+class Matters(unittest.TestCase):
+    """What belongs together in the list of plans."""
+
+    def setUp(self):
+        self.data = dict(id="chat", title="Chat", messages=[], plans={})
+
+    def add(self, who, text="", stage=None, **more):
+        n = len(self.data["messages"])
+        m = dict(id="m%d" % n, who=who, text=text, ts=100.0 + n, **more)
+        if stage:
+            m.update(stage=stage, status=more.get("status", "ok"))
+        self.data["messages"].append(m)
+        return m["id"]
+
+    def approve(self, mid, pid, **more):
+        self.data["plans"][pid] = dict(id=pid, title="Short name", message=mid, ts=100.5 + len(self.data["messages"]), **more)
+        self.add("user", "Approved", plan=pid, decision=True)
+
+    def list(self, *args):
+        return r.journal.matters(self.data, *args)
+
+    def shape(self):
+        return [(m["kind"], m["title"], [(s["kind"], s["n"]) for s in m["steps"]]) for m in self.list()]
+
+    def test_consensus_drafts_approval_and_report_are_one_entry(self):
+        self.add("user", "Which format should we use for the figures?")
+        agreed = self.add("claude", "## Consensus\nSVG", "summary")
+        self.add("user", "Draft a plan", summary_of=agreed, decision=True)
+        first = self.add("gpt", "# Formats", "draft", summary_of=agreed)
+        self.add("claude", "Objection", "critique", review_of=first)
+        second = self.add("gpt", "# Formats, revised", "final", summary_of=agreed)
+        self.approve(second, "p1")
+        self.add("system", "Done", report_for="p1", kind="report")
+        item, = self.list()
+        self.assertEqual(("approved", "Formats, revised", 2, 1), tuple(item[k] for k in ("kind", "title", "drafts", "reports")))
+        self.assertEqual(["report", "draft", "draft", "consensus"], [s["kind"] for s in item["steps"]])
+        self.assertEqual([second], [s["message"] for s in item["steps"] if "approved" in s])
+        self.assertEqual(self.data["plans"]["p1"]["ts"], item["ts"])  # Listed under the day of the approval
+
+    def test_an_update_stays_with_its_plan_and_a_new_plan_does_not(self):
+        self.add("user", "Plan the export")
+        self.approve(self.add("gpt", "# Export", "draft"), "p1")
+        self.add("user", "Update it", base_plan="p1")
+        self.approve(self.add("gpt", "# Export again", "final", base_plan="p1"), "p2", previous="p1", version=2)
+        self.add("user", "Plan the import")
+        self.add("gpt", "# Import", "draft")
+        self.add("user", "Revise the plan", revision_of="m7", decision=True)
+        self.add("gpt", "# Import, revised", "final")
+        export, imports = self.list()
+        self.assertEqual(("Export again", 2, 2), (export["title"], export["version"], export["drafts"]))
+        self.assertEqual([False, True], [s["old"] for s in export["steps"]])
+        self.assertEqual(("draft", "Import, revised", 2), (imports["kind"], imports["title"], imports["drafts"]))
+
+    def test_earlier_records_link_a_revision_by_its_reply(self):
+        self.add("user", "Decide where the results belong")
+        agreed = self.add("claude", "## Consensus\nPart three", "summary")
+        self.add("user", "Please revise", reply_to=agreed, decision=True)
+        self.add("claude", "# Part three", "final")
+        self.add("user", "A debate about something else entirely")
+        self.approve(self.add("gpt", "## Consensus\nNo name of its own", "summary"), "p1")
+        self.assertEqual([("draft", "Part three", [("draft", 1), ("consensus", 1)]),
+                          ("approved", "A debate about something else entirely", [("consensus", 1)])], self.shape())
+
+    def test_a_consensus_is_named_after_its_question(self):
+        self.add("user", "@GPT @Claude How long should\nthe appendix be?")
+        self.add("user", "go on")
+        self.add("user", "Both of you, look at the latest figures first", aside=True)
+        first = self.add("gpt", "## Consensus\nShort", "summary")
+        self.add("user", "Update the summary", refresh_summary=first, decision=True)
+        second = self.add("gpt", "## Consensus\nShorter", "summary")
+        self.add("gpt", "Interrupted", "summary", status="error")
+        self.assertEqual([("consensus", "How long should the appendix be?", [("consensus", 2), ("consensus", 1)])], self.shape())
+        self.add("system", "Closed", closed_for=second)
+        self.assertEqual("closed", self.list()[0]["state"])
+
+    def test_cards_have_the_names_of_the_list(self):
+        self.add("user", "Which format should we use for the figures?")
+        agreed = self.add("claude", "## Consensus\nSVG", "summary")
+        self.add("user", "Draft a plan", summary_of=agreed, decision=True)
+        first = self.add("gpt", "# Formats", "draft", summary_of=agreed)
+        second = self.add("gpt", "No heading", "final", summary_of=agreed)
+        question = "Which format should we use for the figures?"
+        self.assertEqual({agreed: dict(title=question, n=1), first: dict(title="Formats", n=1), second: dict(title=question, n=2)},
+                         r.journal.names(self.data))
+        for item in self.list():
+            self.assertEqual(item["title"], r.journal.names(self.data)[item["steps"][0]["message"]]["title"])
+
+    def test_messages_without_a_request_stay_apart(self):
+        self.add("gpt", "# Export", "draft")
+        self.add("gpt", "## Consensus\nShort", "summary")
+        self.add("user", "Hello")
+        self.assertEqual([("draft", "Export", [("draft", 1)]), ("consensus", "Chat", [("consensus", 1)])], self.shape())
+
+    def test_only_a_reviewed_proposal_waits(self):
+        self.add("user", "Plan the export")
+        mid = self.add("gpt", "# Export", "draft")
+        state = {"message": mid, "state": "reviewed"}
+        self.assertEqual(("waiting", "reviewed"), tuple(self.list(state)[0][k] for k in ("kind", "state")))
+        self.assertEqual(("draft", "review"), tuple(self.list(dict(state, state="incomplete"), True)[0][k] for k in ("kind", "state")))
+        self.data["archived"] = True
+        self.assertEqual("draft", self.list(state)[0]["kind"])
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.top = Path(tempfile.mkdtemp(prefix="rt-test-"))
@@ -1164,6 +1267,19 @@ class Comments(Base):
                          ("Revise the text using this feedback.", reply["id"], True, False))
         self.ask("Done.", text="Only the first point.", seen=seen, feedback=reply["id"])
         self.assertEqual([self.room.data["messages"][-2].get(k) for k in ("text", "uses", "bare")], ["Only the first point.", reply["id"], None])
+        # So can the outcome of a debate. Only what was agreed goes into the text, and the summary stays open for a plan.
+        agreed = self.room.post("claude", "## Consensus\nSay how it was measured.", stage="summary", status="ok")
+        reply, prompt = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "is high", "was measured as high") + "```", seen=seen, feedback=agreed["id"])
+        self.assertIn("Make the changes that both sides agreed on", prompt)
+        self.assertIn("say briefly what you left out", prompt)
+        self.assertIn(":\n## Consensus\nSay how it was measured.", prompt)
+        self.assertNotIn("this earlier reply put into", prompt)
+        asked = self.room.data["messages"][-2]
+        self.assertEqual((asked["text"], asked["uses"]), ("Revise the text along this consensus.", agreed["id"]))
+        self.assertEqual({"message": agreed["id"], "stale": False}, self.room.summary_card())
+        item = next(i for i in self.app.matters(self.room.data["project"]) if i["kind"] == "consensus")
+        self.assertEqual((item["used"], item["state"]), (True, "open"))
+        self.decide(False, reply["proposals"][0]["id"])
         # Where one file ends and the next begins, both are on the screen.
         reply, prompt = self.ask("Fine.", text="Does this follow?", seen=[self.blocks[3]["key"], self.blocks[2]["key"]])
         self.assertIn("On the author's screen: P3–P4", prompt)
@@ -2445,6 +2561,27 @@ class Decisions(Base):
         self.room.defer_question(q, True)
         self.room.close_item(d)
         self.assertEqual([], kinds())
+
+    def test_plans_are_listed_for_the_project_and_read_one_by_one(self):
+        self.assertFalse(self.room.summary()["plans"])
+        self.assertEqual([], self.app.matters(self.room.data["project"]))
+        self.room.post("user", "Which format for the figures?")
+        agreed = self.room.post("gpt", "## Consensus\nSVG", status="ok", stage="summary")["id"]
+        other = self.app.rooms[self.app.new_room(self.room.data["project"])]
+        plan = other.post("claude", "# Export", status="ok", stage="draft")["id"]
+        other.post("gpt", "Fine\n" + r.AGREED, status="ok", stage="critique", review_of=plan)
+        items = self.app.matters(self.room.data["project"])
+        self.assertEqual([("waiting", "Export", other.data["id"]), ("consensus", "Which format for the figures?", self.room.data["id"])],
+                         [(i["kind"], i["title"], i["chat"]) for i in items])
+        self.assertTrue(self.room.summary()["plans"] and other.summary()["plans"])
+        text = other.plan_step(plan)
+        self.assertEqual(("# Export", None, plan), (text["message"]["text"], text["plan"], text["review"]["review_of"]))
+        other.approve(plan)
+        self.assertEqual(plan, other.plan_step(plan)["plan"]["message"])
+        self.assertEqual("## Consensus\nSVG", self.room.plan_step(agreed)["message"]["text"])
+        self.assertEqual("open", items[1]["state"])  # A plan can still be drafted from it.
+        with self.assertRaises(r.UserError):  # Not a way to read a whole chat
+            self.room.plan_step(self.room.data["messages"][0]["id"])
 
     def test_defer_only_changes_the_reminder(self):
         question = {"question": "Next?", "options": ["A", "B"]}

@@ -399,7 +399,7 @@ function recentButton(t, label) {
   for (const ch of project) color = (31 * color + ch.codePointAt(0)) >>> 0;
   const button = el("button", { type: "button", class: "shortcut", "data-chat": t.id,
     "aria-label": t.title + ", " + project, "aria-current": String(room?.id === t.id),
-    onclick: () => selectChat(t.id) }, el("span", { class: label.length > 3 ? "compact" : "" }, label));
+    onclick: () => selectChat(t.id) }, el("span", { class: label.length > 2 ? "compact" : "" }, label));
   const hint = $("recent-hint");
   function show() {
     const box = button.getBoundingClientRect();
@@ -517,6 +517,7 @@ async function refresh() {
   overview = data;
   drawSide();
   drawEmpty();
+  if (room) drawPlans();
 }
 
 async function checkAgent(item, force = false) {
@@ -608,7 +609,7 @@ function resetSide() {
 /* ---------- Chat ---------- */
 
 // The list of plans is on screen. Other pages use the same window.
-const plansOpen = () => journal.open && !selectedPlan && $("journal-title").textContent === "Plans";
+const plansOpen = () => journal.open && listing;
 
 // Open the first pending decision, one specific message, or the first manuscript change.
 function land(target) {
@@ -673,12 +674,8 @@ function syncCards(event) {
 function receive(event, landing = false, how) {
   if (event.type === "snapshot") {
     const fresh = !room || room.id !== event.room.id;
-    const previousPage = selectedPlan;
     room = event.room;
-    if (previousPage && room.plans[previousPage] ? fallback.hidden && !pages.querySelector("textarea") : plansOpen()) {
-      if (previousPage) viewPlan(room.plans[previousPage]);
-      else plansMenu();
-    }
+    renewPlans();
     if (fresh) {
       stick = true;
       currentMode = "ask";
@@ -690,6 +687,7 @@ function receive(event, landing = false, how) {
     drawRoom();
     drawSide();
     if (!fresh) refresh().catch(() => {});
+    if (fresh && !$("plans").hidden && mattersOf !== room.project) setTimeout(() => { if (room) loadMatters().catch(() => {}); },800); // So that the list opens at once.
     if (fresh) {
       $("text").value = drafts.get(room.id) || "";
       $("send").disabled = sending.has(room.id);
@@ -711,8 +709,10 @@ function receive(event, landing = false, how) {
     if (event.message.closed_for) refresh().catch(() => {});
     if (event.message.report_for || event.message.plan) {
       refresh().catch(() => {});
-      if (plansOpen()) plansMenu();
-      else if (selectedPlan && selectedPlan === event.message.report_for && !pages.querySelector("textarea")) viewPlan(room.plans[selectedPlan]);
+    }
+    if (event.message.report_for || event.message.plan || event.message.closed_for || isPlan(event.message)) {
+      drawPlans();
+      renewPlans();
     }
     appendMessage(event.message);
     book.hear(event.message);
@@ -728,7 +728,6 @@ function receive(event, landing = false, how) {
       refreshDecision(room.plans[plan.previous].message);
       for (const report of room.messages) if (report.report_for === plan.previous) refreshDecision(report.id);
     }
-    if (journal.open && selectedPlan === plan.previous && !pages.querySelector("textarea")) viewPlan(room.plans[plan.previous]);
   } else if (event.type === "deferred") {
     room.deferred = event.deferred;
     const active = $("message-" + event.id)?.contains(document.activeElement);
@@ -760,6 +759,7 @@ function receive(event, landing = false, how) {
       if (book.active()) book.comments.draw();
       document.querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
       refresh().catch(() => {});
+      renewPlans();
     }
     if (batch) { // Complete. Its changes come up together.
       for (const m of room.messages) if (m.batch === batch) refreshDecision(m.id);
@@ -833,6 +833,7 @@ function seatLine(who) {
 function drawEmpty() {
   const box = $("empty");
   box.hidden = !!room?.messages.some(m => !m.hand);
+  box.classList.toggle("home",!room);
   if (box.hidden) return;
   if (room) {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
@@ -928,27 +929,11 @@ function more(...items) {
       button.setAttribute("aria-expanded","true");
       shutMenu = shut;
       // Open upwards unless the top of the chat is too close.
-      const above = button.getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
+      const above = button.getBoundingClientRect().top - (button.closest("#journal-body") || $("scroll")).getBoundingClientRect().top;
       list.classList.toggle("below",above < list.offsetHeight + 12);
     } }, icon("more",false));
   for (const item of items) item.setAttribute("role","menuitem");
   return el("div", { class: "more" }, button, list);
-}
-
-function closeAction(m) {
-  const start = action("Close", () => {
-    confirm.disabled = !!room.busy;
-    start.replaceWith(confirm, cancel);
-    cancel.focus({preventScroll:true});
-  }, "quiet", true);
-  const confirm = action("Close item", e => act(e, "close", { message:m.id }), "quiet", true);
-  const cancel = action("Cancel", () => {
-    confirm.replaceWith(start);
-    cancel.remove();
-    start.disabled = !!room.busy;
-    start.focus({preventScroll:true});
-  }, "quiet");
-  return start;
 }
 
 function icon(name, small = true) {
@@ -976,33 +961,51 @@ function reviewBar(by, chat, middle, ...main) {
   return [el("div", { class: "review-nav" }, logo, ...middle), el("div", { class: "review-main" }, ...main)];
 }
 
+/* What a discussion leads to: a consensus, a plan, a report or a question. A frame means that something can still be done.
+   Whoever wrote it stands above, the closing row below, as with any other answer. What is settled is one line without a
+   frame, with the name it has in the list of plans. */
 const cardIcon = kind => el("span", { class: "card-icon" }, icon(kind));
+const joined = facts => facts.filter(Boolean).flatMap((fact, i) => i ? [" · ", fact] : [fact]);
+const cardTitle = (title, facts) => el("span", { class: "card-what" }, el("strong", { title }, title), el("small", {}, ...joined(facts)));
+const closing = (m, text = m.text) => [workSteps(m), text ? copyButton(text) : null, replyButton(m), chatStamp(m.ts)];
+// In the column of the answers, without a speaker.
+const plain = (...nodes) => el("article", { class: "msg outcome" }, el("div", { class: "stack" }, ...nodes));
 
-function resultCard(m, kind, label, ...content) {
-  const report = kind === "report";
-  return el("section", { class: "card " + kind + "-card" + (report ? "" : " decision"), "aria-label": label },
-    el("header", {}, cardIcon(kind), el("div", { class: "meta" }, el("strong", {}, label),
-      report ? null : speakerTag(m)), stamp(m.ts)), ...content);
+function resultCard(kind, label, title, facts, ...content) {
+  return el("section", { class: "card " + kind + "-card", "aria-label": label },
+    el("header", {}, cardIcon(kind), cardTitle(title,facts)), ...content);
 }
 
-function record(kind, label, title, ts, ...details) {
-  return el("details", { class: "record " + kind + "-card" },
-    el("summary", {}, cardIcon(kind),
-      el("span", { class: "record-info" }, el("small", {}, label), el("strong", { title }, title)), stamp(ts),
-      el("span", { class: "chevron", "aria-hidden": "true" })),
-    el("div", { class: "record-body" }, ...details));
+// It leads to the text among the plans.
+function settled(kind, title, facts, open) {
+  return el("button", { type: "button", class: "settled " + kind + "-card", onclick: open }, cardIcon(kind), cardTitle(title,facts), icon("right"));
 }
 
+// It opens on the spot: an answered question, or work from before the plans had a list.
+function record(kind, title, facts, m, ...details) {
+  const answers = !m.task_id && !m.change;
+  return plain(el("details", { class: "record " + kind + "-card" },
+    el("summary", { class: "settled" }, cardIcon(kind), cardTitle(title,[...facts,chatStamp(m.ts)]), icon("down")),
+    el("div", { class: "record-body" }, ...details, answers ? el("div", { class: "foot" }, workSteps(m), replyButton(m)) : null)));
+}
+
+const draftName = m => m?.matter ? "Draft " + m.matter.n : null;
+const nameOf = m => m.matter?.title || m.text.match(/^#{1,3}\s+(.+)$/m)?.[1] || room.title;
+
+// An approved plan is handed over next. It is settled once the talk goes on or a report has come back.
 function planCard(id) {
-  const plan = room.plans[id];
-  const ts = plan.ts || room.messages.find(m => m.plan === id)?.ts;
-  const old = superseded(id);
-  return el("section", { class:"plan", id:"plan-"+id },
-    record(old ? "history" : "approved", (old ? "Superseded" : "Approved") + " · " + version(plan), plan.title, ts,
-      decisions(action("View plan",()=>viewPlan(plan),"primary"),
-        ...(old ? [action("Add report",()=>editEntry(plan,false)), more()] :
-          [action("Update plan",()=>editEntry(plan,true),"",true), more(action("Add report",()=>editEntry(plan,false)))])),
-      ...(plan.tasks || []).map(t => t.report ? rec("Earlier report · " + t.provider,t.report) : null)));
+  const plan = room.plans[id], old = superseded(id), draft = room.messages.find(m => m.id === plan.message);
+  const end = room.messages.findIndex(m => m.plan === id), ts = plan.ts || room.messages[end]?.ts;
+  const handed = room.messages.some((m, i) => m.report_for === id || end >= 0 && i > end && m.who === "user" && !m.decision && !m.report_for);
+  const facts = [old ? "Superseded" : "Approved", draftName(draft), chatStamp(ts)], view = () => viewPlan(plan);
+  if (old || handed || end < 0) return el("div", { class: "plan", id: "plan-" + id }, settled(old ? "history" : "approved",plan.title,facts,view));
+  const copy = action("Copy instructions", () => copyChecked(api("/api/threads/" + room.id + "/handoff",{ plan:id },10).then(({ brief, notice }) => {
+    if (!brief) throw new Error(notice);
+    return brief;
+  }), () => copied(copy)), "primary");
+  return el("div", { class: "plan", id: "plan-" + id }, resultCard("approved","Approved plan",plan.title,facts,
+    decisions(copy, action("View plan",view), more(action("Update plan",() => editEntry(plan,true),"",true),
+      action("Add report",() => editEntry(plan,false)), action("Reply",() => setQuote(plan.message))))));
 }
 
 function replyField(m, state, placeholder) {
@@ -1027,35 +1030,36 @@ function summaryBody(m) {
   return body;
 }
 
+const consensusName = m => "Consensus" + (m.matter?.n > 1 ? " " + m.matter.n : "");
+const usedInText = m => room.messages.some(x => x.uses === m.id) && "used in the text";
+
 function summaryCard(m) {
   const stale = room.summary_card?.message === m.id && room.summary_card.stale;
-  const card = resultCard(m, "summary", "Debate summary",
+  return resultCard("summary", "Consensus", nameOf(m), [consensusName(m), usedInText(m)],
     el("div", { class: "bubble", "data-id": m.id }, summaryBody(m)),
-    actions(stale ? action("Update summary", e => act(e,"update-summary",{message:m.id}),"",true)
-      : action("Draft plan", e => act(e,"respond",{message:m.id}),"",true), closeAction(m)), workSteps(m));
-  card.classList.add("optional");
-  return card;
+    decisions(...(stale ? [action("Update consensus", e => act(e,"update-summary",{message:m.id}),"",true)] : [
+      // While the text is open, what was agreed can go straight into it. A plan is for work elsewhere.
+      book.active() ? action("Use consensus", () => setQuote(m.id,true),"",true) : null,
+      action("Draft plan", e => act(e,"respond",{message:m.id}),"",true)]),
+    more(action("Close", e => act(e,"close",{message:m.id}),"",true))));
 }
 
 function reportCard(m) {
-  const plan = room.plans[m.report_for];
-  const label = m.imported ? "Project report" : "Report";
-  return resultCard(m, "report", plan ? label + " · " + version(plan) : label,
-    plan && el("strong", {}, plan.title),
+  const plan = room.plans[m.report_for], label = m.imported ? "Project report" : "Report";
+  const next = plan && Object.values(room.plans).find(p => p.previous === plan.id);
+  const facts = [label, (next || plan?.previous) && draftName(room.messages.find(x => x.id === plan.message)), next && next.ts <= m.ts && "earlier version"];
+  // The new version has taken it up. One that comes later is still to be read.
+  if (next && next.ts > m.ts) return plain(settled("report",plan.title,[...facts,chatStamp(m.ts)],() => viewText(m.id)));
+  return plain(resultCard("report", label, plan?.title || room.title, facts,
     el("div", { class: "bubble", "data-id": m.id }, markdown(m.text)),
-    plan && actions(action("View plan",()=>viewPlan(plan),"link"),
-      superseded(plan.id) ? el("span",{class:"hint"},"Earlier version") :
-      action("Update plan",()=>editEntry(plan,true,m),"link",true)));
+    plan && decisions(next ? null : action("Update plan",() => editEntry(plan,true,m),"",true), action("View plan",() => viewPlan(plan)))),
+    el("div", { class: "foot" }, ...closing(m)));
 }
 
 function planChoice(m) {
   const body = markdown(m.text);
-  const heading = body.querySelector(":scope > h3:first-child, :scope > h4:first-child");
-  const title = heading?.textContent || room.title;
-  if (latestPlan !== m.id) {
-    return record("plan", "Earlier draft", title, m.ts, speakerTag(m), body,
-      ...room.messages.filter(r => r.review_of === m.id).map(reviewNote), workSteps(m));
-  }
+  const heading = body.querySelector(":scope > h3:first-child, :scope > h4:first-child"), title = heading?.textContent || nameOf(m);
+  heading?.remove(); // The card has it as its title.
   const state = editing.get(m.id) || {};
   const content = el("div", { class: "plan-text", hidden: !state.open }, body);
   const intro = body.querySelector(":scope > p")?.textContent;
@@ -1068,7 +1072,7 @@ function planChoice(m) {
     if (preview) preview.hidden = state.open;
     view.textContent = state.open ? "Hide plan" : "View plan";
     view.setAttribute("aria-expanded", String(state.open));
-    if (state.open) view.closest(".decision").scrollIntoView({ block: "nearest" });
+    if (state.open) view.closest(".card").scrollIntoView({ block: "nearest" });
   };
   const view = action(state.open ? "Hide plan" : "View plan", unfold);
   const peek = () => { if (getSelection().isCollapsed) unfold(); };
@@ -1113,18 +1117,18 @@ function planChoice(m) {
   if (state.revising) toggle(true,state.deciding);
   const label = outdated ? (room.busy ? "New input" : "Revision needed")
     : incomplete ? (room.busy ? "In review" : "Review incomplete")
-    : disputed ? "Open concerns" : "Reviewed";
+    : disputed ? "Open concerns" : NAMES[otherSeat(m.who)] + " agrees";
   const feedback = review && reviewNote(review);
   if (feedback && (disputed || incomplete)) feedback.open = true;
   const basedOn = room.plans[m.base_plan];
-  return resultCard(m, "plan", "Plan",
-    // The title and the excerpt open the plan as well.
-    el("div", { class: "card-title", onclick: peek }, heading?.nextElementSibling ? heading : el("strong", {}, title),
-      el("span", { class: disputed || outdated || (incomplete && !room.busy) ? "status attention" : "status" }, label)),
+  const card = resultCard("plan", "Plan", title,
+    [draftName(m), disputed || outdated || (incomplete && !room.busy) ? el("b", { class: "attention" }, label) : label],
     preview,
     basedOn ? el("p",{class:"hint"},"Updates " + planLabel(basedOn)) : null,
     outdated ? el("p",{class:"hint"},"Revise from the discussion or give specific feedback.") : null,
-    feedback, buttons, edit, content, workSteps(m));
+    content, feedback, buttons, edit);
+  card.querySelector("header").onclick = peek; // The title opens the plan as well.
+  return card;
 }
 
 function questionCard(m) {
@@ -1166,57 +1170,44 @@ function questionCard(m) {
   enableConfirm();
   const deferred = room.deferred?.includes(m.id);
   const toggle = e => act(e,"defer",{message:m.id,later:!deferred});
-  const body = deferred ? actions(action("Resume",toggle,"link resume"),closeAction(m)) :
-    el("div", { class: "edit question" }, m.text ? el("div", {class:"bubble", "data-id":m.id}, markdown(m.text)) : null, choices, own,
-      actions(action("Later",toggle,"quiet"), closeAction(m)));
-  const card = resultCard(m, "feedback", deferred ? "Feedback · Deferred" : "Feedback",
-    el("strong", {}, q.question), body, workSteps(m));
-  if (deferred) card.classList.add("optional");
-  return card;
+  const close = more(action("Close", e => act(e,"close",{message:m.id}),"",true));
+  return resultCard("feedback", "Question", q.question, ["Question", deferred && "for later"],
+    ...(deferred ? [actions(action("Resume",toggle,"resume"),close)] :
+      [el("div", { class: "edit question" }, m.text ? el("div", {class:"bubble", "data-id":m.id}, markdown(m.text)) : null, choices, own),
+        actions(action("Later",toggle),close)]));
+}
+
+function questionRecord(m, reply) {
+  const q = m.question, chosen = q.options[reply.selection], words = !reply.closed_for && (reply.comment || !chosen && !reply.stage && reply.text);
+  return record("feedback", q.question, [reply.closed_for ? "Question closed" : "Answered" + (chosen || words ? ": " + (chosen || words) : "")], m,
+    m.text ? markdown(m.text) : null, el("p", { class: "hint" }, q.options.join(" · ")), words ? el("p", { class: "answer" }, words) : null);
 }
 
 function decisionMessage(m) {
-  const reply = replies.get(m.id);
-  if (reply?.closed_for || (m.stage === "summary" && !reply && latestSummary !== m.id)) {
-    const summary = m.stage === "summary";
-    const title = m.question?.question || (summary && m.text.split("\n").find(line => line.trim() && !line.startsWith("#")))
-      || m.text.replace(/^#+\s*/,"").split("\n")[0] || room.title;
-    const label = m.question ? "Feedback closed" : !summary ? "Draft withdrawn" :
-      reply ? "Summary closed" : "Earlier summary";
-    return record(m.question ? "feedback" : summary ? "summary" : "plan", label, title, m.ts,
-      speakerTag(m), summary ? summaryBody(m) : markdown(m.text),
-      m.question ? el("p", {class:"hint"}, m.question.options.join(" · ")) : null,
-      ...room.messages.filter(r=>r.review_of===m.id).map(reviewNote), workSteps(m));
+  if (approved.has(m.id)) return plain(planCard(approved.get(m.id)));
+  const reply = replies.get(m.id), summary = m.stage === "summary";
+  if (m.question && reply) return questionRecord(m,reply);
+  if (!m.question && (reply || m.id !== (summary ? latestSummary : latestPlan))) {
+    const end = summary ? reply?.closed_for ? "closed" : reply ? "plan drafted" : usedInText(m) :
+      reply?.closed_for ? "withdrawn" : reply && !reply.stage && "revision requested";
+    return plain(settled(summary ? "summary" : "plan",nameOf(m),[summary ? consensusName(m) : draftName(m) || "Draft",end,chatStamp(m.ts)],() => viewText(m.id)));
   }
-  if (reply) {
-    const chosen = m.question?.options[reply.selection];
-    if (reply.summary_of && isProposal(reply)) {
-      const title = reply.text.match(/^#{1,3}\s+(.+)$/m)?.[1] || room.title;
-      return record("summary", "Debate summary · Plan drafted", title, m.ts, speakerTag(m), summaryBody(m), workSteps(m));
-    }
-    return record(m.question ? "feedback" : "plan", chosen ? "Selected" : m.question ? "Answered" : "Revision requested",
-      chosen || m.question?.question || room.title, reply.ts,
-      speakerTag(m),
-      m.text ? markdown(m.text) : null, m.question ? el("strong", {}, m.question.question) : null,
-      ...room.messages.filter(r=>r.review_of===m.id).map(reviewNote),
-      reply.stage ? null : el("p", { class: "answer" }, reply.text), workSteps(m));
-  }
-  if (m.question) return questionCard(m);
-  if (approved.has(m.id)) return el("div", {}, planCard(approved.get(m.id)));
-  if (m.stage === "summary") return summaryCard(m);
-  return planChoice(m);
+  const card = m.question ? questionCard(m) : summary ? summaryCard(m) : planChoice(m), waits = !summary && !room.deferred?.includes(m.id);
+  card.classList.add("decision");
+  card.classList.toggle("optional",!waits);
+  return bubble(m.who,[speakerTag(m)],[card],closing(m,m.question ? [m.text,m.question.question,m.question.options.map(o => "- " + o).join("\n")].filter(Boolean).join("\n\n") : m.text));
 }
 
-/* Approved versions only. No thread discovery, delivery, or state inference. */
+/* Plans, consensus and reports of the project. The server says what belongs together. */
 const journal = $("journal"), pages = $("journal-body"), tools = $("journal-tools"), controls = $("journal-actions");
 const notice = $("journal-status"), fallback = $("copy-manually");
-let page = 0, selectedPlan = null;
+let page = 0, listing = false, shownStep = null; // The list of plans, or one of its texts
 const version = plan => "v" + (plan.version || 1);
 const superseded = id => Object.values(room.plans).some(p => p.previous === id);
 const planLabel = p => p.title + " · " + version(p);
-const reportsFor = p => room.messages.filter(m => m.report_for === p.id);
 const rec = (caption, text) => el("details", { class:"reference" }, el("summary", {}, caption), markdown(text));
-const reviewNote = m => rec("Review · " + speakerName(m), m.text || "Review stopped.");
+const reviewNote = m => el("details", { class: "reference review-note" },
+  el("summary", { title: "Review" }, face(m.who), speakerName(m)), markdown(m.text || "Review stopped."));
 const projectReports = new Map();
 
 // A page that starts with typing comes down from the top on a phone. There its field stays clear of the keyboard.
@@ -1226,8 +1217,10 @@ function showPage(title, id = null, typing = false, readerTool = false) {
   if (journal.open && sheet.matches && typing !== journal.classList.contains("down") && !matchMedia("(prefers-reduced-motion: reduce)").matches)
     journal.animate({translate:["0 " + (typing ? -100 : 100) + "%","none"]},{duration:320,easing:"cubic-bezier(.32,.72,0,1)"});
   journal.classList.toggle("down",typing);
-  selectedPlan = id;
+  listing = false;
+  shownStep = null;
   $("journal-title").textContent = title;
+  $("journal-title").title = "";
   $("journal-back").hidden = !id;
   $("journal-back").onclick = () => plansMenu();
   notice.textContent = "";
@@ -1288,15 +1281,15 @@ async function copyText(event, text) {
   }
 }
 
-const currentPlans = () => Object.values(room.plans).filter(p => !superseded(p.id)).reverse();
-
-// The button only takes up room once there is an approved plan to open.
+// The button leads to every plan and consensus of the project. Its number says what waits for a decision.
 function drawPlans() {
-  const n = currentPlans().length, button = $("plans"), label = n === 1 ? "Approved plan" : n + " approved plans";
-  button.hidden = !n;
-  button.title = label;
+  const mine = t => t?.project === room.project;
+  const n = overview.waiting.filter(w => w.kind === "plan" && mine(overview.threads.find(t => t.id === w.chat))).length;
+  const button = $("plans"), label = "Plans" + (n ? ", " + n + " to decide" : "");
+  button.hidden = !room.messages.some(isPlan) && !Object.keys(room.plans).length && !overview.threads.some(t => mine(t) && t.plans);
+  button.title = "Plans";
   button.setAttribute("aria-label",label);
-  $("plan-count").hidden = n < 2;
+  $("plan-count").hidden = !n;
   $("plan-count").textContent = n;
 }
 
@@ -1305,60 +1298,184 @@ async function saveChat() {
   catch (error) { toast(error.message); }
 }
 
-function plansMenu(shortcut = false) {
-  const active = currentPlans();
-  if (shortcut && active.length === 1) return viewPlan(active[0]);
-  showPage("Plans");
-  for (const p of active) {
-    const ts = p.ts || room.messages.find(m => m.plan === p.id)?.ts;
-    const reports = reportsFor(p);
-    const line = [ts && clock(ts), version(p), reports.length && count(reports.length,"report")].filter(Boolean).join(" · ");
-    const item = action(p.title, () => viewPlan(p), "plan-item");
-    item.append(el("small",{},line));
-    pages.append(item);
-  }
+// One entry for each matter, the way the drafts are listed: folded, the latest first, under its day.
+let matters = [], mattersOf = null, listTop = 0;
+const spreadMatters = new Set();
+async function loadMatters() {
+  const { id, project } = room, request = loadMatters.latest = api("/api/threads/" + id + "/plans", {}, 10), { items } = await request;
+  if (room?.project !== project) return false;
+  if (request !== loadMatters.latest) return loadMatters.latest.then(() => true); // A later answer knows more.
+  const changed = mattersOf !== project || JSON.stringify(items) !== JSON.stringify(matters);
+  matters = items;
+  mattersOf = project;
+  return changed;
 }
 
-async function viewPlan(plan) {
-  const request = showPage(version(plan),plan.id);
-  const old = superseded(plan.id);
-  const prior = room.plans[plan.previous];
-  const next = Object.values(room.plans).find(p => p.previous === plan.id);
-  const origin = room.messages.find(m => m.id === plan.message);
-  const caption = [old ? "Superseded" : "Approved",version(plan),plan.ts && clock(plan.ts)].filter(Boolean);
-  $("journal-title").textContent = caption.join(" · ");
-  const step = (other,sign,title) => {
-    const link = action(version(other), () => viewPlan(other), "link");
-    link.title = title;
-    link[sign === "left" ? "prepend" : "append"](icon(sign));
-    return link;
+async function plansMenu() {
+  const known = mattersOf === room.project, at = page;
+  if (known) listMatters();
+  try {
+    const changed = await loadMatters();
+    if (known && plansOpen()) listTop = pages.scrollTop;
+    if (known ? changed && plansOpen() : at === page) listMatters();
+  } catch (error) { if (!known) toast(error.message); }
+}
+
+// Something was drafted, approved or reported. The list knows it before it is opened, and an open page follows.
+async function renewPlans() {
+  if (mattersOf !== room.project) return;
+  const at = page;
+  if (!await loadMatters().catch(() => false) || at !== page || !plansOpen() && !shownStep || !fallback.hidden) return;
+  const top = pages.scrollTop;
+  if (plansOpen()) listMatters();
+  else await openStep(shownStep.chat,shownStep.message);
+  pages.scrollTop = top;
+}
+
+const longDay = ts => {
+  const date = new Date(ts * 1000), today = new Date(), other = date.getFullYear() !== today.getFullYear();
+  if (date.toDateString() === today.toDateString()) return "Today";
+  today.setDate(today.getDate() - 1);
+  return date.toDateString() === today.toDateString() ? "Yesterday" :
+    date.toLocaleDateString("en-GB",{ day:"numeric", month:"long", ...(other ? { year:"numeric" } : {}) });
+};
+const hour = (ts, beside) => {
+  const date = new Date(ts * 1000);
+  return (beside && date.toDateString() !== new Date(beside * 1000).toDateString() ? chatDate.format(date) + " " : "") + chatHour.format(date);
+};
+const otherSeat = who => everyone.find(seat => seat !== who);
+const PLAN_ICONS = { consensus:"summary", approved:"approved", waiting:"plan", draft:"plan" };
+function planState(c) {
+  const by = c.steps.find(s => s.kind === "draft")?.who;
+  const review = { reviewed:NAMES[otherSeat(by)] + " agrees", disputed:"Open concerns", outdated:"Revision needed",
+    incomplete:"Review incomplete", review:"In review" }[c.state];
+  if (c.kind === "approved") return ["Approved" + (c.version > 1 ? " v" + c.version : ""),c.drafts > 1 && count(c.drafts,"draft")];
+  if (c.kind === "consensus") return ["Consensus",c.used ? "used in the text" : c.state === "closed" && "closed"];
+  return review ? ["Draft " + c.drafts,review] : [c.state === "closed" ? "Withdrawn" : "Not approved",c.drafts > 1 && count(c.drafts,"draft")];
+}
+
+function listMatters() {
+  showPage("Plans · " + projectName(room));
+  listing = true;
+  const list = el("div",{class:"draft-list"}), groups = new Map([["waiting",[]]]);
+  for (const c of matters) {
+    const day = c.kind === "waiting" ? "waiting" : longDay(c.ts);
+    if (!groups.has(day)) groups.set(day,[]);
+    groups.get(day).push(c);
+  }
+  for (const [day,items] of groups) if (items.length)
+    list.append(el("section",{"data-draft":day === "waiting" ? "Pending" : "Day"},
+      el("h3",{},day === "waiting" ? items.length + " to decide" : day),el("div",{},...items.map(matterRow))));
+  if (!list.childElementCount) list.append(el("p",{class:"hint"},"Plans and consensus will appear here."));
+  pages.append(list);
+  pages.scrollTop = listTop;
+}
+
+function matterRow(c) {
+  const several = c.steps.length > 1;
+  const list = several && el("ol",{class:"draft-places",hidden:!spreadMatters.has(c.id)});
+  const head = action(el("span",{class:"draft-mark"},icon(PLAN_ICONS[c.kind])),() => {
+    if (!several) return openStep(c.chat,c.steps[0].message);
+    list.hidden = !list.hidden;
+    if (list.hidden) spreadMatters.delete(c.id); else spreadMatters.add(c.id);
+    unfold();
+  },"draft-head");
+  const facts = [...planState(c),c.reports && count(c.reports,"report"),c.kind === "waiting" ? when(c.ts) : hour(c.ts),c.chat !== room.id && c.chat_title];
+  head.append(el("span",{class:"draft-what"},el("strong",{},c.title),el("small",{},facts.filter(Boolean).join(" · "))));
+  head.title = c.title;
+  const unfold = () => {
+    head.setAttribute("aria-expanded",String(!list.hidden));
+    if (!list.hidden && !list.childElementCount) list.append(...c.steps.map(s => el("li",{},stepRow(c,s))));
   };
-  pages.append(actions(prior && step(prior,"left","Earlier version"),
-    next && step(next,"right","Later version"),
-    action("Add report",()=>editEntry(plan,false),"link"),
-    !old ? action("Update plan",()=>editEntry(plan,true),"link",true) : null));
-  if (plan.reason) pages.append(el("p",{class:"hint"},plan.reason));
-  if (plan.rationale) pages.append(el("p",{class:"hint"},"Decision · " + plan.rationale));
-  if (origin) pages.append(markdown(origin.text));
-  const review = room.messages.find(m => m.id === plan.review);
-  if (review) pages.append(reviewNote(review));
-  for (const r of reportsFor(plan)) pages.append(rec((r.imported ? "Project report" : "Report") + " · " + clock(r.ts),r.text));
-  for (const t of plan.tasks || []) if (t.report) pages.append(rec("Earlier report · " + t.provider,t.report));
-  if (old) { notice.textContent = "History only. Open the current version to hand it off."; return; }
+  if (several) { head.append(icon("down")); unfold(); }
+  return el("div",{class:"draft-entry matter","data-kind":c.kind},el("div",{class:"book-row"},head),list || null);
+}
+
+const stepName = (c, s) => s.kind === "draft" ? "Draft " + s.n : s.kind === "consensus" ? "Consensus" + (c.steps.some(x => x.kind === "consensus" && x.n > 1) ? " " + s.n : "") :
+  s.kind === "plan" ? "Plan" : s.imported ? "Project report" : "Report";
+const stepMark = s => s.kind === "report" ? icon("report") : face(s.who);
+function stepRow(c, s) {
+  const row = action(stepMark(s),() => openStep(c.chat,s.message),"step-row" + (s.approved && !s.old ? " valid" : ""));
+  const many = c.steps.some(x => x.old), note = !s.approved ? null :
+    s.old ? "v" + s.version + ", superseded" : "approved " + (many ? "as v" + s.version + " " : "") + hour(s.approved,s.ts);
+  row.append(el("strong",{},stepName(c,s),note ? el("small",{},note) : null),el("time",{},hour(s.ts,c.kind === "waiting" ? Date.now()/1000 : c.ts)));
+  return row;
+}
+
+// One consensus, draft, approved plan or report. The arrows go along the entry: up to what came later, down to what came before.
+async function openStep(chat, message) {
+  const c = matters.find(x => x.chat === chat && x.steps.some(s => s.message === message));
+  if (!c) return toast("This text is unavailable.");
+  if (plansOpen()) listTop = pages.scrollTop;
+  const at = c.steps.findIndex(s => s.message === message), s = c.steps[at];
+  const request = showPage(c.title,message), title = $("journal-title");
+  title.title = c.title;
+  shownStep = { chat, message };
+  const state = s.approved ? s.old ? "Superseded" : "Approved" : c.kind === "waiting" && s === c.steps.find(x => x.kind === "draft") ? "To decide" : stepName(c,s);
+  const facts = [s.approved && c.steps.some(x => x.old) && "v" + s.version,state !== stepName(c,s) && stepName(c,s),clock(s.approved || s.ts),chat !== room.id && c.chat_title];
+  const source = el("button",{type:"button",class:"step-source",title:"Show in chat","aria-label":"Show in chat",onclick:() => showStep(chat,message)},stepMark(s));
+  const move = (by, name, sign) => el("button",{type:"button",title:name,"aria-label":name,disabled:!c.steps[at+by],
+    onclick:() => openStep(chat,c.steps[at+by].message)},icon(sign));
+  const line = el("div",{class:"plan-step"},source,el("span",{},el("strong",{},state),el("small",{},facts.filter(Boolean).join(" · "))),
+    ...(c.steps.length > 1 ? [move(-1,"Later version","up"),move(1,"Earlier version","down")] : []));
+  pages.append(line);
+  let data;
+  try {
+    data = chat === room.id ? { message:room.messages.find(m => m.id === message), plan:room.plans[s.plan],
+      review:room.messages.findLast(m => m.review_of === message), reply:replies.get(message) } : await api("/api/threads/" + chat + "/plan-step",{ message },10);
+  } catch (error) { if (request === page) notice.textContent = error.message; return; }
+  if (request !== page) return;
+  const items = [], plan = data.plan && { ...data.plan, chat }, origin = data.message, now = c.steps.find(x => x.approved && !x.old);
+  if (plan && s.kind !== "report") {
+    items.push(...(s.old ? [] : [action("Update plan",() => editEntry(plan,true),"",chat === room.id)]),action("Add report",() => editEntry(plan,false)));
+  }
+  if (chat === room.id) items.push(action("Reply",() => { journal.close(); setQuote(message); }));
+  if (items.length) line.append(more(...items));
+  if (plan?.reason) pages.append(el("p",{class:"hint"},plan.reason));
+  if (plan?.rationale) pages.append(el("p",{class:"hint"},"Decision · " + plan.rationale));
+  const body = s.kind === "consensus" ? summaryBody(origin) : markdown(origin.text), first = body.firstElementChild;
+  // The window names the plan already, unless the name was too long for it.
+  if (/^H[3-6]$/.test(first?.tagName) && first.textContent.trim() === c.title && title.scrollHeight <= title.clientHeight+1) first.remove();
+  pages.append(body);
+  if (data.review) pages.append(reviewNote(data.review));
+  if (s.kind === "draft" && data.reply?.reply_to && !data.reply.stage) pages.append(rec("Your request",data.reply.text));
+  for (const t of plan?.tasks || []) if (t.report) pages.append(rec("Earlier report · " + t.provider,t.report));
+  // The cards in the chat hold the decisions: approve or revise a draft, draft a plan from a consensus.
+  const next = state === "To decide" ? "Decide in chat" : c.kind === "consensus" && c.state === "open" && !at && "Continue in chat";
+  if (next) controls.append(action(next,() => showStep(chat,message),"primary"));
+  if (s.kind === "report") {
+    const approvedPlan = now?.plan === s.plan && now;
+    if (approvedPlan) controls.append(action("Update plan",() => editEntry({ id:s.plan,title:c.title,version:now.version,message:now.message,chat },true,origin),"",chat === room.id));
+  }
+  if (s.old) notice.textContent = "History only. Open the current version to hand it off.";
+  if (!plan || s.old || s.kind === "report") return;
   notice.textContent = "Checking the saved version…";
   try {
-    const data = await api("/api/threads/" + room.id + "/handoff", { plan:plan.id }, 10);
+    const handoff = await api("/api/threads/" + chat + "/handoff", { plan:plan.id }, 10);
     if (request !== page) return;
-    notice.textContent = data.notice || "";
-    if (data.brief) tools.append(el("details",{},el("summary",{},"Preview instructions & report path"),el("p",{},data.brief)));
-    controls.append(action("Copy full plan",e=>copyText(e,data.text)));
-    if (data.brief) controls.append(action("Copy instructions",e=>copyText(e,data.brief),"primary"));
+    notice.textContent = handoff.notice || "";
+    if (handoff.brief) tools.append(el("details",{},el("summary",{},"Preview instructions & report path"),el("p",{},handoff.brief)));
+    controls.append(action("Copy full plan",e=>copyText(e,handoff.text)));
+    if (handoff.brief) controls.append(action("Copy instructions",e=>copyText(e,handoff.brief),"primary"));
   } catch (error) { if (request === page) notice.textContent = error.message; }
 }
 
+function showStep(chat, message) {
+  journal.close();
+  openThread(chat,message);
+}
+
+// From the chat straight to the text of a step.
+async function viewText(message, chat = room.id, plan = null) {
+  if (mattersOf !== room.project || !matters.some(c => c.chat === chat && c.steps.some(s => s.message === message && (!plan || s.plan === plan))))
+    try { await loadMatters(); } catch (error) { return toast(error.message); }
+  openStep(chat,message);
+}
+const viewPlan = plan => viewText(plan.message,plan.chat,plan.id);
+
 function editEntry(plan, updating, report = null) {
   const request = showPage(updating ? "Update plan" : "Add report",plan.id,true);
-  const key = room.id + "/" + plan.id + "/" + updating + "/" + (report?.id || "");
+  const source = plan.chat || room.id, key = source + "/" + plan.id + "/" + updating + "/" + (report?.id || "");
   const text = el("textarea", { class:"feedback", rows:updating ? 4 : 8, maxLength: updating ? 2000 : 100000,
     placeholder:updating ? "What changed, and why?" : "Paste results, evidence or a project report path",
     "aria-label":updating ? "Revision instructions" : "Project report", value:projectReports.get(key) || "",
@@ -1373,12 +1490,16 @@ function editEntry(plan, updating, report = null) {
     if (!text.value.trim()) return text.focus();
     save.disabled = true;
     text.readOnly = true;
-    const source = room.id;
     try {
       await api("/api/threads/" + source + (updating ? "/update" : "/add-report"),
         { plan:plan.id,text:text.value,report:report?.id });
       if (projectReports.get(key) === text.value) projectReports.delete(key);
-      if (request === page) { journal.close(); stick=true; follow(); }
+      if (request === page) { // Its chat goes on with it.
+        journal.close();
+        if (source !== room.id) return openThread(source);
+        stick = true;
+        follow();
+      }
     } catch (error) {
       if (request === page) { notice.textContent = error.message; text.readOnly=false; save.disabled=false; }
     }
@@ -1387,7 +1508,7 @@ function editEntry(plan, updating, report = null) {
   text.focus();
 }
 
-$("plans").onclick = () => plansMenu(true);
+$("plans").onclick = () => { listTop = 0; plansMenu(); };
 $("journal-close").onclick = () => journal.close();
 /* A click outside closes a dialog. On phones it is a sheet that can also be pulled back to its edge.
    Neither works once something has been typed. */
@@ -1477,7 +1598,7 @@ function clearKeyboard() {
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
 // A panel fills up after it opened. A notice over it moves along.
 for (const node of [journal,journal.querySelector("footer")]) new ResizeObserver(() => { if (!$("toast").hidden) placeFloats(); }).observe(node);
-journal.onclose = () => { if (!journal.open) { page++; selectedPlan=null; } };
+journal.onclose = () => { if (!journal.open) { page++; listing = false; shownStep = null; } };
 
 const art = () => $("table-art").content.firstElementChild.cloneNode(true);
 
@@ -1540,10 +1661,11 @@ function bubble(who, meta, content, foot) {
       el("div", { class: "foot" }, ...foot)));
 }
 
-// The working steps open below their line. Below an answer an arrow stands for them, on a card their number.
-function workSteps(message, label = count(message.steps?.length, "step")) {
+// The working steps open below the closing row of an answer, where an arrow stands for them.
+function workSteps(message) {
   if (!message.steps?.length) return null;
-  return el("details", { class: "steps" }, el("summary", { title: count(message.steps.length, "step") }, label),
+  const label = count(message.steps.length, "step");
+  return el("details", { class: "steps" }, el("summary", { title: label, "aria-label": label }, icon("right")),
     el("ol", {}, ...message.steps.map(s => el("li", {}, s))));
 }
 
@@ -1592,8 +1714,7 @@ function turnCard(message) {
   const earlier = message.earlier_question;
   const single = message.answers?.length === 1; // One comment needs no number.
   const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
-  const failed = message.status === "error", steps = workSteps(message,icon("right"));
-  steps?.firstChild.setAttribute("aria-label",steps.firstChild.title);
+  const failed = message.status === "error", steps = workSteps(message);
   const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label],
     [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : markdown(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
@@ -1658,7 +1779,7 @@ function jumpToSource(id) {
   const node = reach(() => $("message-" + id));
   if (!node) return;
   stick = false;
-  const record = node.matches("details.record") ? node : node.querySelector(".record");
+  const record = node.querySelector(".record");
   if (record) record.open = true;
   const top = node.getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
   $("scroll").scrollTop += top - 12;
@@ -1666,14 +1787,21 @@ function jumpToSource(id) {
   setTimeout(() => node.classList.remove("referenced"), 1600);
 }
 
-// A message that another one is about: a reply to it, or "Use feedback", which puts it into the text.
+// What is settled shows its text among the plans.
+function toSource(id) {
+  const row = reach(() => $("message-" + id))?.querySelector("button.settled");
+  if (row) row.click(); else jumpToSource(id);
+}
+
+// A message that another one is about: a reply to it, or feedback or a consensus that goes into the text.
 function quoteSnippet(m, use = false) {
   const plan = room.plans[m.report_for || approved.get(m.id)];
-  const label = m.report_for ? "Report" : m.question ? "Feedback" : m.stage === "summary" ? "Summary" :
+  const label = m.report_for ? "Report" : m.question ? "Question" : m.stage === "summary" ? "Consensus" :
     isProposal(m) ? "Plan" : speakerModel(m);
-  const excerpt = (m.question?.question || m.text).slice(0, 180).replace(/[#*>\x60]+/g, "").replace(/\s+/g," ").trim();
-  return el("button", {type:"button", class:"quote", title:"Go to original", onclick:()=>jumpToSource(m.id)}, icon(use ? "edit" : "reply"),
-    el("strong", {}, use ? "Use feedback" : plan ? label + " · " + version(plan) : label), el("span", {}, excerpt));
+  const agreed = m.stage === "summary";
+  const excerpt = (m.question?.question || (agreed ? m.text.replace(/^(#.*$|\s*[-*]\s+)/gm,"") : m.text)).slice(0, 180).replace(/[#*>\x60]+/g, "").replace(/\s+/g," ").trim();
+  return el("button", {type:"button", class:"quote", title:"Go to original", onclick:()=>toSource(m.id)}, icon(use ? "edit" : "reply"),
+    el("strong", {}, use ? agreed ? "Use consensus" : "Use feedback" : plan ? label + " · " + version(plan) : label), el("span", {}, excerpt));
 }
 
 /* What the next message goes with stands above the box as capsules. The purple ones go with it, the grey ones wait.
@@ -1713,23 +1841,20 @@ function messageNode(m) {
   let card;
   if (m.review_of || m.closed_for || m.hand || m.undoes) return null; // What the author changes by hand stays out of the chat.
   if (m.kind === "passage") { // Earlier versions kept a pasted passage in the chat.
-    card = record("history", "Manuscript · " + m.label, m.text.replace(/\s+/g," ").slice(0,98), m.ts, el("div", {class:"raw-passage"}, m.text));
+    card = record("history", m.text.replace(/\s+/g," ").slice(0,98), ["Manuscript · " + m.label], m, el("div", {class:"raw-passage"}, m.text));
   } else if (m.report_for) card = reportCard(m);
   else if (m.task_id) {
     const t = room.tasks[m.task_id] || room.plans[m.source_plan]?.tasks?.find(t => t.id === m.task_id);
     const report = m.kind === "report";
     const text = report ? t?.report || m.text : t?.prompt || m.text;
-    card = record(report ? "report" : "history", report ? "Earlier report" : "Earlier handoff",
-      t?.provider || clock(m.ts), m.ts, markdown(text));
-    if (!report && t?.report && !room.messages.some(x => x.task_id === m.task_id && x.kind === "report"))
-      card.querySelector(".record-body").append(markdown(t.report));
+    const rest = !report && t?.report && !room.messages.some(x => x.task_id === m.task_id && x.kind === "report");
+    card = record(report ? "report" : "history", report ? "Earlier report" : "Earlier handoff", [t?.provider], m, markdown(text), rest ? markdown(t.report) : null);
   } else if (m.plan || m.reply_to) return null;
   else if (isPlan(m) || m.question || approved.has(m.id)) card = decisionMessage(m);
   else if (m.change) {
     const item = room.changes[m.change];
     if (!item) return null;
-    card = record("history", "Earlier local work", item.status, m.ts,
-      markdown([item.worktree,...(item.files || []).map(f=>f.path)].filter(Boolean).join("\n\n")));
+    card = record("history", "Earlier local work", [item.status], m, markdown([item.worktree,...(item.files || []).map(f=>f.path)].filter(Boolean).join("\n\n")));
   } else if (m.who === "user") {
     const from = m.uses || m.quote, source = from && room.messages.find(x => x.id === from);
     const origin = source && quoteSnippet(source,!!m.uses);
@@ -1746,27 +1871,12 @@ function messageNode(m) {
   } else if (m.who === "system") {
     card = el("p", { class: "note" + (m.status === "error" ? " bad" : "") }, m.text);
   } else card = turnCard(m);
-  // A card keeps its arrow in the header. An answer has it in its closing row, the author's own words need none.
-  const bar = !m.task_id && !m.change && !m.decision && m.status !== "error" && (m.who !== "system" || m.report_for) && card.querySelector("header, .record-body");
-  if (bar) {
-    const menu = bar.querySelector(".popup");
-    if (menu) {
-      const item = action("Reply", () => setQuote(m.id));
-      item.setAttribute("role","menuitem");
-      menu.append(item);
-    } else {
-      const reply = replyButton(m);
-      if (bar.matches(".record-body")) reply.append("Reply");
-      (bar.matches(".record-body") && bar.querySelector(".acts") || bar).append(reply);
-    }
-  }
   card.id = "message-" + m.id;
   return card;
 }
 
 // Preserve open records and their nested reviews or steps across server updates.
 function keepOpen(before, after) {
-  if (before.matches("details.record[open]") && after.matches("details.record")) after.open = true;
   for (const open of before.querySelectorAll("details[open]")) {
     const match = [...after.querySelectorAll("details")].find(d => d.className === open.className &&
       (!d.matches(".reference") || d.firstChild.textContent === open.firstChild.textContent));
@@ -1788,6 +1898,10 @@ function refreshDecision(id) {
 function appendMessage(message) {
   if (message.review_of) refreshDecision(message.review_of);
   if (message.plan) refreshDecision(room.plans[message.plan].message);
+  if (message.report_for) refreshDecision(room.plans[message.report_for]?.message);
+  if (message.uses) refreshDecision(message.uses);
+  if (message.who === "user" && !message.decision && !message.report_for) // The talk goes on after an approval.
+    for (const card of $("log").querySelectorAll(".approved-card.card")) refreshDecision(card.closest(".msg").id.slice(8));
   const handled = message.reply_to || message.closed_for;
   if (handled) {
     room.deferred = room.deferred?.filter(mid => mid !== handled);
@@ -1926,19 +2040,17 @@ function foldLong(root = $("log")) {
       stick = false;
       show(open);
       // Return to the message start when collapsing partway through.
-      const top = box.closest(".msg, .card").getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
+      const top = box.closest(".msg").getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
       if (!open && top < 0) $("scroll").scrollTop += top - 12;
     } });
     const show = (open) => {
       box.classList.toggle("folded", !open);
       button.textContent = open ? "Show less" : box.closest(".report-card") ? "Show full report" :
-        box.closest(".summary-card") ? "Show full summary" : "Show more";
+        box.closest(".summary-card") ? "Show full consensus" : "Show more";
       button.setAttribute("aria-expanded", String(open));
     };
     show(!folded.has(box.dataset.id));
-    const bar = box.nextElementSibling;
-    if (bar?.matches(".acts")) bar.prepend(button);
-    else box.append(button);
+    box.append(button);
   }
 }
 

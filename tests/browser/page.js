@@ -1,0 +1,623 @@
+// The page around the chats: login, sidebar, profile, message box, how messages look, and a long chat.
+check(!loginFont.includes("Roundtable"),"private font used before login");
+check(textFont.split(",")[0].includes("Roundtable Sans") && textFont.includes("Anthropic Sans Text") && hasCJK(textFont),"page font");
+const titleFont=family(document.querySelector(".side h1"));
+check(["#text",".threads b",".body",".meta","#title"].every(q=>!document.querySelector(q) || getComputedStyle(document.querySelector(q)).fontVariantNumeric==="tabular-nums"),"digits lost their fixed width");
+check(titleFont.split(",")[0].includes("Roundtable Serif") && hasCJK(titleFont),"only the name and large titles keep the serif");
+check(family(document.querySelector(".add-project input")).split(",")[0].includes("Roundtable Mono"),"a path should be in the code font");
+const touch = document.querySelector('link[rel="apple-touch-icon"]');
+check(new URL(touch.href).pathname==="/apple-touch-icon.png","Home Screen should always get dark");
+for(const selector of ["#login", "#empty"]){
+  const img = document.querySelector(selector+" .table-art img");
+  await img.decode();
+  check(img.currentSrc===$("favicon").href && new URL(img.currentSrc).pathname===
+    (lightTheme.matches ? "/icon-light.png" : "/apple-touch-icon.png"),"wrong theme in "+selector);
+}
+check(toggle.matches("button[aria-controls=side-content][aria-label]") && toggle.querySelectorAll("svg.table-art use").length===3 &&
+  document.querySelectorAll(".side-head .table-art, .top .table-art").length===1,"expected one logo button");
+const palette=()=>[...toggle.querySelectorAll("use")].map(arc=>getComputedStyle(arc).fill).join("/");
+const idleColors=palette();
+check(idleColors===(lightTheme.matches ?
+  "rgb(0, 131, 253)/rgb(128, 48, 255)/rgb(255, 113, 11)" :
+  "rgb(32, 160, 255)/rgb(151, 85, 255)/rgb(255, 138, 48)"),"idle ring palette");
+// The ring stays as it is while a model thinks. The logo above the answer shows that.
+const calmRing=()=>check(palette()===idleColors && !toggle.getAnimations({subtree:true}).length,"the ring changed while a model thinks");
+calmRing();
+async function checkIcons(){
+  const icons=[...$("agents").querySelectorAll("button")];
+  const [partner,gpt]=icons;
+  const ready=()=>icons.every(b=>b.ariaDisabled==="false");
+  check(icons.length===2 && !$("agents").textContent.includes("Check again"),"expected only model icons");
+  await until(ready,"initial status check");
+  for(const [i,key] of [PARTNER,"gpt"].entries()){
+    const button=icons[i];
+    button.scrollIntoView({block:"nearest"});
+    const box=button.getBoundingClientRect(),size=!narrow.matches && matchMedia("(hover: hover)").matches ? 28 : 44;
+    const target=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+    check(button.querySelector(".face svg") && button.getAttribute("aria-label").includes(NAMES[key]) &&
+      button.title && box.width>=size && box.height>=size && button.contains(target),"status icon "+key);
+    check(button.parentNode.textContent.includes(key+"1"),"missing automatic check "+key);
+  }
+  refreshVisibleLimits(); // A simultaneous cached refresh must not swallow a tap.
+  partner.querySelector("svg").dispatchEvent(new MouseEvent("click",{bubbles:true}));
+  partner.click();
+  check(partner.ariaBusy==="true" && gpt.ariaDisabled==="false" && partner.parentNode.textContent.includes("Checking…"),"individual feedback");
+  const halo=getComputedStyle(partner,"::before"), quiet=getComputedStyle(gpt,"::before"), clear="rgba(0, 0, 0, 0)";
+  check(parseFloat(halo.width)<27 && parseFloat(halo.width)>23 && parseFloat(halo.borderTopWidth)>=1 && halo.borderTopColor!==clear && getComputedStyle(partner).backgroundColor===clear && quiet.borderTopColor===clear,
+    "a thin ring marks the check "+[halo.width,halo.borderTopWidth,halo.borderTopColor,quiet.borderTopColor]);
+  await until(ready,"partner refresh");
+  check(partner.parentNode.textContent.includes(PARTNER+"2") && gpt.parentNode.textContent.includes("gpt1"),"refresh crossed seats");
+  gpt.click();
+  await until(ready,"GPT refresh");
+  check(gpt.parentNode.textContent.includes("gpt2") && partner.isConnected && toggle.ariaExpanded==="true","refresh closed the drawer");
+  gpt.click();
+  await until(ready,"failed refresh");
+  check($("toast").textContent.includes("Probe failed") && gpt.parentNode.textContent.includes("gpt2"),"failed refresh lost status");
+  gpt.click();
+  await until(()=>gpt.parentNode.textContent.includes("gpt4"),"retry failed");
+  { const real=api; // A phone drops the long request when the page leaves the screen.
+    api=async(path,...rest)=>{ if(path==="/api/agents/check") throw Error("Cannot reach Roundtable. Check your VPN connection."); return real(path,...rest); };
+    partner.click(); await until(()=>$("toast").textContent.includes("interrupted"),"a dropped check blamed the connection: "+$("toast").textContent);
+    api=async()=>{ throw Error("Cannot reach Roundtable. Check your VPN connection."); };
+    if(narrow.matches){ const r=$("toast").getBoundingClientRect(), side=$("side").getBoundingClientRect(), low=$("agents").getBoundingClientRect(), at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+      check(at===$("toast") && r.left>=side.left && r.right<=side.right && r.bottom<=low.top,"the sidebar hides its own notice "+[r.left,r.right,r.bottom,side.right,low.top]); }
+    await until(ready,"dropped check"); partner.click(); await until(()=>$("toast").textContent.includes("VPN"),"a lost connection was not named"); await until(ready,"lost connection");
+    api=real; }
+}
+await checkSide(!narrow.matches);
+if(!narrow.matches) await checkIcons();
+toggle.click();
+await checkSide(narrow.matches);
+if(narrow.matches) await checkIcons();
+if(!narrow.matches){
+  for(const [title,abbr] of [["reconstruction","Re"],["text review","TR"],["方法章节","方法"],
+      ["@GPT 实验记录","实验"],["in-depth summary","ID"],["ABC Technical Note","ABC"],["exp123 示例","123"]])
+    check(chatAbbreviation(title)===abbr,"abbreviation for "+title);
+  const similar=["方法章节","方法补充","方法补充","方法补充","方法补充","方法补充"].map((title,i)=>({id:String(i),title}));
+  const labels=recentLabels(similar), reversed=recentLabels([...similar].reverse());
+  check(new Set(labels.values()).size===6 && similar.every(t=>labels.get(t.id)===reversed.get(t.id)),"unstable duplicate labels");
+  const recent=()=>[...$("recents").querySelectorAll(".shortcut")];
+  check(recent().length===2 && recent().every((b,i)=>b.dataset.chat===overview.threads[i].id),"cross-project order");
+  const first=recent()[0];
+  { // Before a chat is chosen, the start page stands near the middle, also on a tall screen. Three letters fit their tile.
+    const kept=room, box=$("scroll").getBoundingClientRect(), mark=recentButton(overview.threads[0],"MRM"), tile=mark.firstElementChild;
+    room=null; drawEmpty(); $("log").hidden=true; const seen=$("empty").getBoundingClientRect(), end=$("empty").lastElementChild.getBoundingClientRect().bottom;
+    check(seen.top-box.top>=36 && seen.top-box.top<box.height*.45 && end<box.top+box.height*.75,"the start page is out of place "+[seen.top-box.top,end-box.top,box.height]);
+    $("recents").append(mark); const words=document.createRange(); words.selectNodeContents(tile);
+    check(words.getBoundingClientRect().width<=tile.offsetWidth-4,"a label wider than its tile"); mark.remove();
+    room=kept; drawEmpty(); $("log").hidden=false; }
+  first.click(); await wait(first.dataset.chat);
+  check(recent()[0].getAttribute("aria-current")==="true","recent selection");
+  $("find-chat").click();
+  $("chat-query").value="beta";
+  $("chat-query").dispatchEvent(new Event("input"));
+  check($("chat-search").open && $("chat-results").childElementCount===1,"filter by project");
+  $("chat-results").querySelector("button:not(.pending-dot)").click(); await wait(ids[1]);
+  check(!$("chat-search").open && recent()[0].dataset.chat===first.dataset.chat,"opening changed recency");
+}
+if(narrow.matches) document.elementFromPoint(innerWidth-4,innerHeight/2).click();
+else toggle.click();
+await checkSide(!narrow.matches);
+openThread(ids[0]);
+await wait(ids[0]);
+const heading=document.querySelector(".heading");
+{ // One line for each chat, in columns. A project folds to its name. A chat that is done moves to Archived and comes back.
+  if(narrow.matches){ showSide(true); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
+  await refresh();
+  const touch=narrow.matches || handsOn, high=tablet && narrow.matches ? 50 : touch ? 46 : 34, side=$("side").getBoundingClientRect();
+  const all=q=>[...document.querySelectorAll(q)], group=name=>all(".group").find(g=>g.querySelector(".group-name strong").textContent===name);
+  const line=id=>document.querySelector('.side-list [data-row="'+id+'"]'), named=name=>group(name).querySelector(".group-name");
+  check(all("#projects .project-head, #projects .chat, #project-new").every(n=>n.offsetHeight===high),"rows of the sidebar "+high);
+  const lefts=all("#projects .group-name strong, #projects .chat b, #agents strong, #profile strong").map(n=>n.getBoundingClientRect().left);
+  check(Math.max(...lefts)-Math.min(...lefts)<1.1,"names do not share a column "+lefts);
+  check(innerHeight<=480 || [$("agents"),$("profile")].every(n=>n.getBoundingClientRect().bottom<=innerHeight) && $("profile").getBoundingClientRect().top>=$("agents").getBoundingClientRect().bottom+4,"usage and account at the end");
+  check(getComputedStyle($("agents")).backgroundColor!==getComputedStyle($("side")).backgroundColor,"the usage has no card");
+  named("alpha").click(); check(!line(ids[0]).offsetHeight && line(ids[1]).offsetHeight && named("alpha").ariaExpanded==="false","a project did not fold");
+  await refresh(); check(!line(ids[0]).offsetHeight,"the sidebar forgot a folded project");
+  named("alpha").click(); check(line(ids[0]).offsetHeight && named("alpha").ariaExpanded==="true","a project did not unfold");
+  // A resting finger shows what the pointer shows. Lifting it opens nothing.
+  const chat=()=>line(ids[1]).querySelector(".chat"), away=()=>line(ids[1]).querySelector(".away"), touchAt=(node,type)=>node.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerType:"touch",clientX:50,clientY:50}));
+  check(!away().offsetWidth && !chat().querySelector("time").offsetWidth,"date and archive should wait");
+  touchAt(chat(),"pointerdown"); await new Promise(done=>setTimeout(done,520)); touchAt(chat(),"pointerup"); chat().click();
+  check(room.id===ids[0] && away().offsetWidth>=(touch ? 44 : 28) && away().offsetHeight>=(touch ? 44 : 28) && chat().querySelector("time").offsetWidth && away().getBoundingClientRect().right<side.right &&
+    chat().querySelector("time").getBoundingClientRect().right<=away().getBoundingClientRect().left+1,"holding a chat");
+  touchAt(chat(),"pointerdown"); touchAt(chat(),"pointermove"); touchAt(chat(),"pointerup"); check(away().offsetWidth,"a tap on the same chat closed it");
+  touchAt(line(ids[0]).querySelector(".chat"),"pointerdown"); touchAt(line(ids[0]).querySelector(".chat"),"pointerup"); check(!away().offsetWidth,"the archive stayed after a tap elsewhere");
+  const order=overview.threads.map(t=>t.id).join();
+  away().click(); await until(()=>document.querySelector(".side-list .gone"),"no undo");
+  check(overview.threads.find(t=>t.id===ids[1]).archived && !group("Archived") && document.querySelector(".side-list .gone").offsetHeight===high,"archived in place");
+  document.querySelector(".side-list .gone button").click(); await until(()=>line(ids[1]) && !overview.threads.some(t=>t.archived),"undo");
+  // The open chat: the next one takes its place, and the sidebar stays as it is.
+  line(ids[0]).querySelector(".away").click(); await wait(ids[1]);
+  check($("menu").ariaExpanded==="true","archiving closed the sidebar");
+  await until(()=>document.querySelector(".side-list .gone"),"no undo for the open chat");
+  openThread(ids[0]); await wait(ids[0]); if(narrow.matches) showSide(true);
+  chatMenu(true); check($("chat-archive").textContent==="Move out of Archived","menu of an archived chat"); chatMenu(false);
+  clearTimeout(undoable.get(ids[0])); undoable.clear(); drawSide();
+  check(!line(ids[0]).offsetHeight && $("archived-count").textContent==="1","Archived should start folded");
+  named("Archived").click(); check(line(ids[0]).offsetHeight===high && line(ids[0]).textContent.includes("alpha"),"archived chats");
+  if(!narrow.matches){ showSide(false); check(![...$("recents").querySelectorAll(".shortcut")].some(b=>b.dataset.chat===ids[0]),"archived among the recent chats"); showSide(true); }
+  named("Archived").click();
+  $("chat-archive").click(); await until(()=>!room.archived && group("alpha").contains(line(ids[0])) && !group("Archived"),"did not come back");
+  check(overview.threads.map(t=>t.id).join()===order,"archiving changed the order");
+  if(narrow.matches){ showSide(false); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
+}
+{ // One plan waits. Its number stays on the screen and off the icon of the next button.
+  const badge=$("plan-count").getBoundingClientRect(), sign=$("plans").querySelector("svg").getBoundingClientRect();
+  check($("title").textContent===room.title && $("plans").offsetWidth>=44 && $("plan-count").textContent==="1" && badge.right<=innerWidth-1 && badge.left>sign.left+sign.width/2 && badge.top>=0 && !$("chat-hide").offsetWidth,
+    "expected the chat name and the plans "+[$("plan-count").textContent,badge.left,badge.right,innerWidth]);
+}
+$("title").click();
+check($("chat-menu").offsetHeight>60 && $("chat-leave").hidden && [...$("chat-menu").children].filter(n=>!n.hidden).every(n=>{ const b=n.getBoundingClientRect(); return n.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)); }),"chat menu");
+$("chat-rename").click();
+check($("chat-menu").hidden,"chat menu stayed open");
+check(document.activeElement===$("rename") && $("rename").value===room.title,"title editing");
+$("rename").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
+check($("rename").hidden && $("title").offsetWidth,"restore chat title");
+const mark = $("log").querySelector(".msg.me .face img");
+if(mark){
+  await mark.decode();
+  check(mark.src===$("profile").querySelector(".face img").src &&
+    (plain.matches ? !mark.offsetWidth : mark.width===mark.parentNode.clientWidth && mark.height===mark.width), "avatar size or source");
+  $("profile").click();
+  check(mark.src===$("initial").querySelector("img").src,"profile preview");
+  $("profile-cancel").click();
+}else check($("profile").querySelector(".face").textContent,"initial missing");
+{
+  const originalName=NAMES.user, originalIcon=userIcon;
+  const saveProfile=async()=>{
+    $("profile-form").requestSubmit();
+    await until(()=>!$("profile-dialog").open,"save profile "+$("profile-error").textContent);
+  };
+  $("profile").click();
+  $("nickname").value="Alex";
+  const image=await (await fetch("/apple-touch-icon.png")).blob();
+  const transfer=new DataTransfer();
+  transfer.items.add(new File([image],"test.png",{type:"image/png"}));
+  $("photo-file").files=transfer.files;
+  $("photo-file").dispatchEvent(new Event("change"));
+  await until(()=>pendingPhoto?.startsWith("data:image/png"),"photo preview");
+  $("profile-cancel").click();
+  check(NAMES.user===originalName && userIcon===originalIcon,"cancelled profile changed");
+  $("profile").click();
+  $("nickname").value="Alex";
+  $("photo-file").files=transfer.files;
+  $("photo-file").dispatchEvent(new Event("change"));
+  await until(()=>pendingPhoto?.startsWith("data:image/png"),"photo selection");
+  await saveProfile();
+  await refresh();
+  const icon=$("log").querySelector(".msg.me .face img");
+  await icon.decode();
+  check(icon.naturalWidth===160 && icon.naturalHeight===160 &&
+    icon.src===$("profile").querySelector(".face img").src && NAMES.user==="Alex","photo not persisted");
+  $("profile").click();
+  $("photo-remove").click();
+  $("nickname").value=originalName;
+  await saveProfile();
+  check(!userIcon && $("log").querySelector(".msg.me .face").textContent===initial(originalName),"photo removal");
+}
+if(reduced) check(getComputedStyle(document.querySelector(".side")).transitionDuration==="0s","reduced motion ignored");
+$("text").value="draft for alpha";
+const old = events;
+openThread(ids[1]);
+old.onmessage({data:JSON.stringify({type:"snapshot",room:{id:ids[0]}})});
+check(!room && $("send").disabled,"stale snapshot");
+$("text").value="entered during switch";
+await submit();
+await wait(ids[1]);
+check(!$("text").value,"draft crossed projects");
+$("text").value="draft for beta";
+openThread(ids[0]);
+openThread(ids[1]);
+openThread(ids[0]);
+await wait(ids[0]);
+check($("text").value==="draft for alpha","alpha draft lost");
+const sendingA=submit();
+openThread(ids[1]);
+await wait(ids[1]);
+await sendingA;
+check($("text").value==="draft for beta" && !$("send").disabled,"late response");
+await submit();
+input.value="/";
+drawCommands();
+const listed=()=>$("command-list").hidden ? "" : [...$("command-list").querySelectorAll("code")].map(n=>n.textContent).join();
+check(listed()==="/plan,/debate,/revise","command menu "+listed());
+$("pick-0").click();
+check(currentMode==="plan","plan command");
+activateCommand("chat");
+{ // During an answer there is nothing to start, and a begun command is not sent as a message.
+  const count=room.messages.length, was=room.busy;
+  room.busy="Working"; input.value="/"; drawCommands(); drawButtons(); check(!listed(),"commands offered during an answer");
+  await submit(); await tick(); check(input.value==="/" && room.messages.length===count && $("send-error").textContent.startsWith("Wait"),"a slash went out as a message");
+  room.busy=was; input.value=""; $("send-error").textContent=""; drawComposer(); grow();
+}
+{ // A blank chat shows what the first answer will use, and a tap changes it.
+  const kept=room.messages; room.messages=[]; $("log").hidden=true; drawEmpty();
+  const seats=()=>[...$("empty").querySelectorAll(".seats button")], panel=$("model-panel");
+  check(seats().length===2 && seats().every(b=>b.offsetHeight>=40 && b.querySelector(".face svg").getBoundingClientRect().width===20) && seats()[1].textContent==="Astra 6.3 · xhigh" &&
+    Math.abs(seats()[0].getBoundingClientRect().left-seats()[1].getBoundingClientRect().left)<1 && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"model lines on a blank page "+seats().map(b=>b.textContent));
+  const ring=$("empty").getBoundingClientRect(), pair=$("empty").querySelector(".seats").getBoundingClientRect();
+  check(Math.abs(ring.left+ring.right-pair.left-pair.right)<2,"model lines are not centred");
+  seats()[1].click(); check(!panel.hidden && [...panel.querySelectorAll("legend")].map(n=>n.textContent).join()==="GPT,"+NAMES[PARTNER],"both settings, the tapped one first");
+  const effort=panel.querySelector(".gpt").querySelectorAll("select")[1]; effort.value="medium"; effort.dispatchEvent(new Event("change",{bubbles:true}));
+  await until(()=>seats()[1].textContent==="Astra 6.3 · medium","the blank page kept the old effort");
+  const again=panel.querySelector(".gpt").querySelectorAll("select")[1]; again.value=""; again.dispatchEvent(new Event("change",{bubbles:true}));
+  await until(()=>seats()[1].textContent==="Astra 6.3 · xhigh","default effort not shown again");
+  $("model-done").click(); room.messages=kept; $("log").hidden=false; drawEmpty(); check($("empty").hidden,"blank page over the chat");
+}
+{ // Real pointer clicks carry a count and coordinates. A quick choice is not a double tap.
+  const was=asked, tap=(id,y)=>$(id).dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1,clientX:32,clientY:y}));
+  ask(PARTNER); tap("who",140); tap("seat-gpt",142);
+  check($("who-strip") && asked===PARTNER,"a double tap picked the logo underneath");
+  tap("seat-both",48); check(!$("who-strip") && asked==="both","a quick tap on both was lost");
+  tap("who",140); tap("seat-"+PARTNER,92); check(asked===PARTNER,"a quick tap on the partner was lost");
+  ask(was);
+}
+{ // An @ calls the choices of the model button. The keys move through them, the words stay, and writing on closes them.
+  const type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); }, key=name=>{ const e=new KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}); input.dispatchEvent(e); return e.defaultPrevented; };
+  const strip=()=>$("who-strip"), marked=()=>strip()?.querySelector(".marked")?.dataset.seat, was=asked, count=room.messages.length;
+  ask("gpt"); input.focus(); type("Look at this @");
+  check(strip() && $("command-list").hidden && marked()===PARTNER && input.getAttribute("aria-activedescendant")==="seat-"+PARTNER && document.activeElement===input,"an @ did not call the choices "+marked());
+  check(key("Enter") && asked===PARTNER && input.value==="Look at this " && !strip() && document.activeElement===input && !input.hasAttribute("aria-activedescendant"),"Enter did not choose "+[asked,input.value]);
+  type("Look at this @"); check(marked()==="gpt" && key("ArrowDown") && marked()==="both" && key("ArrowUp") && marked()==="gpt" && key("ArrowUp") && marked()===PARTNER && key("ArrowUp") && marked()==="both" && key("Enter") && asked==="both" && input.value==="Look at this ","the arrows did not reach both "+[asked,input.value]);
+  ask(PARTNER); type("Look @"); type("Look @ again"); check(!strip() && !input.hasAttribute("aria-activedescendant") && !key("ArrowDown"),"writing on did not close the choices");
+  type("@"); check(strip() && marked()==="gpt" && key("Escape") && !strip() && !input.value && asked===PARTNER,"Escape left something behind");
+  type("@"); type("@property"); check(!strip() && input.value==="@property" && $("send").dataset.agent===PARTNER,"a word with an @ was taken for a choice");
+  type("me@"); check(!strip(),"an address called the choices");
+  type("Now @"); $("seat-both").click(); check(asked==="both" && input.value==="Now ","a tap left the @ in the words "+input.value);
+  check(room.messages.length===count,"Enter on a choice sent the message");
+  activateCommand("plan"); type("@"); check(!strip(),"choices for a plan"); activateCommand("chat");
+  type(""); ask(was); input.blur();
+}
+input.value="";
+grow();
+const modelOptions=$("model-fields").querySelector("fieldset.gpt select").options;
+check(modelOptions[0].text==="Default (Astra 6.3)" && modelOptions[1].text==="Astra 6.3" &&
+      modelOptions[2].text==="Sol 6.2" && modelOptions[2].value==="gpt-6.2-sol","GPT model labels or IDs");
+check(speakerName({who:"gpt",model:"gpt-6.2-sol",effort:"high"})==="Sol 6.2 · high" &&
+      speakerName({who:"gpt",model:"gpt-6-luna"})==="Luna 6" &&
+      modelLabel("gpt","GPT-6.1 Terra")==="Terra 6.1" &&
+      modelLabel("gpt","GPT-6.3")==="GPT-6.3","GPT family and version format");
+const message=m=>receive({type:"message",message:m});
+room.candidate={message:"draft",state:"reviewed"};
+message(plan);
+const draft=$("message-draft"), steps=draft.querySelector(".foot .steps");
+check(byline(draft)==="Astra 6.3 · medium" && steps.querySelector("summary").title==="1 step" && draft.querySelector(".foot .copy") && draft.querySelector(".foot .chat-time"),"draft byline and closing row");
+const y=$("composer").getBoundingClientRect().bottom;
+check(draft.querySelector(".card.plan-card.decision:not(.optional)") && draft.querySelector(".plan-text").hidden &&
+      draft.querySelector(".excerpt").textContent==="Long" && draft.querySelector(".card-what small").textContent===NAMES[PARTNER]+" agrees","initial plan disclosure "+draft.querySelector("header").textContent);
+fromMenu(draft,"View plan");
+steps.open=true;
+check(!draft.querySelector(".plan-text").hidden && draft.querySelector(".excerpt").hidden,"expand");
+click(draft,"Revise");
+check(document.activeElement===draft.querySelector(".feedback"),"feedback focus");
+click(draft,"Cancel");
+fromMenu(draft,"Hide plan");
+{
+  const filled=[...draft.querySelectorAll(".decide > button")];
+  check(filled.map(b=>b.textContent).join()==="Approve,Revise" && filled[0].matches(".primary") && !filled[1].matches(".primary"),"a plan offers one main and one second choice");
+  const line=[...filled,draft.querySelector(".more-button")].map(b=>{ const r=b.getBoundingClientRect(); return [r.top,r.bottom]; });
+  check(line.every(r=>Math.abs(r[0]+r[1]-line[0][0]-line[0][1])<2.5),"plan choices wrap "+line.join(" | "));
+  const dots=draft.querySelector(".more-button"), menu=draft.querySelector(".popup");
+  check(!narrow.matches || dots.offsetHeight>=44 && dots.offsetWidth>=44,"the plan menu is too small to tap");
+  dots.click();
+  const area=menu.getBoundingClientRect(), view=$("scroll").getBoundingClientRect();
+  check(!menu.hidden && dots.getAttribute("aria-expanded")==="true" && area.left>=0 && area.right<=innerWidth && area.top>=view.top && area.bottom<=view.bottom,
+    "plan menu is cut off "+[area.left,area.right,area.top,area.bottom,view.top,view.bottom]);
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); check(menu.hidden,"Escape keeps the menu");
+  dots.click(); $("log").click(); check(menu.hidden,"a click elsewhere keeps the menu");
+  draft.querySelector(".card > header").click(); check(!draft.querySelector(".plan-text").hidden,"the title does not open the plan");
+  draft.querySelector(".card > header").click(); check(draft.querySelector(".plan-text").hidden,"the title does not close the plan");
+}
+stick=true;
+message({...plan,id:"long",stage:"answer",text:"Check `report.py`\n\n"+plan.text});
+const replyBody=$("message-long").querySelector(".body");
+check(byline($("message-long"))==="Astra 6.3 · medium","historical label used today's defaults");
+check(family(replyBody)===textFont,"assistant body font");
+const codeFont=family(replyBody.querySelector("code"));
+check(codeFont.includes("Anthropic Mono Web") && codeFont.includes("Roundtable Mono") && hasCJK(codeFont),"code font");
+$("message-long").querySelector(".steps").open=true;
+{
+  const box=$("message-long").querySelector(".bubble"), fold=()=>box.querySelector(".fold"), full=box.offsetHeight;
+  check(!box.classList.contains("folded") && full>innerHeight && fold().textContent==="Show less" &&
+    fold().getBoundingClientRect().top>=box.querySelector(".body").getBoundingClientRect().bottom-1,"a long message should show in full and close at its end");
+  fold().click();
+  check(box.classList.contains("folded") && box.offsetHeight<innerHeight*.6 && fold().textContent==="Show more","message did not close");
+  foldLong();
+  check(box.classList.contains("folded") && box.querySelectorAll(".fold").length===1,"a closed message opened again on redraw");
+  $("message-long").querySelector(".fold").click();
+  check(!$("message-long").querySelector(".folded"),"expand message");
+  $("message-long").querySelector(".steps").open=true;
+  const short=messageNode({...plan,id:"half",stage:"answer",text:"Line\n\n".repeat(Math.floor(innerHeight*.7/36))});
+  $("log").append(short); foldLong();
+  check(short.offsetHeight>innerHeight*.55 && !short.querySelector(".fold"),"a message within one screen needs no control");
+  short.remove();
+}
+receive({type:"busy",busy:"Working"});
+check(draft.querySelector(".approve").disabled,"busy restrictions");
+const shownButtons=()=>[...$("composer").querySelectorAll(".buttons button")].filter(b=>b.offsetWidth);
+const typeChat=text=>{ $("text").value=text; $("text").dispatchEvent(new Event("input")); };
+const chatButton=(node,label)=>{
+  const found=shownButtons(), stop=label==="Interject" ? found.splice(1,1)[0] : null; // Stopping stays possible next to the arrow.
+  const [seat,button,...rest]=found, box=button.getBoundingClientRect(), field=button.closest(".entry").getBoundingClientRect();
+  if(stop){ const s=stop.getBoundingClientRect(), hit=x=>document.elementFromPoint(x,s.top+s.height/2);
+    check(stop===$("stop") && aligned(s.top,box.top) && aligned(s.width,box.width) && aligned(box.left-s.right,12) && stop.contains(hit(s.right-2)) && stop.contains(hit(s.right+1)) && !stop.contains(hit(s.right+4)) && !button.contains(hit(box.left-4)) && button.contains(hit(box.left-1)),"stop next to the arrow "+[s.right,box.left]); }
+  check(!rest.length && seat===$("who") && button===node && button.getAttribute("aria-label")===label && !button.innerText.trim() &&
+    box.width===discSize && aligned(box.width,box.height) && box.right<=field.right && box.bottom<=field.bottom,
+    "expected the model at the left and one round button for "+label);
+};
+chatButton($("stop"),"Stop");
+typeChat("One more point");
+chatButton($("send"),"Interject");
+typeChat("");
+chatButton($("stop"),"Stop");
+const agent={text:"",steps:[],stage:"answer",started:Date.now()/1000,model:"g-test",effort:"xhigh"};
+// A phone answer takes the full width.
+receive({type:"live",all:{gpt:agent,[PARTNER]:{...agent,text:wideText,steps:["Reading"]}}});
+const stream=liveNodes[PARTNER];
+check(aligned(stream.body.getBoundingClientRect().right,$("log").getBoundingClientRect().right-inset) &&
+      aligned(stream.body.getBoundingClientRect().left,$("log").getBoundingClientRect().left+inset),"stream misaligned");
+{ // The time and the current step stand below a running answer.
+  const foot=stream.now.parentElement, time=stream.time.getBoundingClientRect(), step=stream.now.getBoundingClientRect();
+  check(aligned(time.left,stream.body.getBoundingClientRect().left) && time.width && time.right<step.left && aligned(time.top,step.top) &&
+    time.top>=stream.body.getBoundingClientRect().bottom-6 && !foot.querySelector(".face,button"),"closing row of a running answer");
+}
+if(plain.matches){
+  const foot=stream.now.parentElement;
+  check(!liveNodes.gpt.body.querySelector(".typing").offsetWidth,"dots on a phone");
+  check((getComputedStyle(foot.closest(".msg").querySelector(":scope > .face")).animationName==="working")===!reduced,
+    "the logo above should breathe while an answer runs");
+}
+check(byline($("log").querySelector('[data-live="gpt"]'))==="Astra 6.3 · xhigh","stream byline");
+receive({type:"live",agent:PARTNER,model:"new-model"});
+check(byline($("log").querySelector('[data-live="'+PARTNER+'"]'))==="new-model · xhigh","reported model change");
+receive({type:"live",agent:"gpt",delta:"Streaming"});
+await until(()=>liveNodes.gpt.body.textContent==="Streaming","delta");
+calmRing();
+for (const stage of ["independent","critique","summary"]) {
+  receive({type:"live",all:{gpt:{...agent,stage,text:'Analysis\n```roundtable-decision\n{"question":"Unfinished'}}});
+  check(liveNodes.gpt.body.textContent==="Analysis","live choice leaked during "+stage);
+}
+message({...plan,id:"new",stage:"answer",text:"Final"});
+receive({type:"live",all:{}});
+calmRing();
+receive({type:"busy",busy:null});
+check(draft===$("message-draft") && steps.open && !draft.querySelector(".approve").disabled,"history changed");
+check($("composer").getBoundingClientRect().bottom===y,"composer shifted "+
+  [innerWidth,innerHeight,y,$("composer").getBoundingClientRect().bottom]);
+receive({type:"plan",plan:{id:"p",message:"draft",title:"Test",path:"plans/test.md"}});
+message({id:"approved",who:"user",plan:"p",ts:1700000001});
+check(!$("message-draft").querySelector(".approve") && $("plan-p").querySelector(".card.approved-card"),"approval");
+check([...$("plan-p").querySelectorAll(".decide > button")].map(b=>b.textContent).join()==="Copy instructions,View plan" && $("plan-p").querySelector("header").textContent.includes("Approved"),"plan controls");
+{ // Its main button hands it over. Without a saved file it says so.
+  const real=api, sent=[]; api=async(path,body)=>{ sent.push([path,body]); return {brief:"Follow the plan",notice:""}; };
+  const texts=[], write=copyChecked; copyChecked=async(value,done)=>{ texts.push(await value); done(); };
+  click($("plan-p"),"Copy instructions"); await until(()=>texts.length,"no instructions"); check(texts[0]==="Follow the plan" && sent[0][0].endsWith("/handoff") && sent[0][1].plan==="p" && $("plan-p").querySelector(".primary").textContent==="Copied","hand-off from the card");
+  copyChecked=write; api=async()=>({brief:"",notice:"The saved file is missing"}); click($("plan-p"),"View plan"); $("plan-p").querySelector(".more-button").click(); check(!$("plan-p").querySelector(".popup").hidden,"no further actions"); document.body.click(); api=real; if(modal.open) journal.close(); }
+message({id:"q",text:"",status:"ok",stage:"answer",who:PARTNER,ts:1700000000,
+  question:{question:"Which option?",options:["A","B"],recommended:0}});
+const q=$("message-q");
+check(q.querySelector(".card.feedback-card") && !q.querySelector("input:checked") &&
+      q.querySelector(".primary").disabled,"implicit consent");
+receive({type:"busy",busy:"Working"});
+receive({type:"busy",busy:null});
+check(q.querySelector(".primary").disabled,"unanswered choice enabled on idle");
+check(!q.querySelector(".primary").offsetWidth,"confirm shown before an answer");
+q.querySelectorAll("input")[0].click();
+q.querySelectorAll("input")[1].click();
+check(q.querySelectorAll(".choices .choice")[1].contains(q.querySelector(".primary")) && q.querySelector(".primary").offsetWidth &&
+  q.querySelectorAll(".primary").length===1,"confirm not beside the selected answer");
+q.querySelectorAll("input")[1].click();
+check(!q.querySelector("input:checked") && !q.querySelector(".primary").offsetWidth,"second tap did not clear the choice");
+q.querySelector("textarea").value="own";
+q.querySelector("textarea").dispatchEvent(new Event("input"));
+check(q.querySelector("textarea").parentNode.contains(q.querySelector(".primary")) &&
+  q.querySelector(".primary").textContent==="Answer","own answer has no button");
+q.querySelectorAll("input")[1].click();
+q.querySelector("textarea").value="details";
+q.querySelector("textarea").dispatchEvent(new Event("input"));
+drawLog();
+check($("message-q").querySelector("input:checked") && $("message-q").querySelector("textarea").value==="details","lost selection");
+click($("message-q"),"Confirm");
+message({who:"user",id:"answer",text:"B",ts:1700000001,decision:true,reply_to:"q",selection:1});
+check($("message-q").querySelector(".record:not([open])") && $("message-q").textContent.includes("Answered: B") && !$("message-answer"),"duplicate decision");
+$("message-q").querySelector("summary").click();
+drawLog();
+check($("message-long").querySelector(".steps").open,"steps after reconnect");
+check($("message-q").querySelector(".record.feedback-card[open]") &&
+      document.querySelectorAll("#plan-p").length===1,"restored records");
+$("message-q").querySelector("summary").click();
+check(!$("message-q").querySelector(".record").open,"record cannot collapse");
+const legacy={...plan,id:"old",stage:"answer",text:"Old approved plan"};
+message(legacy);
+const oldTitle="VeryLongPlanTitle".repeat(12);
+receive({type:"plan",plan:{id:"old-plan",message:legacy.id,title:oldTitle,path:"plans/old.md"}});
+message({id:"old-approval",who:"user",plan:"old-plan",ts:1700000002});
+drawLog();
+check($("plan-old-plan")?.querySelector(".card,.settled").textContent.includes("Approved"),"legacy approval lost");
+check(!document.querySelector(".folded") && document.documentElement.scrollHeight<=innerHeight+1,"fold and scroll");
+stick=true;
+message({...plan,id:"summary",stage:"summary",text:"## Consensus\n"+"Keep the figure. ".repeat(900)+"\n\n## Disagreements\nNone.\n\n## Open questions\n- Scale bar\n\n## Next steps\nCheck the original."});
+{ const name=$("message-summary").querySelector(".card-what strong"), words=name.textContent; name.textContent="A long question. ".repeat(40);
+  check(name.offsetHeight<=2*parseFloat(getComputedStyle(name).lineHeight)+1,"a pasted question fills the card"); name.textContent=words; }
+const sections=$("message-summary").querySelectorAll(".summary-section");
+check(sections.length===4 && sections[2].querySelector("li").textContent==="Scale bar" &&
+      $("message-summary").querySelector(".summary-card.optional"),"structured summary lost content");
+if($("message-summary").querySelector(".bubble").offsetHeight>innerHeight){ // It shows in full and can be closed.
+check(!$("message-summary").querySelector(".folded"),"summary closed by itself");
+click($("message-summary"),"Show less");
+const folded=$("message-summary").querySelector(".folded .summary-rows");
+// Stacked headings occupy a separate row. Only the body is clamped.
+const preview=sections[0].querySelector(".section-copy");
+check(folded && preview.offsetHeight<55 && preview.scrollHeight>preview.clientHeight && sections[3].getBoundingClientRect().bottom<=folded.getBoundingClientRect().bottom+1,"fold hid disagreements or next steps");
+foldLong($("message-summary"));
+check($("message-summary").querySelectorAll(".bubble > .fold").length===1,"duplicate summary controls on resize");
+click($("message-summary"),"Show full consensus");
+check(preview.offsetHeight>100,"summary not expanded");
+click($("message-summary"),"Show less");
+}
+message({...plan,id:"compact",stage:"summary",text:"## Keep\nA\n## Gaps\nB\n## Check\nC\n## Next\nD"});
+check($("message-compact").querySelectorAll(".summary-rows:not(.stacked) .summary-section").length===4,"compact headings stacked");
+message({...plan,id:"free",stage:"summary",text:"## Outstanding questions\n\nNo agreement yet."});
+check($("message-free").querySelector("h3").textContent==="Outstanding questions" &&
+      $("message-free").querySelector(".body p").textContent==="No agreement yet.","long summary headings");
+message({...plan,id:"en",stage:"summary",text:"## Consensus\nA\n## Disagreement\nB\n## Evidence to check\nC\n## Next step\nD"});
+check($("message-en").querySelector(".stacked .section-copy").textContent==="A","long headings not stacked");
+{ // The card has the whole title. Once the talk goes on, one line with an arrow is left.
+  const card=$("plan-old-plan").querySelector(".card.approved-card"), name=card.querySelector("strong");
+  check(name.textContent===oldTitle && name.scrollHeight<=name.clientHeight+1 && name.clientHeight>46 && card.scrollWidth<=card.clientWidth+1,"title of an approved plan clipped "+[name.clientHeight,name.scrollHeight,card.scrollWidth,card.clientWidth]);
+  message({id:"goes-on",who:"user",text:"Go on",ts:1700000003});
+  const row=$("plan-old-plan").querySelector("button.settled"), caption=row.querySelector("strong"), arrow=row.lastElementChild.getBoundingClientRect();
+  check(!$("plan-old-plan").querySelector(".card") && row.offsetHeight>=44 && arrow.width && arrow.right<=row.getBoundingClientRect().right &&
+      caption.clientHeight<=2*parseFloat(getComputedStyle(caption).lineHeight)+1 && row.textContent.includes("Approved"),"long title displaced the arrow");
+}
+// One set of icons in two sizes, and room for a finger around the small controls.
+check([...document.querySelectorAll(".icon use")].every(n=>document.querySelector(n.getAttribute("href"))?.matches("symbol")),"icon without a drawing");
+check([...document.querySelectorAll(".icon")].filter(n=>n.getClientRects().length).every(n=>
+  (tablet ? [21,28] : [18,24]).includes(n.getBoundingClientRect().width)),"icon squeezed or enlarged");
+if(narrow.matches){
+  check(getComputedStyle($("message-en").querySelector(".body p")).fontSize===(tablet ? "17px" : "16px"),"chat text smaller than the manuscript");
+  check(reach($("title"))>=43,"chat title too small to tap: "+reach($("title")));
+  const reply=[...$("log").querySelectorAll(".msg .reply")].find(n=>n.checkVisibility());
+  reply.scrollIntoView({block:"center"});
+  check(reach(reply)>=43,"reply arrow too small to tap: "+reach(reply));
+  $("text").focus();
+  check(getComputedStyle(document.querySelector(".entry")).boxShadow==="none","focus ring on a phone");
+  $("text").blur();
+}
+message({...plan,id:"chat",stage:"answer",text:"## Consensus\nStill discussing."});
+message({id:"notice",who:"system",text:"Stopped"});
+check($("message-chat").matches(".msg") && $("message-notice").matches(".note"),"ordinary messages became cards");
+message({id:"long-report",who:"user",report_for:"p",text:plan.text,ts:1700000003,imported:true});
+const report=$("message-long-report");
+check(report.querySelector(".card.report-card:not(.decision)") && !report.querySelector(".folded") && report.querySelector(".body").childElementCount===91,"long report not in full");
+click(report,"Show less");
+check(report.querySelector(".folded"),"report did not close");
+click(report,"Show full report");
+check(!report.querySelector(".folded"),"report did not open again");
+click(report,"Show less");
+// Measure the conversation column, independent of sidebars and scrollbar widths.
+const column=$("log").getBoundingClientRect();
+for(const who of ["user","gpt",PARTNER]){
+  const mine=who==="user";
+  const row=messageNode({id:"edges-"+who,who,text:wideText,ts:plan.ts,stage:"answer",status:"ok"});
+  $("log").append(row);
+  const avatar=row.querySelector(".face").getBoundingClientRect();
+  const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect(), foot=row.querySelector(".foot");
+  // Below an answer stand copy, reply and the time. The user's own words have none of them.
+  if(mine) check(!foot.offsetHeight && !row.querySelector(".reply,.copy,.chat-time"),"buttons at the user's own words");
+  else{
+    const parts=[...foot.children], at=parts.map(n=>n.getBoundingClientRect()), glyph=parts[0].querySelector("svg").getBoundingClientRect();
+    check(parts.map(n=>n.className).join()==="copy,reply,chat-time" && at.every((b,i)=>b.width && b.top>=full.bottom-6 && aligned(b.top,at[0].top) && (!i || b.left>=at[i-1].right-0.1)) &&
+      aligned(glyph.left,full.left) && !row.querySelector(".meta .reply,.meta .chat-time") && foot.scrollWidth<=foot.clientWidth+1,"closing row "+who+" "+JSON.stringify(at));
+  }
+  if(plain.matches){
+    // On a phone or a tablet the user keeps a bubble. An answer starts with its logo and model at the left.
+    if(mine) check(!avatar.width && !row.querySelector(".meta").offsetWidth && aligned(full.right,column.right) &&
+      full.width<=column.width*.86+1 && full.width>column.width*.8,"user bubble on a phone");
+    else{
+      const name=row.querySelector(".speaker").getBoundingClientRect();
+      check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
+        getComputedStyle(bubble).backgroundColor==="rgba(0, 0, 0, 0)","answer width on a phone "+who);
+      check(aligned(avatar.left,column.left) && avatar.width===(tablet ? 24 : 20) && name.left>avatar.right && name.left-avatar.right<10 && name.bottom<=full.top &&
+        Math.abs(avatar.top+avatar.height/2-name.top-name.height/2)<2 && ["::before","::after"].every(end=>getComputedStyle(row,end).content==="none"),"logo and model on a phone "+who);
+      check(!foot.querySelector(".face") && !foot.textContent.includes(row.querySelector(".speaker").textContent),"a logo in the closing row "+who);
+      row.scrollIntoView({block:"center"});
+      const at=row.querySelector(".speaker").getBoundingClientRect();
+      check(document.elementFromPoint((at.left+at.right)/2,at.top+at.height/2)?.closest("button.face"),"the model name does not open its settings");
+    }
+    row.remove();
+    continue;
+  }
+  check(mine ? aligned(avatar.right,column.right) : aligned(avatar.left,column.left),"avatar edge "+who);
+  check(aligned(full.left,column.left+inset) && aligned(full.right,column.right-inset),"bubble edges "+who);
+  const padding=narrow.matches ? "15px" : handsOn ? "20px" : "16px";
+  if(!handsOn && !narrow.matches) check(getComputedStyle(document.querySelector(".msg .body")).fontSize==="14px","chat text on a computer");
+  check(getComputedStyle(bubble).paddingInlineStart===padding && getComputedStyle(bubble).paddingInlineEnd===padding,"padding "+who);
+  bubble.querySelector(".body").textContent="Hi";
+  const short=bubble.getBoundingClientRect();
+  const edge=mine ? "right" : "left";
+  check(short.width<full.width/2 && aligned(short[edge],full[edge]),"short message "+who);
+  row.remove();
+}
+// A debate round pairs both speakers, whichever finishes first.
+{
+  const turn=(id,who,stage,group,label)=>({id,who,stage,group,label,status:"ok",ts:plan.ts,text:wideText});
+  const pairs=[turn("r1","gpt","independent","g1"),turn("r2",PARTNER,"independent","g1"),
+    turn("r3",PARTNER,"critique","g2","Critique, round 1"),turn("r4","gpt","critique","g2","Critique, round 1"),
+    turn("r5","gpt","critique","g3","Critique, round 2")];
+  const earlierRounds=$("log").querySelectorAll(".round").length;
+  pairs.forEach(message);
+  const checkRounds=()=>{
+    const rounds=[...$("log").querySelectorAll(".round")].slice(-3);
+    check(rounds.map(n=>n.firstChild.textContent).join("|")==="Independent views|Critique|Critique, round 2","round titles "+rounds.map(n=>n.firstChild.textContent).join("|"));
+    check(!$("log").querySelector(".round .meta")?.textContent.includes("Critique"),"round repeated in the byline");
+    for(const round of rounds.slice(0,2)){
+      const [a,b]=[PARTNER,"gpt"].map(who=>{
+        const node=round.querySelector(":scope > .msg."+who), box=n=>n.getBoundingClientRect();
+        return {face:box(node.querySelector(".face")),bubble:box(node.querySelector(".bubble")),meta:box(node.querySelector(".meta"))};
+      });
+      if(innerWidth<=600) check(aligned(a.bubble.left,b.bubble.left) && aligned(a.bubble.width,column.width) && (a.meta.top>=b.bubble.bottom || b.meta.top>=a.bubble.bottom),"phone round not stacked");
+      else if(plain.matches) check(aligned(a.face.top,b.face.top) && aligned(a.bubble.top,b.bubble.top) && a.face.bottom<=a.bubble.top && b.face.bottom<=b.bubble.top &&
+        aligned(a.bubble.left,column.left) && aligned(b.bubble.right,column.right) && a.bubble.right<b.bubble.left && aligned(a.bubble.width,b.bubble.width) &&
+        [a,b].every(n=>aligned(n.face.left,n.bubble.left) && n.meta.left>n.face.right && n.meta.left-n.face.right<10),"tablet round not side by side");
+      else check(aligned(a.face.top,b.face.top) && aligned(a.face.left,column.left) && aligned(b.face.right,column.right) &&
+        a.face.right<a.bubble.left && a.bubble.right<b.bubble.left && b.bubble.right<b.face.left &&
+        aligned(a.bubble.width,b.bubble.width) && a.bubble.width>=250 && aligned(b.meta.right,b.bubble.right),"round not facing each other");
+    }
+  };
+  checkRounds(); drawLog(); checkRounds();
+  receive({type:"live",all:{[PARTNER]:{...agent,group:"g3",stage:"critique",label:"Critique, round 2"}}});
+  const last=[...$("log").querySelectorAll(".round")].at(-1);
+  check(last.querySelectorAll(".msg").length===2 && last.querySelector("[data-live]"),"late speaker outside its round");
+  receive({type:"message",message:{id:"aside",who:"user",aside:true,text:"One more point",ts:plan.ts}});
+  check($("log").lastElementChild.id==="message-aside","interjection order");
+  message(turn("r6",PARTNER,"critique","g3","Critique, round 2"));
+  check(!last.querySelector("[data-live]") && last.querySelectorAll(".msg").length===2,"finished reply overlaps its live card");
+  receive({type:"live",all:{}});
+  const review={gpt:{...agent,group:"g4",stage:"critique",label:"Critique, round 1"}};
+  receive({type:"live",all:review});
+  check($("log").lastElementChild.dataset.live==="gpt" && $("log").querySelectorAll(".round").length===earlierRounds+3,"plan review shown as a debate");
+  receive({type:"live",all:{}});
+  room.messages=room.messages.filter(m=>!/^(r[1-6]|aside)$/.test(m.id)); drawLog();
+}
+for(const item of $("log").querySelectorAll(".card, .record, .settled, .note")){ // Cards stand in the column of the answers.
+  const box=item.getBoundingClientRect(), side=item.matches(".note") || plain.matches ? 0 : inset;
+  if(item.offsetWidth) check(aligned(box.left+box.right,column.left+column.right),"off center "+item.className);
+  if(item.offsetWidth) check(aligned(box.width,column.width-2*side),"wrong width "+item.className+" "+[box.width,column.width,side]);
+}
+for(const item of document.querySelectorAll("#title, #text, #send, .threads b, .body, .meta, .card-what strong, .note, .acts button"))
+  check(family(item)===textFont,"inconsistent font on "+(item.id||item.className||item.tagName));
+for(const item of $("log").querySelectorAll(".card, .record, .settled"))
+  check(item.scrollWidth<=item.clientWidth+1 && item.getBoundingClientRect().right<=innerWidth+1,"card overflow "+item.className);
+await tick();
+const msg=i=>({id:String(i),who:"gpt",status:"ok",stage:"answer",ts:1700000000+i,
+  text:"**Status update**\n\n"+"Checking the data. ".repeat(26)+"\n\n- item one\n- item two\n- item three"});
+for(const n of [50,74,200,300]){
+  room.messages=Array.from({length:n},(_,i)=>msg(i));
+  $("log").replaceChildren(); // As for another chat.
+  drawLog();
+  const first=$("log").firstChild, had=$("log").childElementCount;
+  check(had>=8 && had<=30 && had+undrawn.length===n && $("log").lastChild.id==="message-"+(n-1),"the page holds the recent messages only "+[had,undrawn.length]);
+  const results=[];
+  stick=true;
+  follow();
+  for(let i=0;i<5;i++){
+    await new Promise(r=>setTimeout(r,50));
+    const before=performance.now();
+    receive({type:"message",message:msg(n+i)});
+    void $("log").offsetHeight;
+    results.push(Math.round(performance.now()-before));
+  }
+  times[n]=results;
+  check(first===$("log").firstChild,"full redraw");
+  check($("log").childElementCount===had+5,"duplicate / lost messages");
+  // Scrolling up brings the earlier ones in, and the message being read stays where it is.
+  if(n===74){
+    const box=$("scroll"); await tick(); box.scrollTop=box.clientHeight; const at=()=>Math.round(first.getBoundingClientRect().top), was=at(); await tick(); await tick();
+    check($("log").childElementCount>had+5 && first.previousElementSibling && Math.abs(at()-was)<2 && !stick,"earlier messages moved the text "+[was,at(),$("log").childElementCount]);
+    jumpToSource("0"); check($("message-0").classList.contains("referenced") && Math.abs($("message-0").getBoundingClientRect().top-box.getBoundingClientRect().top)<60 && !undrawn.length,"cannot go back to an early message");
+    check([...$("log").children].map(x=>x.id).join()===Array.from({length:n+5},(_,i)=>"message-"+i).join(),"order of the whole chat");
+    drawLog(); check($("log").childElementCount===n+5,"a reconnect dropped what was on the page"); stick=true; follow();
+  }
+}

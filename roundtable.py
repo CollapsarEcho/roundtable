@@ -785,14 +785,14 @@ class Room:
     def view(self):
         with self.lock:
             # Keep the original data intact for history and exports.
-            messages = []
+            messages, names = [], journal.names(self.data)
             for m in self.data["messages"]:
                 if m["id"] in self.earlier_questions:
                     m = dict(m, question=None, earlier_question=m["question"])
                 elif manuscript.failed_deletion(m):
                     reason = m["text"].rsplit("```passage", 1)[0].strip()
                     m = dict(m, text=reason + "\n\nDeletion was not applied.")
-                messages.append(m)
+                messages.append(dict(m, matter=names[m["id"]]) if m["id"] in names else m)
             return {
                 "id": self.data["id"], "title": self.data["title"], "project": self.data["project"],
                 "messages": messages, "changes": dict(self.data["changes"]),
@@ -812,7 +812,24 @@ class Room:
             waiting = [] if self.data.get("archived") else self.waiting()
             return dict(id=self.data["id"], project=self.data["project"], title=self.data["title"],
                         updated=self.data["updated"], preview=preview, speaker=speaker, busy=bool(self.busy),
-                        pending=bool(waiting), waiting=waiting, archived=bool(self.data.get("archived")))
+                        pending=bool(waiting), waiting=waiting, archived=bool(self.data.get("archived")),
+                        plans=bool(self.data.get("plans")) or any(m.get("stage") in (*PLAN_STAGES, "summary")
+                                                                  and m.get("status") == "ok" for m in self.data["messages"]))
+
+    def matters(self):
+        with self.lock:
+            return journal.matters(self.data, self.candidate(), bool(self.busy), self.summary_card())
+
+    def plan_step(self, mid):
+        """One consensus, draft, approved plan or report, with its review, its approval and what the author wished instead."""
+        with self.lock:
+            message = self.message(mid)
+            plan = next((p for p in self.data.get("plans", {}).values() if p["message"] == mid), None)
+            if not plan and not message.get("report_for") and message.get("stage") not in (*PLAN_STAGES, "summary"):
+                raise UserError("This message is unavailable.")
+            review = next((m for m in reversed(self.data["messages"]) if m.get("review_of") == mid), None)
+            reply = next((m for m in reversed(self.data["messages"]) if m.get("reply_to") == mid), None)
+            return {"message": message, "plan": plan, "review": review, "reply": reply}
 
     def handled(self):
         return {m.get("reply_to") or m["closed_for"] for m in self.data["messages"]
@@ -945,6 +962,8 @@ class Room:
             return messages
 
     def emit_message(self, message):
+        if message.get("stage") in (*PLAN_STAGES, "summary") and message.get("status") == "ok":
+            message = dict(message, matter=journal.names(self.data).get(message["id"]))  # Its card has the name from the list of plans.
         event = {"type": "message", "message": message}
         if message.get("closed_for") or message.get("report_for") or message.get("plan"):
             event.update(candidate=self.candidate(), summary_card=self.summary_card())
@@ -1113,7 +1132,8 @@ class Room:
             source = self.message(body["feedback"])
             if source["who"] not in self.app.seats or source.get("status") != "ok":
                 raise UserError("Choose a reply in this chat.")
-            message["feedback"], note = source["text"], note or "Revise the text using this feedback."
+            message.update(feedback=source["text"], agreed=source.get("stage") == "summary")
+            note = note or ("Revise the text along this consensus." if message["agreed"] else "Revise the text using this feedback.")
         if not chosen and not note:
             raise UserError("Write something first")
         writes = bool(body.get("change") or body.get("feedback"))
@@ -1320,7 +1340,7 @@ class Room:
                 mode = "ask"
             elif source.get("stage") == "summary" and selection is None:
                 if self.summary_card() != {"message": message_id, "stale": False}:
-                    raise UserError("Use the latest summary. Update it first if the discussion has changed.")
+                    raise UserError("Use the latest consensus. Update it first if the discussion has changed.")
                 reply["summary_of"] = message_id
                 text, mode = "Draft a plan from this summary. Keep disagreements and open questions visible.\n" + comment, "plan"
             elif source.get("stage") in PLAN_STAGES and selection is None and comment:
@@ -1527,7 +1547,7 @@ class Room:
         if start is None:
             start = messages.index(source) + 1
         for i, m in enumerate(messages[start:], start):
-            if m.get("comments") or m.get("writing") and (m.get("follows") or m["writing"] == "readback"
+            if m.get("comments") or m.get("uses") == source["id"] or m.get("writing") and (m.get("follows") or m["writing"] == "readback"
                                                           or any(a.get("proposals") for a in messages[i+1:i+2])):
                 continue
             if m.get("report_for"):
@@ -1552,7 +1572,7 @@ class Room:
     def update_summary(self, mid):
         with self.lock:
             if self.summary_card() != {"message": mid, "stale": True}:
-                raise UserError("Only the latest summary with new discussion can be updated.")
+                raise UserError("Only the latest consensus with new discussion can be updated.")
             self.send("Update the summary using the latest discussion. Keep unresolved disagreements.", "debate", list(self.app.seats), 1,
                       reply={"decision": True, "refresh_summary": mid})
 
@@ -2383,6 +2403,12 @@ class App:
                 self._set_avatar(image)
             return {"nickname": self.nickname, "avatar": self.avatar_url}
 
+    def matters(self, project):
+        """Plans and consensus of a project from all its chats, the latest first."""
+        with self.lock:
+            rooms = [r for r in self.rooms.values() if r.data["project"] == project]
+        return sorted((item for r in rooms for item in r.matters()), key=lambda item: -item["ts"])
+
     def overview(self):
         # Never take a room lock while holding the registry lock.
         with self.lock:
@@ -2618,6 +2644,10 @@ class Handler(BaseHTTPRequestHandler):
                 return room.approve(str(body.get("message") or ""), body.get("rationale", ""))
             if action == "retry-review":
                 return room.retry_review(body.get("message"))
+            if action == "plans":
+                return {"items": self.app.matters(room.data["project"])}
+            if action == "plan-step":
+                return room.plan_step(body.get("message"))
             if action == "handoff":
                 return room.handoff(body.get("plan"))
             if action == "update":

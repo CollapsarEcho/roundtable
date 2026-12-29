@@ -193,6 +193,117 @@ def report_document(plan, message):
             % (label(plan), plan["file"], stamp(message["ts"]), message["text"]))
 
 
+HEADING = re.compile(r"^#{1,3}\s+(.+)$", re.M)
+
+
+def asked(messages, at):
+    """The question that opened a debate. A few words such as "go on" give way to the question before."""
+    found = ""
+    for m in reversed(messages[:at]):
+        if m["who"] != "user" or m.get("aside") or m.get("decision") or not m["text"].strip():
+            continue
+        text = re.sub(r"^(?:@\w+\s*)+", "", " ".join(m["text"].split()))
+        found = found or text
+        if len(text) >= 10:
+            return text[:240]
+    return found
+
+
+def grouped(data):
+    """The matters of a chat: a consensus, the drafts from it, what was approved and what came back.
+
+    Every link was recorded when it arose. Nothing is concluded from two messages standing next to each other,
+    except that a draft answers the request of its own turn."""
+    messages, plans = data["messages"], data.get("plans", {})
+    of, found = {}, []  # The matter of a message, and of the request for a draft
+    adopted = {p["message"] for p in plans.values()}
+    request = {}
+
+    def step(matter, m, kind, **more):
+        if matter is None:
+            matter = dict(steps=[], question=asked(messages, messages.index(m)))
+            found.append(matter)
+        n = sum(s["kind"] == kind for s in matter["steps"]) + 1
+        matter["steps"].append(dict(message=m["id"], who=m["who"], kind=kind, n=n, ts=m["ts"], **more))
+        of[m["id"]] = matter
+
+    for m in messages:
+        stage = m.get("stage") if m.get("status") == "ok" else None
+        if m["who"] == "user" and not m.get("aside") and not m.get("plan"):
+            request = m
+            if m.get("uses") and m["uses"] in of:
+                of[m["uses"]]["used"] = True  # Its changes are among the drafts.
+        if stage == "summary":
+            step(of.get(request.get("refresh_summary")), m, "consensus")
+        elif stage in ("draft", "final"):
+            base = plans.get(m.get("base_plan"), {}).get("message")
+            source = [base, m.get("summary_of"), *(request.get(k) for k in ("revision_of", "summary_of", "reply_to", "id"))]
+            step(next((of[s] for s in source if s in of), None), m, "draft")
+            if request:
+                of[request["id"]] = of[m["id"]]  # The second draft of a turn belongs to the first.
+        elif m["id"] in adopted:
+            step(None, m, "plan")
+        elif m.get("report_for") in plans:
+            source = of.get(plans[m["report_for"]]["message"])
+            if source:
+                step(source, m, "report", plan=m["report_for"], imported=bool(m.get("imported")))
+    return found
+
+
+def named(step, matter, data, texts):
+    """A draft has its own heading. A consensus is named after the question."""
+    heading = step["kind"] == "draft" and HEADING.search(texts[step["message"]])
+    return heading.group(1).strip()[:240] if heading else matter["question"] or data["title"]
+
+
+def names(data):
+    """Title and number of every consensus and draft, for its card in the chat."""
+    texts = {m["id"]: m["text"] for m in data["messages"]}
+    return {s["message"]: dict(title=named(s, matter, data, texts), n=s["n"])
+            for matter in grouped(data) for s in matter["steps"] if s["kind"] in ("consensus", "draft")}
+
+
+def matters(data, candidate=None, busy=False, latest=None):
+    """One entry for each matter of a chat, for the list of plans."""
+    messages, plans = data["messages"], data.get("plans", {})
+    closed = {m["closed_for"] for m in messages if m.get("closed_for")}
+    ends = {m["plan"]: m["ts"] for m in messages if m.get("plan")}
+    adopted = {p["message"]: p for p in plans.values()}
+    replaced = {p["previous"] for p in plans.values() if p.get("previous")}
+    items, texts = [], {m["id"]: m["text"] for m in messages}
+    for matter in grouped(data):
+        steps = matter["steps"]
+        for s in steps:
+            if plan := adopted.get(s["message"]):
+                s.update(plan=plan["id"], approved=plan.get("ts") or ends.get(plan["id"]) or s["ts"],
+                         version=plan.get("version", 1), old=plan["id"] in replaced)
+        current = next((s for s in reversed(steps) if "approved" in s and not s["old"]), None)
+        drafts = [s for s in steps if s["kind"] == "draft"]
+        last = drafts[-1] if drafts else steps[-1]
+        waits = candidate and next((s for s in steps if s["message"] == candidate["message"]), None)
+        item = dict(id=steps[0]["message"], state="", chat=data["id"], chat_title=data["title"],
+                    drafts=len(drafts), reports=sum(s["kind"] == "report" for s in steps)
+                    + sum(bool(t.get("report")) for s in steps if "approved" in s for t in plans[s["plan"]].get("tasks") or []))
+        if waits:
+            # A plan still under review is not waiting for the author yet.
+            item.update(kind="draft" if busy or data.get("archived") else "waiting", ts=waits["ts"],
+                        state="review" if busy and candidate["state"] == "incomplete" else candidate["state"])
+            last = waits
+        elif current:
+            item.update(kind="approved", version=current["version"], ts=current["approved"])
+            last = current
+        elif drafts:
+            item.update(kind="draft", state="closed" if last["message"] in closed else "", ts=last["ts"])
+        else:
+            last = [s for s in steps if s["kind"] == "consensus"][-1]
+            item.update(kind="consensus", used=bool(matter.get("used")), ts=last["ts"], state="closed" if last["message"] in closed else
+                        "open" if latest and latest["message"] == last["message"] else "")
+        item["title"] = named(last, matter, data, texts)
+        item["steps"] = steps[::-1]  # The latest first
+        items.append(item)
+    return items
+
+
 START = "<!-- roundtable:index -->"
 END = "<!-- /roundtable:index -->"
 

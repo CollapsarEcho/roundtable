@@ -96,7 +96,7 @@ body {
   font-variant-numeric: tabular-nums; /* The usual 1 of Anthropic Sans touches the next word. */
 }
 /* A `font` rule of their own resets it for these. */
-body :is(.card, .record, .heading h2, .draft-list h3, .draft-what small, .place-row strong, .handoff-count, .acts button, #book-strip) { font-variant-numeric: tabular-nums; }
+body :is(.card, .settled, .record, .heading h2, .draft-list h3, .draft-what small, .place-row strong, .handoff-count, .acts button, #book-strip) { font-variant-numeric: tabular-nums; }
 h1, h2, h3, h4, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 option, optgroup { font-family: inherit; }
@@ -128,7 +128,7 @@ input:not([type=radio]):not([type=checkbox]), select {
 :is(button, summary):active:not(:disabled) { opacity: .5; transition-duration: 0s; }
 :is(button.primary, button.danger, #send, #stop, .shortcut):active:not(:disabled) { opacity: 1; filter: brightness(.8); }
 :is(.threads, .waiting, .projects, .add-project, .book-list, .draft-list, #chat-menu, .popup, #recents) button:active:not(:disabled),
-:is(.profile, .plan-item):active { opacity: 1; background: color-mix(in srgb, var(--ink) 11%, transparent); }
+.profile:active { opacity: 1; background: color-mix(in srgb, var(--ink) 11%, transparent); }
 /* Line icons come in two sizes with one line weight. */
 .icon { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .icon.small { width: 18px; height: 18px; stroke-width: 2.27; }
@@ -240,10 +240,18 @@ dialog::backdrop { background: var(--shade, rgb(10 10 20 / .5)); }
 #journal-body > .acts:first-child { margin: -5px -5px 0; gap: 2px 6px; }
 #journal-body .body > h3:first-child { font: 600 var(--l)/1.35 var(--ui); }
 #journal-body textarea { display: block; font-size: var(--m); max-height: 35dvh; }
-#journal-body .plan-item { display: block; width: 100%; margin: 0; text-align: left; border: 0; border-radius: var(--r-m);
-  padding: 10px; line-height: 1.4; font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
-#journal-body .plan-item:hover { background: var(--rail); }
-.plan-item small { color: var(--soft); display: block; margin-top: 4px; font-size: var(--s); font-weight: 400; }
+/* One text of an entry: where it stands, the way back to the chat, and arrows along the entry. */
+.plan-step { display: flex; align-items: center; margin: 0 -10px; }
+.plan-step > span { flex: 1; min-width: 0; line-height: 1.35; }
+.plan-step strong { display: block; font-weight: 600; }
+.plan-step small { display: block; color: var(--soft); font: var(--s)/1.4 var(--ui); font-variant-numeric: tabular-nums; }
+.plan-step button { flex: none; }
+.plan-step > button, .plan-step .more-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--soft); }
+.plan-step > button:disabled { opacity: .3; }
+.plan-step .icon { width: 20px; height: 20px; }
+.plan-step .face, .step-row .face { flex: none; width: 20px; height: 20px; background: none; box-shadow: none; }
+.plan-step .face svg, .step-row .face svg { width: 100%; height: 100%; }
+#journal:has(.plan-step) #journal-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.35; }
 #journal footer { padding: 8px var(--pad) 14px; border-top: 1px solid var(--line); max-height: 58dvh; overflow: auto; flex: none; }
 #journal footer:not(:has(#journal-actions > *)):not(:has(#journal-status:not(:empty))) { display:none; }
 #journal-actions { justify-content: flex-end; gap: 8px; }
@@ -362,16 +370,15 @@ dialog::backdrop { background: var(--shade, rgb(10 10 20 / .5)); }
 /* Icons at the end of the header. */
 .top-icon { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--soft); }
 .top-icon:hover { color: var(--ink); }
-#plans { margin-right: -10px; }
+#plans { margin-right: -4px; } /* Its number stays on the screen. */
 :is(.book-view,.has-text) #plans { margin-right: 0; }
-#chat-hide { margin-right: -8px; }
-#plan-count { position: absolute; top: 3px; right: 1px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--card); color: var(--seal); font: 600 11px/16px var(--ui); text-align: center; }
+#chat-hide, #book-tools #book-exit { margin-right: -8px; }
 #rename { display: block; margin-block: -1px; height: calc(1.4em + 2px); width: min(100%, 34em); min-width: 0; padding: 0 8px; margin-left: -9px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--card); }
 /* Keep screen reader status messages anchored inside the scrolling conversation. */
 .scroll { position: relative; overflow-y: auto; padding: 18px 28px 30px; }
 .empty { max-width: 30em; margin: 7vh auto 0; display: grid; gap: 12px; justify-items: center; text-align: center; }
 .empty .table-art { width: 144px; margin-bottom: 14px; }
-.empty h3 { font: 600 var(--xl)/1.35 var(--title); }
+.empty h3 { font: 600 var(--xl)/1.35 var(--title); text-wrap: balance; }
 .empty p { color: var(--soft); }
 .empty button { margin-top: 8px; padding: 9px 24px; }
 .seats { display: grid; justify-items: start; }
@@ -408,8 +415,8 @@ button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
   min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .speaker, .me .meta b { color: var(--who); font-size: var(--m); }
 .speaker small { font-size: var(--s); font-weight: 500; white-space: nowrap; }
-.msg .bubble { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-s) var(--r-l) var(--r-l) var(--r-l); padding: 13px 20px 14px; min-width: 0; max-width: 100%; }
-.msg:not(.me) .bubble {
+.msg :where(.stack) > .bubble { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-s) var(--r-l) var(--r-l) var(--r-l); padding: 13px 20px 14px; min-width: 0; max-width: 100%; }
+.msg:not(.me) :where(.stack) > .bubble {
   background: color-mix(in srgb, var(--mark) var(--bubble-tint), var(--card));
   border-color: color-mix(in srgb, var(--mark) 18%, var(--card));
   --code: color-mix(in srgb, var(--ink) 6%, transparent);
@@ -445,15 +452,14 @@ button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
 }
 .note { color: var(--soft); font-size: var(--s); text-align: center; min-width: 0; overflow-wrap: anywhere; }
 .note.bad { color: var(--bad); }
-.reply, .unquote, .quote, .acts .quiet {
+.reply, .unquote, .quote {
   border: 0; color: var(--soft); background: transparent; padding: 0;
 }
 .reply {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 28px; height: 30px; margin: -5px 0; align-self: center;
 }
-.record-body .reply { justify-self: start; margin: 0; width: auto; gap: 5px; font-size: var(--s); }
-.reply:hover, .acts .quiet:hover { color: var(--ink); background: var(--code); }
+.reply:hover { color: var(--ink); background: var(--code); }
 .referenced { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 4px; border-radius: var(--r-m); }
 .quote { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; text-align: left; color: inherit; font: var(--s)/1.5 var(--ui); }
 .quote .icon { flex: none; width: 16px; height: 16px; color: var(--user); }
@@ -533,7 +539,7 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 .threads .pending-dot { display: grid; position: absolute; inset: 0 auto 0 0; width: var(--lead); padding: 0; place-items: center; border: 0; background: none; }
 .pending-dot::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #e58423; }
 .threads .pending-dot + .chat { padding-left: var(--lead); }
-.card, .record {
+.card, .settled, .record {
   width: 100%; min-width: 0;
   font: var(--m)/1.5 var(--ui); overflow-wrap: anywhere;
   --tone: var(--soft);
@@ -543,47 +549,48 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 .plan-card { --tone: var(--accent); }
 .report-card { --tone: light-dark(#a04d0b, #ffb677); }
 .approved-card { --tone: var(--seal); }
-.card, .record-body, .edit {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px;
-}
-.card {
-  background: var(--card); border: 1px solid var(--line); border-radius: var(--r-l);
-  padding: 16px 18px 14px;
-}
-.card header, .card-title { display: flex; align-items: center; gap: 9px; }
-.card-icon {
-  display: grid; place-items: center; flex: none; width: 20px; height: 20px; color: var(--tone);
-}
-.card .meta { gap: 0 12px; }
-.card .meta strong { color: var(--soft); font-size: var(--s); font-weight: 600; }
-.card .speaker, .card .speaker small { font-size: var(--s); }
-.card time, .record time { flex: none; margin-left: auto; font-size: var(--xs); font-variant-numeric: tabular-nums; color: var(--soft); }
-.card > strong, .card-title > :first-child { font-size: var(--l); font-weight: 600; letter-spacing: -.2px; }
-.card-title { justify-content: space-between; flex-wrap: wrap; gap: 5px 9px; }
-.status { color: var(--soft); font-size: var(--xs); background: var(--code); border-radius: var(--r-s); padding: 2px 8px; }
-.status.attention { color: light-dark(#964900, #ffbf78); background: color-mix(in srgb, #f39838 14%, transparent); }
+.plan { width: 100%; }
+.card, .edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
+.card { --hang: 30px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-l); padding: 14px 18px 14px 16px; }
+.card > header { display: flex; gap: 10px; }
+.card > :not(header) { margin-left: var(--hang); } /* Under the title, clear of the sign. */
+.plan-card > header { cursor: pointer; }
+.card-icon { display: grid; place-items: center; flex: none; width: 20px; height: 20px; color: var(--tone); }
+.card > header .card-icon { margin-top: calc((1.4*var(--l) - 20px)/2); }
+.card-what { flex: 1; min-width: 0; }
+.card-what strong { display: block; font: 600 var(--l)/1.4 var(--ui); letter-spacing: -.2px; }
+.card-what small { display: block; margin-top: 1px; color: var(--soft); font: var(--s)/1.4 var(--ui); }
+.card-what .attention { color: light-dark(#964900, #ffbf78); font-weight: 600; }
+/* One line for what is settled. It looks like an entry in the list of plans. */
+.settled { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 16px; border: 0; border-radius: var(--r-m); background: none; color: inherit; text-align: left; white-space: normal; cursor: pointer; }
+/* A consensus is named after the question, which can be a whole paragraph. */
+:is(.settled, .summary-card) .card-what strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.settled .card-what strong { font: 500 var(--m)/1.4 var(--ui); letter-spacing: 0; }
+.settled .card-what small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settled > .icon { flex: none; color: var(--soft); }
+.settled:hover { background: var(--rail); }
+summary.settled { --tone: inherit; list-style: none; }
+summary.settled::-webkit-details-marker { display: none; }
+.record[open] > .settled > .icon { transform: rotate(180deg); }
+.record[open] > .settled .card-what strong { display: block; }
+.record-body { padding: 4px 16px 6px 46px; }
+.record-body > * + * { margin-top: 8px; }
+.record .answer { white-space: pre-wrap; }
 .excerpt, .folded .section-copy {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-height: 3em;
 }
 .summary-section { display: grid; grid-template-columns: fit-content(26%) minmax(0,1fr); gap: 12px; }
-.stacked .summary-section { grid-template-columns: minmax(0,1fr); gap: 4px; }
-.summary-section + .summary-section { padding-top: 9px; border-top: 1px solid var(--line); }
+.stacked .summary-section { grid-template-columns: minmax(0,1fr); gap: 3px; }
 .body .summary-section > h3 { margin: 0; min-width: 3.5em; font-size: var(--m); color: var(--tone); }
 .section-copy > * { margin-top: 0; }
 .section-copy > * + * { margin-top: 7px; }
-.card .now, .card .steps, .record .steps { font-size: var(--xs); color: var(--soft); }
-.record .answer { white-space: pre-wrap; }
 .acts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
 .acts button, .acts a {
   display: inline-flex; align-items: center; justify-content: center;
   font: 500 var(--s)/1.3 var(--ui); min-height: 34px; padding: 6px 16px; text-decoration: none;
 }
 .acts .primary { background: var(--accent); color: var(--on-accent); font-weight: 600; border-radius: 999px; }
-.acts .link, .card > button.link { color: var(--link); text-decoration: none; padding: 5px 6px; justify-self: start; }
-.acts .link { gap: 3px; }
-.acts .quiet { padding-inline: 7px; }
-.card .acts > .link:first-child { padding-left: 0; }
-.plan-card :is(.card-title, .excerpt) { cursor: pointer; }
+.excerpt { cursor: pointer; }
 /* The menu behind "…" looks like the one under the chat title. */
 .more { position: relative; display: flex; }
 .acts .more-button { width: 44px; min-height: 36px; padding: 0; border: 0; background: none; color: var(--soft); }
@@ -603,44 +610,36 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 :is(#chat-menu, .popup) button.warn { color: var(--bad); }
 /* In a slim chat the two choices share the row, like the buttons under a text. */
 @container log (max-width: 480px) {
+  .card { --hang: 0px; }
   .decide { flex-wrap: nowrap; }
   .decide > button { flex: 1; min-width: max-content; padding-inline: 10px; font-size: 15px; }
+  @media (hover: hover) and (min-width: 861px) { /* Next to the text a computer has the least room for them. */
+    .decide { gap: 5px; }
+    .decide > button { padding-inline: 8px; font-size: var(--s); }
+    .decide .more-button { width: 30px; }
+  }
 }
-.reference > summary, .record > summary {
-  display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none;
-}
-.reference > summary::-webkit-details-marker, .record > summary::-webkit-details-marker { display: none; }
-.reference > summary { background: var(--rail); padding: 7px 12px; border-radius: var(--r-s); font-size: var(--s); }
+.reference > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; background: var(--rail); padding: 7px 12px; border-radius: var(--r-s); font-size: var(--s); }
+.reference > summary::-webkit-details-marker { display: none; }
 .reference[open] > .body { margin-top: 9px; }
-.record { background: var(--rail); border: 1px solid var(--line); border-radius: var(--r-m); }
-.record[open] { background: var(--card); }
-.record > summary { padding: 9px 13px; border-radius: inherit; }
-.record-info { display: grid; min-width: 0; gap: 1px; }
-.record-info small { color: var(--tone); font-size: var(--xs); font-weight: 600; }
-.record-info strong { font-weight: 600; }
-.record:not([open]) .record-info strong {
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.chevron {
-  display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%;
-  background: light-dark(var(--card), var(--line));
-}
-.chevron::after, .reference > summary::after {
-  content: ""; flex: none; width: 7px; height: 7px; border: solid var(--soft);
+.reference > summary::after {
+  content: ""; flex: none; width: 7px; height: 7px; margin-left: auto; border: solid var(--soft);
   border-width: 0 var(--stroke) var(--stroke) 0; transform: translateY(-2px) rotate(45deg);
 }
-.reference > summary::after { margin-left: auto; }
-.record[open] .chevron::after, .reference[open] > summary::after { transform: translateY(2px) rotate(225deg); }
-.record[open] .chevron { background: light-dark(var(--rail), var(--line)); }
-.record-body { margin: 0 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.reference[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+/* What the other one says about a draft, under the logo. */
+.review-note > summary { gap: 8px; padding: 4px 4px 4px 0; background: none; color: var(--soft); font-weight: 500; }
+.review-note > summary .face { width: 20px; height: 20px; background: none; }
+.review-note > summary .face svg { width: 100%; height: 100%; }
+.review-note[open] > .body { margin: 2px 0 0 28px; }
 @media (hover: hover) {
-  .record > summary:hover, .reference > summary:hover { background: color-mix(in srgb, var(--tone, var(--soft)) 6%, var(--rail)); }
-  .record > summary:hover .chevron::after, .reference > summary:hover::after { border-color: var(--tone, var(--ink)); }
+  .reference:not(.review-note) > summary:hover { background: color-mix(in srgb, var(--soft) 6%, var(--rail)); }
+  .reference > summary:hover::after { border-color: var(--ink); }
 }
 /* One frame per card. Hairlines separate the answers inside it. */
 .question { gap: 0; }
 .question > .bubble { margin-bottom: 8px; }
-.choice, .question > .acts { border-top: 1px solid var(--line); }
+.choice { border-top: 1px solid var(--line); }
 .choice { display: flex; align-items: center; gap: 10px; min-height: 48px; }
 .choice label { flex: 1; min-width: 0; align-self: stretch; display: flex; gap: 10px; align-items: center; padding: 6px 0; cursor: pointer; }
 .choice input { margin: 0; width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
@@ -650,19 +649,16 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 .choice .feedback { flex: 1; min-width: 0; min-height: 0; border: 0; border-radius: 0; background: none; padding: 12px 0; line-height: 22px; resize: none; field-sizing: content; }
 .choice .feedback:focus-visible { outline: 0; }
 .choice:has(.feedback:focus-visible) { box-shadow: inset 0 -2px var(--focus); }
-.question > .acts { justify-content: flex-end; padding-top: 6px; margin-bottom: -6px; }
 .feedback { width: 100%; padding: 8px 11px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-m); resize: vertical; }
 .feedback:not(:placeholder-shown) { min-height: 5.5em; }
 .choice .feedback:not(:placeholder-shown) { min-height: 66px; }
-.plan-text { border-top: 1px solid var(--line); padding-top: 12px; }
 @media (pointer: coarse), (max-width: 600px) {
-  .card { padding: 14px 14px 10px; gap: 10px; }
+  .card { padding: 13px 15px; gap: 10px; }
+  .settled { padding-inline: 5px; }
+  .record-body { padding-inline: 35px 5px; }
   .reply { width: 32px; height: 36px; margin: -7px 0; }
-  .card .meta { gap: 0 8px; }
-  .record > summary { padding: 9px 10px; gap: 8px; }
   .acts { gap: 6px; }
-  .acts button, .acts a, .card > button.link { min-height: 44px; padding: 6px 13px; }
-  .acts .link { padding: 6px 4px; }
+  .acts button, .acts a { min-height: 44px; padding: 6px 13px; }
   .reference > summary, .feedback { min-height: 44px; }
   .choice > .primary { min-height: 40px; }
   .feedback { font-size: var(--l); }
@@ -812,7 +808,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
     .body h3 { font-size: var(--m); }
   .body h4 { font-size: var(--m); }
   .msg .face { font-size: var(--m); }
-  .msg .bubble { padding: 11px 15px 12px; }
+  .msg :where(.stack) > .bubble { padding: 11px 15px 12px; }
   .composer { width: calc(100% - 32px); gap: 5px; margin-bottom: max(8px, env(safe-area-inset-bottom)); }
   .options { gap: 4px 6px; min-height: 32px; font-size: var(--s); }
   .opt { flex: 1; align-items: center; min-width: 0; }
@@ -836,10 +832,10 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   #journal-body > .acts:first-child { margin-top: 0; }
   :where(.reply, .quote, .fold, #clear-mode, #journal-close, #search-close, #model-done),
   :where(.profile-actions, .photo-actions, .project-head, .waiting, .add-project, .empty, .choice) :where(button),
-  :where(details.steps > summary, #journal-tools summary, .card > button.link) { position: relative; }
+  :where(details.steps > summary, #journal-tools summary) { position: relative; }
   :where(.reply, .quote, .fold, #clear-mode, #journal-close, #search-close, #model-done)::after,
   :where(.profile-actions, .photo-actions, .project-head, .add-project, .empty, .choice) :where(button)::after,
-  :where(details.steps > summary, #journal-tools summary, .waiting .link, .card > button.link)::after {
+  :where(details.steps > summary, #journal-tools summary, .waiting .link)::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
   }
   .reply::after { left: auto; right: 0; transform: translateY(-50%); } /* Stays inside its row. */
@@ -859,7 +855,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .msg > button.face::after { inset: -12px auto auto -8px; width: 200px; height: 44px; } /* The logo and the model name. */
   .msg:not(.me) .stack > .meta { grid-area: 1 / 2; align-self: center; line-height: 24px; }
   .msg .speaker { font-size: 14px; }
-  .log .msg:not(.me) .bubble { justify-self: stretch; border: 0; padding: 0; background: none; --code: color-mix(in srgb, var(--ink) 6%, transparent); }
+  .log .msg:not(.me) :where(.stack) > .bubble { justify-self: stretch; border: 0; padding: 0; background: none; --code: color-mix(in srgb, var(--ink) 6%, transparent); }
   .msg:not(.me) .typing { display: none; } /* The logo at the top breathes instead. */
   .log .msg.me { grid-template-columns: minmax(0, 1fr); gap: 0; justify-items: end; }
   .msg.me > .face, .msg.me .meta { display: none; }
@@ -914,6 +910,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   dialog.down::after { margin: 12px auto 8px; }
   #journal header { touch-action: pan-x; }
   #journal header { min-height: 50px; padding-block: 5px 0; }
+  #journal:has(.plan-step) header { padding-block: 12px 4px; }
   #journal-body { padding-top: 4px; }
   /* The results grow downwards and scroll above the keyboard, while the field stays in place. */
   #chat-search[open] { display: flex; flex-direction: column; }
@@ -943,18 +940,20 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 #book-tools button {
   color: inherit; border: 0; background: transparent; padding: 0;
 }
-#book-tools button { min-width: 40px; min-height: 44px; display: flex; align-items: center; justify-content: center; font-size: var(--l); }
+#book-tools button { min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; font-size: var(--l); }
 #book-tools button:hover { color: var(--user); }
-#book-tools #book-index { min-width: 0; flex: 1; justify-content: flex-start; gap: 7px; font-size: var(--l); }
+#book-tools #book-index { min-width: 0; flex: 0 1 45%; justify-content: flex-start; gap: 7px; font-size: var(--l); }
 #book-index strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #book-index .icon, #book-tools #book-exit { color: var(--soft); }
-/* The text tools only change the view. The drafts hold the author's edits, so they stand apart as a capsule. */
-#book-tools #book-menu { position: relative; isolation: isolate; flex: none; gap: 5px; margin-left: 8px; padding: 0 12px 0 10px; color: var(--user); font-size: var(--m); font-weight: 600; }
-#book-menu::before { content: ""; position: absolute; z-index: -1; inset: 5px 0; border-radius: 999px; background: color-mix(in srgb,var(--user) 13%, transparent); }
+/* The section's name has a fixed share, so the text tools after it stay in place while the sections pass. These only
+   change the view. The drafts hold the author's edits, so they stand at the other end, on a purple disc. */
+#book-tools #book-menu { --plate: 34px; position: relative; isolation: isolate; flex: none; margin-left: auto; color: var(--user); }
+#book-menu > .icon { width: calc(.6*var(--plate)); height: calc(.6*var(--plate)); }
+#book-menu::before { content: ""; position: absolute; z-index: -1; inset: calc(50% - var(--plate)/2); border-radius: 50%; background: color-mix(in srgb,var(--user) 13%, transparent); }
 #book-tools #book-menu:hover::before { background: color-mix(in srgb,var(--user) 20%, transparent); }
-#book-count {
-  font: 600 var(--xs)/20px var(--ui); padding-inline: 5px; min-width: 20px; border-radius: var(--r-m);
-  background: var(--user); color: var(--paper); text-align: center;
+:is(#book-count, #plan-count) {
+  position: absolute; bottom: calc(50% + 5px); left: calc(50% + 6px); min-width: 16px; padding: 0 4px; border-radius: 8px; box-shadow: 0 0 0 2px var(--paper);
+  background: var(--user); color: var(--paper); font: 600 11px/16px var(--ui); text-align: center;
 }
 .book-view .scroll, #book { grid-area: 3 / 1; min-width: 0; min-height: 0; }
 #book { grid-row: 2 / 4; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: calc(var(--bars) + 20px) 20px; outline-offset: -2px; }
@@ -1169,8 +1168,8 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   position: relative; inset: auto; grid-area: 3 / 1; place-self: end center; z-index: 2; width: min(560px, 100% - 32px); margin-bottom: 14px;
 }
 /* Next to the text the chat looks as it does without it. The reader has its own bar. */
-.apart > .top { padding-inline: 20px; }
-.apart > #book-tools { padding: 0 14px 0 20px; }
+.apart > .top { padding-inline: 20px; gap: 0; }
+.apart > #book-tools { padding: 0 20px; }
 .apart .composer { gap: 10px; }
 /* What the next message goes with, as capsules above the message box: a reply, comments, or a change under review. The
    sent message keeps its own. Purple goes with the message, grey waits. Their buttons reach 8px higher, for a finger, and
@@ -1355,7 +1354,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 /* A slim chat next to the text gives its messages the room of a phone. */
 @container log (max-width: 400px) {
   .apart .msg { --avatar: 30px; gap: 7px; }
-  .apart .msg .bubble { padding: 11px 14px; }
+  .apart .msg :where(.stack) > .bubble { padding: 11px 14px; }
 }
 #book-strip { display: none; }
 .entry:focus-within { border-color: var(--user-mark); }
@@ -1429,7 +1428,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 .draft-mark .face svg { width: 100%; height: 100%; }
 .draft-mark .icon { width: 18px; height: 18px; }
 .draft-what { flex: 1; min-width: 0; }
-.draft-what strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; line-height: 1.4; }
+.draft-what strong { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; line-height: 1.4; }
 .draft-what small { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font: var(--s)/1.4 var(--ui); }
 .draft-head > .icon { flex: none; width: 18px; height: 18px; color: var(--soft); }
 :is(.draft-head,.draft-group)[aria-expanded=true] > .icon { transform: rotate(180deg); }
@@ -1442,6 +1441,19 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 .place-row strong { flex: none; min-width: 26px; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
 .draft-places .place-section { padding: 8px 6px 0; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
 .place-row > span { min-width: 0; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: var(--m)/1.45 var(--manuscript); }
+/* Plans and consensus use the same list. The mark says what an entry is, and its texts unfold below. */
+.matter .draft-mark { color: var(--tone, var(--soft)); }
+.matter[data-kind=consensus] { --tone: light-dark(#087570, #70d8cb); }
+.matter[data-kind=approved] { --tone: var(--accent); }
+.matter[data-kind=waiting] { --tone: var(--user); }
+.matter .draft-mark .icon { width: 20px; height: 20px; }
+.draft-list .step-row { flex: 1; display: flex; align-items: center; gap: 10px; }
+.step-row > .icon { flex: none; width: 20px; height: 20px; color: var(--soft); }
+.step-row strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.step-row.valid strong { font-weight: 600; }
+.step-row small { margin-left: 7px; color: var(--soft); font: 400 var(--s)/1.4 var(--ui); }
+.step-row.valid small { color: var(--accent); }
+.step-row time { flex: none; color: var(--soft); font: var(--s)/1.4 var(--ui); font-variant-numeric: tabular-nums; }
 .draft-list [data-draft="Pending"] h3 { color: var(--user); }
 .draft-list [data-draft="Pending"] .book-row {
   background: color-mix(in srgb,var(--user) 9%,transparent); border-radius: var(--r-m);
@@ -1491,7 +1503,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   .msg { gap: 10px; }
   .msg, .apart .msg { --avatar: var(--disc); }
   .msg .stack { gap: 4px; }
-  .msg .bubble { padding: 9px 16px 10px; }
+  .msg :where(.stack) > .bubble { padding: 9px 16px 10px; }
   .msg.me .bubble { padding-block: 7px 8px; }
   .msg .body { line-height: 1.6; }
   .body > * + * { margin-top: 9px; }
@@ -1504,7 +1516,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   .table table { font-size: 13px; }
   .table th, .table td { padding: 5px 20px 5px 0; }
   .table td { border-color: color-mix(in srgb, var(--line) 60%, transparent); }
-  .card { padding: 13px 16px 12px; }
+  .card { padding: 13px 16px 13px 14px; }
   /* The message box reaches 8px beyond the messages, so its logo stands below their logos and the arrow below the user's. */
   .composer { width: min(100% - 40px, var(--column) + 16px); }
   .book-view.discuss .composer { padding-inline: max(20px, 50% - var(--column)/2 - 8px); }
@@ -1532,6 +1544,8 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   /* Short chats start next to the message box instead of a screen away from it. */
   .room:not(.book-view) .scroll { display: flex; flex-direction: column; }
   .room:not(.book-view) :is(.log,.empty) { width: 100%; margin-top: auto; }
+  /* Without a chat there is no message box, so the start page stands a little above the middle. */
+  .room:not(.book-view) .empty.home { margin-bottom: auto; padding-bottom: 12vh; }
 }
 @media (min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover) {
   /* The chat is a card that rises over the text. The text ends just below the round corners of the card, so its scroll
@@ -1595,7 +1609,8 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 @media (max-width: 860px), (hover: none) and (pointer: coarse) and (orientation: portrait), (hover: none) and (pointer: coarse) and (max-width: 1049px) {
   .room > :is(.top,#book-tools) { height: var(--head); min-height: 0; padding: 5px 6px; gap: 5px; }
   #book-tools > #chat-show { margin: 0 0 0 -3px; }
-  #chat-hide { margin-right: -4px; }
+  .room.apart > :is(.top,#book-tools) { gap: 0; }
+  #chat-hide, #book-tools #book-exit { margin-right: -4px; }
   /* The bar floats over the page. Hiding it never moves the text being read. */
   .book-view { --bars: var(--head); }
   .book-view > #book-tools { transition: transform .2s ease-out, visibility .2s; }
@@ -1613,11 +1628,9 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   #book-strip i { position: absolute; inset: auto 0 0; height: 2px; background: var(--user-mark); transform: scaleX(0); transform-origin: 0 0; }
   .top .menu { flex: none; width: 44px; min-width: 44px; }
   .top .menu .table-art { width: 32px; }
-  #book-tools #book-index { gap: 4px; padding-left: 2px; font-size: var(--m); }
+  #book-tools #book-index { flex-basis: 50%; gap: 4px; padding-left: 2px; font-size: var(--m); }
   #book-tools #book-size { font-size: var(--m); }
   .book-view > #book-tools { gap: 0; }
-  #book-tools button { min-width: 44px; }
-  #book-tools #book-menu { margin: 0 4px 0 6px; font-size: var(--bar); }
   :root { --manuscript-leading: 1.54; }
   #book-pages { --gutter: 6px; font-size: calc(16px + var(--adjust, 0px)); }
   .book-number::before { font-size: 11px; }
@@ -1642,10 +1655,11 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 }
 /* The smallest phones keep the arrows. The text itself marks the paragraph. */
 @media (max-width: 350px) {
-  #book-menu > svg { display: none; }
-  #book-tools #book-menu { padding-inline: 10px; }
   #book-actions .review-place:has(~ .review-step) { display: none; }
   #book-actions .review-view { margin-right: auto; }
+  .card .decide { gap: 4px; }
+  .card .decide > button { padding-inline: 7px; font-size: 14px; }
+  .card .decide .more { margin: 0 -9px 0 -4px; }
 }
 /* A tablet lies further away and has more room, so buttons and icons grow with it. */
 @media (min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse) {
@@ -1656,6 +1670,7 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   .top { padding-block: 8px; }
   .top-icon, #book-tools > button { min-width: 52px; min-height: 52px; }
   #book-tools #book-size { font-size: 19px; }
+  #book-tools #book-menu { --plate: 42px; }
   .book-view { --hand: 46px; }
   .msg > .face { width: 24px; height: 24px; }
   .msg .foot { --tap: 46px; --tall: 40px; --sign: 21px; }
@@ -1668,7 +1683,6 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
   :root { --xs: 14px; --s: 14px; --m: 17px; --l: 19px; --bar: 17px; }
   .app { --side-width: 340px; --bar-height: 68px; --edge: 28px; --row: 50px; --lead: 50px; --hit: 48px; }
   #book-pages { --gutter: 32px; font-size: calc(17px + var(--adjust, 0px)); }
-  #book-tools #book-menu { margin-right: 6px; }
   /* Answers, message box and logos share the edges of one column. */
   .scroll { padding-inline: var(--edge); }
   .composer { width: min(100% - 2*var(--edge), var(--column)); }
