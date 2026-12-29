@@ -246,7 +246,7 @@ function makeReader() {
     if (hand || talking && !split.matches || document.activeElement === input) return showBars();
     const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
     const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
-    $("book-strip").lastElementChild.style.transform = "scaleX(" + y / end + ")";
+    $("book-strip").querySelector("i").style.transform = "scaleX(" + y / end + ")";
     lastY = y;
     travel = step * travel < 0 ? step : travel + step;
     if (y < bars() || travel < -12) shell.classList.remove("bars-away");
@@ -1018,7 +1018,7 @@ function makeReader() {
       index.parentNode.title = index.textContent; // In full, since a long one is cut off.
     }
     const at = following, name = at.section || title; // A paper counts through, so its section is enough.
-    const strip = $("book-strip").firstElementChild, here = name + (at.mark ? " · " + at.mark : "");
+    const strip = $("book-strip").querySelector("span"), here = name + (at.mark ? " · " + at.mark : "");
     if (strip.dataset.here !== here) {
       strip.dataset.here = here;
       strip.replaceChildren(...typeset(name),here.slice(name.length));

@@ -97,26 +97,23 @@ check(firstPara.querySelector("del").textContent.trim()==="small" && $("book-act
     "decisions off the line of the message box "+[bar.bottom,yes.top,yes.height,entry.top,entry.bottom]);
 }
 checkReadingControls();
-if(narrow.matches) check([...(stacked ? [] : ["chat-show"]),"book-size","book-find","book-menu"].every(id=>$(id).offsetWidth>=(tablet ? 52 : 44) && $(id).offsetHeight>=(tablet ? 52 : 44)),"reader buttons too small to tap");
+check([...(stacked ? [] : ["chat-show"]),"book-more","book-menu"].every(id=>$(id).offsetWidth===knob && $(id).offsetHeight===knob) && $("book-index").offsetHeight===knob,"reader buttons too small to tap");
 {
   // The way out closes a pane. With one page at a time it is in the menu of the chat.
   check(splitView===!!$("book-exit").offsetWidth,"exit in the wrong place");
-  const menu=$("book-menu"), capsule=getComputedStyle(menu,"::before"), badge=getComputedStyle($("book-count"));
-  check(capsule.borderRadius==="50%" && capsule.backgroundColor!=="rgba(0, 0, 0, 0)" && getComputedStyle(menu).color===badge.backgroundColor &&
-    badge.color!==badge.backgroundColor && getComputedStyle($("book-size")).color!==getComputedStyle(menu).color &&
-    $("book-find").getBoundingClientRect().right<=menu.getBoundingClientRect().left+.1 && menu.scrollWidth<=menu.clientWidth+1,"drafts do not stand apart");
-  // The section's name has a fixed share. Aa and the search follow it and stay in place, however long it is. The drafts and the way out stand at the other end.
-  const name=$("book-index").querySelector("strong"), shown=[...name.childNodes], tools=$("book-tools").getBoundingClientRect(), row=()=>["book-index","book-size","book-find","book-menu"].map(id=>$(id).getBoundingClientRect()), usual=row();
+  const menu=$("book-menu"), look=getComputedStyle(menu), badge=getComputedStyle($("book-count"));
+  check(look.color===badge.backgroundColor && badge.color!==badge.backgroundColor && look.backgroundColor!==getComputedStyle($("book-more")).backgroundColor && look.backgroundColor===getComputedStyle($("plans")).backgroundColor,"drafts and plans do not stand apart");
+  // The section's name stands in the middle. The buttons stay in place, however long it is.
+  const name=$("book-index").querySelector("strong"), shown=[...name.childNodes], row=()=>["book-more","book-menu"].map(id=>$(id).getBoundingClientRect().left), usual=row();
   check($("book-index").title===name.textContent,"the full name is not at hand "+$("book-index").title);
-  for(const words of ["Data","Part I: Learned estimators for QTI and their transfer between scanners and field strengths"]){
+  for(const words of ["Data","Part I: Learned estimators for QTI and their transfer between scanners and field strengths, seen in volunteers and in patients of two hospitals"]){
     name.replaceChildren(words); const now=row(), cut=name.scrollWidth>name.clientWidth+1;
-    check(now.every((r,i)=>aligned(r.left,usual[i].left)) && aligned(now[0].right,now[1].left) && aligned(now[1].right,now[2].left) && now[2].right<=now[3].left+.1 && cut===words.length>20 && name.offsetWidth>30 &&
-      now[0].width>tools.width*.36 && now[0].width<tools.width*.52 && readerFits(),"a name of "+words.length+" letters moves the bar "+now.map(r=>[r.left,r.right]));
+    check(now.every((x,i)=>aligned(x,usual[i])) && !offCentre("book-index","chat-show","book-more") && (words.length<20 ? !cut : cut || innerWidth>1100) && name.offsetWidth>30 && readerFits(),
+      "a name of "+words.length+" letters moves the buttons "+[now,usual,cut,offCentre("book-index","chat-show","book-more")]);
   }
   name.replaceChildren(...shown);
-  const count=$("book-count").getBoundingClientRect(), plate=parseFloat(getComputedStyle(menu,"::before").width);
+  const count=$("book-count").getBoundingClientRect();
   check(!$("book-count").hidden && count.top>=0 && count.right<=innerWidth-2 && (!splitView || count.right<=$("book-exit").querySelector("svg").getBoundingClientRect().left),"the count of the drafts "+[count.top,count.right]);
-  if(narrow.matches && !splitView) check(aligned(innerWidth-usual[3].right+(usual[3].width-plate)/2,11),"drafts too close to the edge");
 }
 const viewing=()=>[...$("book-actions").querySelectorAll(".review-view [aria-pressed=true]")].map(n=>n.textContent).join();
 check(viewing()==="Changes","the bar should say changes are shown");

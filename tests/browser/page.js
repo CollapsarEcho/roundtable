@@ -144,7 +144,7 @@ const heading=document.querySelector(".heading");
 }
 { // One plan waits. Its number stays on the screen and off the icon of the next button.
   const badge=$("plan-count").getBoundingClientRect(), sign=$("plans").querySelector("svg").getBoundingClientRect();
-  check($("title").textContent===room.title && $("plans").offsetWidth>=44 && $("plan-count").textContent==="1" && badge.right<=innerWidth-1 && badge.left>sign.left+sign.width/2 && badge.top>=0 && !$("chat-hide").offsetWidth,
+  check($("title").textContent===room.title && $("plans").offsetWidth===knob && getComputedStyle($("plans")).color===getComputedStyle($("plan-count")).backgroundColor && $("plan-count").textContent==="1" && badge.right<=innerWidth-1 && badge.left>sign.left+sign.width/2 && badge.top>=0 && !$("chat-hide").offsetWidth,
     "expected the chat name and the plans "+[$("plan-count").textContent,badge.left,badge.right,innerWidth]);
 }
 $("title").click();
@@ -616,7 +616,7 @@ for(const n of [50,74,200,300]){
   if(n===74){
     const box=$("scroll"); await tick(); box.scrollTop=box.clientHeight; const at=()=>Math.round(first.getBoundingClientRect().top), was=at(); await tick(); await tick();
     check($("log").childElementCount>had+5 && first.previousElementSibling && Math.abs(at()-was)<2 && !stick,"earlier messages moved the text "+[was,at(),$("log").childElementCount]);
-    jumpToSource("0"); check($("message-0").classList.contains("referenced") && Math.abs($("message-0").getBoundingClientRect().top-box.getBoundingClientRect().top)<60 && !undrawn.length,"cannot go back to an early message");
+    jumpToSource("0"); check($("message-0").classList.contains("referenced") && Math.abs($("message-0").getBoundingClientRect().top-logTop()-12)<9 && !undrawn.length,"cannot go back to an early message");
     check([...$("log").children].map(x=>x.id).join()===Array.from({length:n+5},(_,i)=>"message-"+i).join(),"order of the whole chat");
     drawLog(); check($("log").childElementCount===n+5,"a reconnect dropped what was on the page"); stick=true; follow();
   }

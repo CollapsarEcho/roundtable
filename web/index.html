@@ -136,27 +136,36 @@
           <button type="button" role="menuitem" id="chat-leave" hidden>Leave manuscript</button>
         </div>
       </div>
-      <button id="plans" class="top-icon" type="button" aria-haspopup="dialog" hidden>
-        <svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span id="plan-count" hidden></span>
-      </button>
-      <button id="chat-hide" class="top-icon" type="button" aria-label="Hide chat" title="Hide chat">
-        <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
-      </button>
+      <div class="ends">
+        <button id="plans" class="top-icon" type="button" aria-haspopup="dialog" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span id="plan-count" hidden></span>
+        </button>
+        <button id="chat-hide" class="top-icon" type="button" aria-label="Hide chat" title="Hide chat">
+          <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
+        </button>
+      </div>
     </header>
     <div id="book-tools">
       <button id="chat-show" class="top-icon" type="button" aria-label="Show chat" title="Show chat">
         <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
       </button>
       <button id="book-index" type="button" aria-label="Contents" aria-haspopup="dialog"><strong></strong><svg class="icon small" aria-hidden="true"><use href="#i-down"/></svg></button>
-      <button id="book-size" type="button" aria-label="Text size">Aa</button>
-      <button id="book-find" type="button" aria-label="Search manuscript">
-        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-      </button>
-      <button id="book-menu" type="button" aria-label="Drafts & handoff" title="Drafts" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span id="book-count" hidden></span></button>
-      <button id="book-exit" type="button" aria-label="Close manuscript" title="Close manuscript"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      <div class="ends">
+        <div class="more">
+          <button id="book-more" class="top-icon" type="button" aria-label="Text size and search" title="Text size and search" aria-haspopup="menu" aria-expanded="false" aria-controls="book-view">
+            <svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>
+          </button>
+          <div id="book-view" class="popup below" role="menu" aria-label="Text size and search" hidden>
+            <button id="book-size" type="button" role="menuitem"><b aria-hidden="true">Aa</b>Text size</button>
+            <button id="book-find" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Search</button>
+          </div>
+        </div>
+        <button id="book-menu" class="top-icon" type="button" aria-label="Drafts & handoff" title="Drafts" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span id="book-count" hidden></span></button>
+        <button id="book-exit" class="top-icon" type="button" aria-label="Close manuscript" title="Close manuscript"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
     </div>
 
-    <button type="button" id="book-strip" aria-label="Show reading controls"><span></span><i></i></button>
+    <button type="button" id="book-strip" aria-label="Show reading controls"><b><span></span><i></i></b></button>
     <article id="book" tabindex="0" aria-label="Manuscript reader"><div id="book-pages"></div></article>
     <div id="scroll" class="scroll">
       <div id="empty" class="empty"></div>

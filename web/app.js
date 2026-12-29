@@ -912,25 +912,34 @@ function action(label, onclick, style = "", idle = false) {
 
 // Seldom used actions wait behind "…". Only one of these menus is open at a time.
 let shutMenu = null;
-function more(...items) {
+// The button opens its list of choices. One list is open at a time.
+function dropdown(button, list) {
   const shut = () => {
     list.hidden = true;
     button.setAttribute("aria-expanded","false");
     shutMenu = null;
   };
+  button.onclick = event => {
+    event.stopPropagation();
+    if (!list.hidden) return shut();
+    shutMenu?.();
+    chatMenu(false);
+    list.hidden = false;
+    button.setAttribute("aria-expanded","true");
+    shutMenu = shut;
+    // Open upwards unless the top of the chat is too close.
+    const above = button.getBoundingClientRect().top - (button.closest("#journal-body")?.getBoundingClientRect().top ?? logTop());
+    list.classList.toggle("below",above < list.offsetHeight + 12);
+  };
+}
+// Where the messages start. On a phone they run on behind the buttons at the top.
+const logTop = () => $("scroll").getBoundingClientRect().top + (parseFloat(getComputedStyle($("scroll")).scrollPaddingTop) || 0);
+
+function more(...items) {
   const list = el("div", { class: "popup", role: "menu", "aria-label": "More", hidden: true }, ...items);
   const button = el("button", { type: "button", class: "more-button", title: "More", "aria-label": "More",
-    "aria-haspopup": "menu", "aria-expanded": "false", onclick: event => {
-      event.stopPropagation();
-      if (!list.hidden) return shut();
-      shutMenu?.();
-      list.hidden = false;
-      button.setAttribute("aria-expanded","true");
-      shutMenu = shut;
-      // Open upwards unless the top of the chat is too close.
-      const above = button.getBoundingClientRect().top - (button.closest("#journal-body") || $("scroll")).getBoundingClientRect().top;
-      list.classList.toggle("below",above < list.offsetHeight + 12);
-    } }, icon("more",false));
+    "aria-haspopup": "menu", "aria-expanded": "false" }, icon("more",false));
+  dropdown(button, list);
   for (const item of items) item.setAttribute("role","menuitem");
   return el("div", { class: "more" }, button, list);
 }
@@ -1780,7 +1789,7 @@ function jumpToSource(id) {
   stick = false;
   const record = node.querySelector(".record");
   if (record) record.open = true;
-  const top = node.getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
+  const top = node.getBoundingClientRect().top - logTop();
   $("scroll").scrollTop += top - 12;
   node.classList.add("referenced");
   setTimeout(() => node.classList.remove("referenced"), 1600);
@@ -2039,7 +2048,7 @@ function foldLong(root = $("log")) {
       stick = false;
       show(open);
       // Return to the message start when collapsing partway through.
-      const top = box.closest(".msg").getBoundingClientRect().top - $("scroll").getBoundingClientRect().top;
+      const top = box.closest(".msg").getBoundingClientRect().top - logTop();
       if (!open && top < 0) $("scroll").scrollTop += top - 12;
     } });
     const show = (open) => {
@@ -2727,8 +2736,10 @@ $("add-project").addEventListener("focusout", event => {
 });
 $("composer").addEventListener("submit", send);
 $("composer").addEventListener("change", drawComposer);
-$("title").onclick = event => { event.stopPropagation(); chatMenu(room && $("chat-menu").hidden); };
+$("title").onclick = event => { event.stopPropagation(); shutMenu?.(); chatMenu(room && $("chat-menu").hidden); };
 $("chat-rename").onclick = editTitle;
+dropdown($("book-more"), $("book-view"));
+$("book-view").addEventListener("click", () => $("book-more").focus({ preventScroll: true }), true); // The choice itself is gone when its page closes.
 $("chat-save").onclick = saveChat;
 $("chat-archive").onclick = () => { chatMenu(false); archive(room, !room.archived); };
 $("chat-leave").onclick = () => { chatMenu(false); book.close(); };

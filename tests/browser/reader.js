@@ -103,7 +103,7 @@ const firstPara=paragraphs[0], tiny=paragraphs[3];
   const p=paragraphs.at(-1), raw="Lead 🪐 $x^2$ and \\Marker{} at 10\\%. Select here.";
   check(document.documentElement.lang==="en" && document.title.endsWith("Roundtable") &&
     $("book-menu").title==="Drafts" && !$("book-menu").textContent.replace(/\d/g,""),"default interface language");
-  { const plate=getComputedStyle($("book-menu"),"::before"), b=$("book-menu").getBoundingClientRect(); check(plate.width===plate.height && parseFloat(plate.width)>=34 && b.width>=44 && b.height>=44 && b.right<=innerWidth,"the disc of the drafts "+[plate.width,plate.height,b.width,b.right]); }
+  { const b=$("book-menu").getBoundingClientRect(); check(b.width===knob && b.height===knob && getComputedStyle($("book-menu")).borderRadius==="50%" && b.right<=innerWidth,"the disc of the drafts "+[b.width,b.height,b.right]); }
   check(p.querySelector("msup") && p.querySelectorAll("math").length===2 &&
     p.textContent.includes("μ") && p.textContent.includes("10%"),"inline math or symbols");
   check(doc.querySelector(".book-equation math mfrac") && !doc.querySelector(".book-equation :is(button,pre,summary)") &&
@@ -116,6 +116,19 @@ const firstPara=paragraphs[0], tiny=paragraphs[3];
   check(sample.textContent==="𝐃+ℂ+𝕎+ℒ+𝜽+𝟎","mathematical alphabets "+sample.textContent);
   select.selectNodeContents(sample.querySelector("mi"));
   check(notation.selection(sample,tensors,select)?.text===tensors,"tensor selection lost its TeX");
+  const score="$z_k=(E_k-\\bar E)/\\sigma_E$";
+  const prose=score+" and $d'=\\lambda d$, $x_k'$, $x''$, $E^2$, $\\overline{AB}$, $\\hat x$.";
+  const inline=el("p",{class:"book-para"},...notation.parts(prose));
+  $("book-pages").append(inline);
+  const formula=inline.firstElementChild, bar=formula.querySelector("mover > mo");
+  check(getComputedStyle(formula).verticalAlign==="baseline" && parseFloat(getComputedStyle(bar).paddingBottom)>0,
+    "mean accent needs clearance without lowering the inline formula");
+  check([...inline.querySelectorAll(".math-prime")].map(s=>s.textContent).join(",")==="′,′,′′" &&
+    inline.querySelectorAll(".math-overline").length===1 && inline.querySelectorAll(".math-bar").length===1,
+    "primes, numeric powers and different accents must stay distinct");
+  select.selectNodeContents(bar);
+  check(notation.selection(inline,prose,select)?.text===score,"selecting a bar lost the formula source");
+  inline.remove();
   const symbolsLine=el("p",{class:"book-para"},...notation.parts("degrees $\\ell=0$, $2$ and $4$."));
   const tall=notation.inline("$\\frac{x^2}{\\sqrt{1+y_2}}$");
   const wide=notation.inline("$"+"x+".repeat(120)+"y$");

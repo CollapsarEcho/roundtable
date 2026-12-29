@@ -135,9 +135,16 @@ const notation = (() => {
         // The original, including delimiters, is already on the wrapper.
         math.querySelector("annotation")?.remove();
         setAlphabets(math);
-        // Safari leaves out these two bars, but draws the third.
-        for (const bar of math.querySelectorAll("mover > mo:last-child"))
-          if ("ˉ‾".includes(bar.textContent)) bar.textContent = "¯";
+        // WebKit can drop the accent or draw it through the top of a capital.
+        // Keep the MathML structure, including the distinction between bar and overline.
+        for (const bar of math.querySelectorAll("mover > mo:last-child")) {
+          if (bar.textContent === "ˉ") {
+            bar.textContent = "¯";
+            bar.classList.add("math-bar");
+          } else if (bar.textContent === "‾") bar.parentElement.classList.add("math-overline");
+        }
+        for (const sup of math.querySelectorAll(":is(msup,msubsup) > :last-child"))
+          if (/^′+$/.test(sup.textContent)) sup.classList.add("math-prime");
         if (numbers.some(Boolean)) {
           const table = math.querySelector("mtable");
           numberLines(table,numbers);

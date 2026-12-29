@@ -250,9 +250,9 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
   const arrow=$("chat-hide"), r=arrow.getBoundingClientRect();
   check(!!r.width===!splitView,"arrow to the text in an ordinary chat");
   if(r.width){
-    check(arrow.title==="Back to text" && arrow.querySelector("use").getAttribute("href")==="#i-forward" && r.width>=44 && r.height>=44 &&
+    check(arrow.title==="Back to text" && arrow.querySelector("use").getAttribute("href")==="#i-forward" && r.width===knob && r.height===knob &&
       arrow.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)) && Math.abs(centerY(arrow)-centerY($("title")))<1 &&
-      (!narrow.matches || Math.abs(innerWidth-(arrow.querySelector("svg").getBoundingClientRect().right-2)-tip)<1),"arrow placement");
+      (!narrow.matches || stacked || !offLine("menu","chat-hide")),"arrow placement");
     input.value="A line begun without the text"; arrow.click();
     await until(()=>book.active() && doc.querySelector(".book-para"),"arrow did not open the text");
     check(!$("scroll").offsetHeight,"the arrow should show the text, not the chat");
