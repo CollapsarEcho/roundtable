@@ -101,29 +101,29 @@ if(!stacked){ // Written under the text, the author stays with the text. A chang
   }
   await drop(); talkTo("gpt"); await settled(); leaveChat(); await settled();
 }
-if(stacked){ // While the chat is folded, a change shows itself in the text, and the arrow says when an answer waits.
-  if(!beside()){ $("chat-rise").click(); await settled(); }
-  check($("chat-hide").querySelector("use").getAttribute("href")==="#i-down" && !$("chat-rise").offsetWidth,"arrow to fold the chat");
+if(stacked){ // While the chat is folded, a change shows itself in the text, and the button of the chat says when an answer waits.
+  if(!beside()){ $("chat-show").click(); await settled(); }
+  check(!$("chat-show").offsetWidth,"two buttons for the chat");
   leaveChat(); await settled(); doc.scrollTop=0; await tick();
-  const rise=$("chat-rise"), bar=$("book-actions"), key=doc.querySelector(".book-para").dataset.block;
+  const rise=$("chat-show"), bar=$("book-actions"), key=doc.querySelector(".book-para").dataset.block;
   const ask=text=>api("/api/threads/"+room.id+"/book-send",{draft:room.draft_version,comments:[],seen:[key,key],agent:"gpt",text});
   const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
-  check(barsInPlace() && !reviewShown() && !rise.className && rise.title==="Show chat","folded chat");
+  check(barsInPlace() && !reviewShown() && rise.className==="top-icon" && rise.title==="Show chat","folded chat");
   input.value="Half a thought"; grow();
   await ask("[[Combined|Joined]]"); await until(()=>!$("book-count").hidden && !room.busy,"no change came"); await tick();
   check(!reviewShown() && rise.classList.contains("gpt") && rise.title==="Show chat · new answer from GPT" && input.value==="Half a thought" && !$("book-context").children.length,"a change got between the author and the message");
   input.value=""; input.dispatchEvent(new Event("input",{bubbles:true}));
   await until(reviewShown,"the change did not show itself"); await tick();
-  check(doc.scrollTop===0 && !rise.className && doc.querySelector(".fixed ins") && $("book-context").textContent==="This change" && barsInPlace(),"the change moved the page or left the arrow lit "+[doc.scrollTop,rise.className]);
-  check(bar.getBoundingClientRect().bottom<=rise.getBoundingClientRect().top && $("book-context").getBoundingClientRect().right<rise.getBoundingClientRect().left,"arrow, capsule and review bar overlap");
+  check(doc.scrollTop===0 && rise.className==="top-icon" && doc.querySelector(".fixed ins") && $("book-context").textContent==="This change" && barsInPlace(),"the change moved the page or left the button lit "+[doc.scrollTop,rise.className]);
+  check(bar.getBoundingClientRect().bottom<=$("book-context").getBoundingClientRect().top && $("book-context").getBoundingClientRect().bottom<=input.closest(".entry").getBoundingClientRect().top,"review bar, capsule and message box overlap");
   toast("Saved. A longer notice shows how it stays clear of the review bar."); await tick();
   check($("toast").getBoundingClientRect().bottom<=bar.getBoundingClientRect().top-8,"notice covers the review bar"); $("toast").hidden=true;
   click(bar,"¶"+bar.querySelector(".review-place").textContent.split("¶")[1]); await tick(); await drop();
   await ask("[[Combined|Joined]]"); await until(reviewShown,"a change with an empty message box"); await drop();
-  await ask("Is this readable?"); await until(()=>rise.classList.contains("news") && !room.busy,"the arrow does not tell of an answer"); check(!reviewShown(),"an answer without a change");
+  await ask("Is this readable?"); await until(()=>rise.classList.contains("news") && !room.busy,"the button does not tell of an answer"); check(!reviewShown(),"an answer without a change");
   const last=room.messages.at(-1).id;
   rise.click(); await settled(); await tick();
-  check(beside() && !rise.className && $("message-"+last).getBoundingClientRect().bottom<=$("composer").getBoundingClientRect().top+1,"the new answer is not in view");
+  check(beside() && rise.className==="top-icon" && $("message-"+last).getBoundingClientRect().bottom<=$("composer").getBoundingClientRect().top+1,"the new answer is not in view");
   // With real movement: the card slides, the text and the message box stand still, also at the end of the text and when
   // the author changes direction half way.
   { const shell=doc.closest(".room"), reduced=matchMedia, still=reduced("(prefers-reduced-motion: reduce)").matches && watch("(prefers-reduced-motion: reduce)").matches, card=$("book-card"), entry=input.closest(".entry");
@@ -137,7 +137,7 @@ if(stacked){ // While the chat is folded, a change shows itself in the text, and
       if(where===.5) check(still || card.getBoundingClientRect().top>innerHeight-usual+5,"the card stands still");
       else await settled();
       stays("the folded card"); const from=card.offsetHeight ? card.getBoundingClientRect().top : innerHeight;
-      $("chat-rise").click(); stays("raising"); check(still || shell.classList.contains("rising") && card.getBoundingClientRect().top<=from+1 && card.getBoundingClientRect().top>=from-60,"the card jumps on its way "+[from,card.getBoundingClientRect().top]);
+      $("chat-show").click(); stays("raising"); check(still || shell.classList.contains("rising") && card.getBoundingClientRect().top<=from+1 && card.getBoundingClientRect().top>=from-60,"the card jumps on its way "+[from,card.getBoundingClientRect().top]);
       await settled(); stays("the raised card"); check(beside() && barsInPlace() && aligned(card.offsetHeight,usual),"the card did not arrive");
     }
     check(!document.getAnimations().some(a=>a.effect.target===card),"a movement was left behind"); matchMedia=reduced;
@@ -149,7 +149,7 @@ if(stacked){ // While the chat is folded, a change shows itself in the text, and
       check(p,"no paragraph above the card"); book.comments.open({text:"",...book.comments.pick(r)},r.getBoundingClientRect());
       const b=$("comment-box"); await until(()=>b.offsetHeight && b.getBoundingClientRect().bottom<=foot && b.getBoundingClientRect().top>=doc.getBoundingClientRect().top,"the comment is covered "+low+" "+[b.getBoundingClientRect().top,b.getBoundingClientRect().bottom,foot]);
       book.comments.finish(); check(b.hidden && !room.comments.length,"an empty comment was kept"); }
-    $("chat-rise").click(); await settled(); }
+    $("chat-show").click(); await settled(); }
   // Hidden on a wide screen means folded on an upright one, and the other way round.
   leaveChat(); await settled();
 }
@@ -175,8 +175,7 @@ if(narrow.matches && !splitView){
   await until(()=>shown($("book-tools")),"strip tap did not return the header");
   const rests=what=>until(()=>!$("composer").getAnimations().length && aligned(input.closest(".entry").getBoundingClientRect().bottom,innerHeight-8),what);
   await rests("strip tap did not return the message box");
-  // The chat follows the finger from the left, where the arrow in the reader points. Stopping half way changes nothing.
-  check($("chat-show").querySelector("use").getAttribute("href")==="#i-back" && $("chat-hide").querySelector("use").getAttribute("href")==="#i-forward","arrows between text and chat");
+  // The chat follows the finger from the left. Stopping half way changes nothing.
   const y=doc.scrollTop, point=x=>({clientX:x,clientY:300,identifier:1});
   const touch=(node,type,x,wait)=>node.dispatchEvent(Object.assign(new Event(type,{bubbles:true,cancelable:true}),
     {touches:type==="touchend"?[]:[point(x)],changedTouches:[point(x)]}));
@@ -246,13 +245,13 @@ if(narrow.matches && !splitView){
 leaveReader();
 check(!book.active() && $("log").textContent.includes("Is this readable?"),"the chat lost what was said about the text");
 {
-  // The ordinary chat keeps the arrow to the text. Computers have their own pane buttons.
+  // The ordinary chat keeps the button to the text. Computers have their own pane buttons.
   const arrow=$("chat-hide"), r=arrow.getBoundingClientRect();
-  check(!!r.width===!splitView,"arrow to the text in an ordinary chat");
+  check(!!r.width===!splitView,"button to the text in an ordinary chat");
   if(r.width){
-    check(arrow.title==="Back to text" && arrow.querySelector("use").getAttribute("href")==="#i-forward" && r.width===knob && r.height===knob &&
+    check(arrow.title==="Back to text" && foldArrows()==="right left" && r.width===knob && r.height===knob &&
       arrow.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)) && Math.abs(centerY(arrow)-centerY($("title")))<1 &&
-      (!narrow.matches || stacked || !offLine("menu","chat-hide")),"arrow placement");
+      (!narrow.matches || stacked || !offLine("menu","plans")),"arrow placement");
     input.value="A line begun without the text"; arrow.click();
     await until(()=>book.active() && doc.querySelector(".book-para"),"arrow did not open the text");
     check(!$("scroll").offsetHeight,"the arrow should show the text, not the chat");

@@ -105,7 +105,7 @@ function placeFloats() {
     top = bar.getBoundingClientRect().top;
     bottom = usingText ? book.foot() : $("composer").getBoundingClientRect().bottom;
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
-  } else if (book.active()) foot = 12 + bottom - Math.min(...[$("chat-rise"),$("book-actions"),$("composer")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
+  } else if (book.active()) foot = 12 + bottom - Math.min(...[$("book-actions"),$("composer")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
   else foot = $("composer").offsetHeight + 24;
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) {
     set(box,name,value);
@@ -599,7 +599,7 @@ function closeDrawer() {
 function resetSide() {
   if (narrow.matches && $("chat-search").open) $("chat-search").close();
   // Move the button only across breakpoints to preserve its activity indicator.
-  if (narrow.matches) document.querySelector(".top").prepend($("menu"));
+  if (narrow.matches) document.querySelector(".top .starts").prepend($("menu"));
   else document.querySelector(".side-head").append($("menu"));
   book.arrange();
   showSide(!narrow.matches && !localFlag("folded"));

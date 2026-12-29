@@ -137,7 +137,7 @@ const checkComments=async paras=>{
     notes.click(); await tick(); ticks()[2].click(); await tick(); check(on()===2 && quotes.size && notes.textContent==="2 of 3 comments","leaving one out took the feedback away"); ticks()[2].click(); await tick(); check(on()===3,"not back"); notes.click();
     input.value=""; grow(); await submit(); ask(was);
   } else await submit();
-  await until(()=>!room.busy && room.messages.at(-1).answers,"no answer to the comments "+$("send-error").textContent);
+  await until(()=>!room.busy && room.messages.at(-1)?.answers,"no answer to the comments "+$("send-error").textContent);
   await tick();
   const reply=$("message-"+room.messages.at(-1).id), mine=$("message-"+room.messages.at(-2).id), answers=()=>[...reply.querySelectorAll(".answers li")];
   check(!mine.querySelector(".bubble") && mine.querySelector(".sent-comments summary").textContent==="3 comments" && room.title==="Make it shorter","sent comments "+room.title);
@@ -243,7 +243,7 @@ const checkComments=async paras=>{
     await onward(); await until(()=>room.messages.at(-1).batch && find("Set 4").held,"no first answer"); await tick(); await tick();
     const cards=()=>room.messages.filter(m=>m.batch).map(m=>$("message-"+m.id));
     check(room.busy && cards().length===1 && !cards()[0].querySelector(".view-changes,.answers") && cards()[0].querySelector(".with-others").textContent==="Waits for the others" && cards()[0].querySelector(".foot").scrollWidth<=cards()[0].querySelector(".foot").clientWidth+1,"the first change is offered on its own "+cards()[0].textContent);
-    check($("book-count").hidden && bar.hidden && P[5].textContent.startsWith("Background 4") && !doc.querySelector(".show-diff") && !document.querySelector("#chat-rise.news,#chat-show.news"),"the first change came up before the others");
+    check($("book-count").hidden && bar.hidden && P[5].textContent.startsWith("Background 4") && !doc.querySelector(".show-diff") && !document.querySelector("#chat-show.news"),"the first change came up before the others");
     check((await notesOf(()=>[about("Set 4"),about("Set 5")])).join()==="Change ready. Comes with the others,Being answered","where the comments stand after the first answer");
     $("book-menu").click(); await tick(); check(!pages.querySelector('[data-draft="Pending"]') && ![...pages.querySelectorAll(".draft-entry")].some(n=>n.textContent.includes("Set 4")),"Drafts shows a change that waits for others"); $("journal-close").click();
     await onward(); await until(()=>!room.busy && cards().length===2 && !$("book-count").hidden,"no second answer"); await chatOn(); await tick();
@@ -336,10 +336,6 @@ const checkComments=async paras=>{
   check(using()==="stand-in" && !$("reply-preview").hidden && $("book-notes").classList.contains("off") && room.comments.length===1,"feedback did not come back with the text");
   setQuote(null); room.messages.pop(); check(book.about()==="comments" && !$("book-notes").classList.contains("off"),"comments did not come back with the text");
   check(room.comments.length===1 && $("book-notes").textContent==="1 comment","comments lost when leaving "+$("book-notes").textContent);
-  if(!splitView){ // The sheet with the drafts has the same way out.
-    if(input.offsetWidth) leaveChat();
-    await settled();
-    $("book-menu").click(); click(pages,"Leave manuscript");
-    check(!book.active() && !modal.open,"Drafts does not leave the manuscript");
-  }else leaveReader();
+  if(!splitView){ leaveChat(); await settled(); }
+  leaveReader();
 }

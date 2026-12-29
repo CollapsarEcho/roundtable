@@ -13,16 +13,9 @@ for(const selector of ["#login", "#empty"]){
   check(img.currentSrc===$("favicon").href && new URL(img.currentSrc).pathname===
     (lightTheme.matches ? "/icon-light.png" : "/apple-touch-icon.png"),"wrong theme in "+selector);
 }
-check(toggle.matches("button[aria-controls=side-content][aria-label]") && toggle.querySelectorAll("svg.table-art use").length===3 &&
-  document.querySelectorAll(".side-head .table-art, .top .table-art").length===1,"expected one logo button");
-const palette=()=>[...toggle.querySelectorAll("use")].map(arc=>getComputedStyle(arc).fill).join("/");
-const idleColors=palette();
-check(idleColors===(lightTheme.matches ?
-  "rgb(0, 131, 253)/rgb(128, 48, 255)/rgb(255, 113, 11)" :
-  "rgb(32, 160, 255)/rgb(151, 85, 255)/rgb(255, 138, 48)"),"idle ring palette");
-// The ring stays as it is while a model thinks. The logo above the answer shows that.
-const calmRing=()=>check(palette()===idleColors && !toggle.getAnimations({subtree:true}).length,"the ring changed while a model thinks");
-calmRing();
+// The ring stands once, in the middle of the start page and of an empty chat. The button of the sidebar has two lines.
+check(toggle.matches("button[aria-controls=side-content][aria-label]") && toggle.querySelector("use").getAttribute("href")==="#i-menu" &&
+  $("app").querySelectorAll(".table-art").length===1 && $("empty").contains($("app").querySelector(".table-art")),"the ring belongs in the middle, once");
 async function checkIcons(){
   const icons=[...$("agents").querySelectorAll("button")];
   const [partner,gpt]=icons;
@@ -373,14 +366,12 @@ receive({type:"live",agent:PARTNER,model:"new-model"});
 check(byline($("log").querySelector('[data-live="'+PARTNER+'"]'))==="new-model · xhigh","reported model change");
 receive({type:"live",agent:"gpt",delta:"Streaming"});
 await until(()=>liveNodes.gpt.body.textContent==="Streaming","delta");
-calmRing();
 for (const stage of ["independent","critique","summary"]) {
   receive({type:"live",all:{gpt:{...agent,stage,text:'Analysis\n```roundtable-decision\n{"question":"Unfinished'}}});
   check(liveNodes.gpt.body.textContent==="Analysis","live choice leaked during "+stage);
 }
 message({...plan,id:"new",stage:"answer",text:"Final"});
 receive({type:"live",all:{}});
-calmRing();
 receive({type:"busy",busy:null});
 check(draft===$("message-draft") && steps.open && !draft.querySelector(".approve").disabled,"history changed");
 check($("composer").getBoundingClientRect().bottom===y,"composer shifted "+

@@ -28,13 +28,11 @@ function makeReader() {
     shell.classList.toggle("discuss",!opened || talking); // The chat is on screen, alone or with the text.
     $("chat-hide").title = apart ? "Hide chat" : "Back to text";
     $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
-    // Two panes on one screen open and close. Two pages follow each other, so arrows lead there and back.
-    // On a portrait monitor the arrow points where the chat goes.
-    for (const [id,arrow] of [["chat-show","back"],["chat-hide","forward"]])
-      $(id).querySelector("use").setAttribute("href","#i-" + (!split.matches ? arrow : stacked() && id === "chat-hide" ? "down" : "panel"));
-    // The cross closes a pane. With one page at a time the chat's title has the way out.
-    $("book-exit").hidden = !split.matches;
-    // An ordinary chat keeps the arrow once its manuscript has been read.
+    // The same button at the same end of the bar folds the chat away and brings it back. Its arrow shows the way the chat goes.
+    // With one page at a time it shows the way to the other page: the chat at the left, the text at the right.
+    const [hide,show] = !split.matches ? ["right","left"] : stacked() ? ["down","up"] : ["left","right"];
+    for (const [id,way] of [["chat-hide",hide],["chat-show",show]]) $(id).querySelector("use").setAttribute("href","#i-to-" + way);
+    // An ordinary chat keeps the button once its manuscript has been read.
     shell.classList.toggle("has-text",!active() && !split.matches && !!room?.has_book && wasRead());
     if (apart) { if ($("book-actions").parentElement !== shell) $("composer").before($("book-actions")); }
     else if ($("book-shade").nextElementSibling !== $("book-actions")) $("book-shade").after($("book-actions"));
@@ -798,12 +796,11 @@ function makeReader() {
 
   function drawNews() {
     const from = [...new Set([...heard,...reviews().filter(m => fresh.has(m.id)).map(author)].filter(Boolean))];
-    for (const way of [$("chat-rise"),$("chat-show")]) {
-      way.classList.toggle("news",!!from.length);
-      for (const seat of seats) way.classList.toggle(seat,from.length === 1 && from[0] === seat);
-      way.title = "Show chat" + (from.length ? " · new answer from " + from.map(seat => NAMES[seat]).join(" and ") : "");
-      way.setAttribute("aria-label",way.title);
-    }
+    const way = $("chat-show");
+    way.classList.toggle("news",!!from.length);
+    for (const seat of seats) way.classList.toggle(seat,from.length === 1 && from[0] === seat);
+    way.title = "Show chat" + (from.length ? " · new answer from " + from.map(seat => NAMES[seat]).join(" and ") : "");
+    way.setAttribute("aria-label",way.title);
   }
 
   function mark(b, on) {
@@ -1857,8 +1854,7 @@ function makeReader() {
     }
     if (!list.childElementCount) list.append(el("p",{class:"hint"},"Your changes will appear here."));
     pages.append(list,el("div",{class:"more-drafts"},
-      action("Change manuscript",manuscriptForm),
-      split.matches ? null : action("Leave manuscript",() => { journal.close(); close(); })));
+      action("Change manuscript",manuscriptForm)));
   }
 
   // Folded, an entry says what was asked, who wrote it and how many places it touched. Open, it lists them.
@@ -1956,7 +1952,7 @@ function makeReader() {
   }
 
   // Prepare the change between text (0) and chat (1). Where the chat covers the text, it slides in like a sheet. It comes
-  // from the left, where the arrow points and where it stands on a wide screen. The message box stays where it is.
+  // from the left, where it stands on a wide screen. The message box stays where it is.
   function morph(text, chat, at) {
     const width = shell.clientWidth, gap = 8;
     $("scroll").style.setProperty("--below",shell.getBoundingClientRect().bottom - chat.log.bottom + "px");
@@ -2172,10 +2168,10 @@ function makeReader() {
     }
   }).observe(input);
   // The buttons to the chat and back leave the cursor in the message box.
-  for (const way of [$("chat-hide"),$("chat-show"),$("chat-rise")])
+  for (const way of [$("chat-hide"),$("chat-show")])
     way.addEventListener("mousedown",e => { if (active() && split.matches && document.activeElement === input) e.preventDefault(); });
   $("chat-hide").onclick = () => active() ? discuss(false) : open(false);
-  $("chat-show").onclick = $("chat-rise").onclick = () => discuss(true);
+  $("chat-show").onclick = () => discuss(true);
   $("book-index").onclick = index;
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;

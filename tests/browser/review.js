@@ -99,8 +99,6 @@ check(firstPara.querySelector("del").textContent.trim()==="small" && $("book-act
 checkReadingControls();
 check([...(stacked ? [] : ["chat-show"]),"book-more","book-menu"].every(id=>$(id).offsetWidth===knob && $(id).offsetHeight===knob) && $("book-index").offsetHeight===knob,"reader buttons too small to tap");
 {
-  // The way out closes a pane. With one page at a time it is in the menu of the chat.
-  check(splitView===!!$("book-exit").offsetWidth,"exit in the wrong place");
   const menu=$("book-menu"), look=getComputedStyle(menu), badge=getComputedStyle($("book-count"));
   check(look.color===badge.backgroundColor && badge.color!==badge.backgroundColor && look.backgroundColor!==getComputedStyle($("book-more")).backgroundColor && look.backgroundColor===getComputedStyle($("plans")).backgroundColor,"drafts and plans do not stand apart");
   // The section's name stands in the middle. The buttons stay in place, however long it is.
@@ -113,7 +111,7 @@ check([...(stacked ? [] : ["chat-show"]),"book-more","book-menu"].every(id=>$(id
   }
   name.replaceChildren(...shown);
   const count=$("book-count").getBoundingClientRect();
-  check(!$("book-count").hidden && count.top>=0 && count.right<=innerWidth-2 && (!splitView || count.right<=$("book-exit").querySelector("svg").getBoundingClientRect().left),"the count of the drafts "+[count.top,count.right]);
+  check(!$("book-count").hidden && count.top>=0 && count.right<=innerWidth-2,"the count of the drafts "+[count.top,count.right]);
 }
 const viewing=()=>[...$("book-actions").querySelectorAll(".review-view [aria-pressed=true]")].map(n=>n.textContent).join();
 check(viewing()==="Changes","the bar should say changes are shown");
@@ -265,7 +263,7 @@ await until(()=>book.active() && doc.querySelector(".confirmed")?.textContent.in
 { const front=()=>[!!$("scroll").offsetHeight,shell().classList.contains("sliding")].join(), shell=()=>doc.closest(".room"), spot=()=>JSON.parse(localStorage.getItem("reading-"+room.id));
   check(splitView ? !$("scroll").offsetHeight : book.talking() && front()==="true,false" && (doc.getBoundingClientRect().left>=innerWidth || !doc.checkVisibility({checkVisibilityCSS:true}) || !doc.contains(document.elementFromPoint(innerWidth/2,innerHeight/2))),"the chosen chat is not in front "+front());
   if(!splitView){
-    check($("chat-hide").checkVisibility() && $("chat-hide").querySelector("use").getAttribute("href")==="#i-forward" && atEnd(),"no way on to the text");
+    check($("chat-hide").checkVisibility() && atEnd(),"no way on to the text");
     // A reload returns to the page that was on screen, whichever it was.
     const again=async()=>{ const id=room.id; openThread(ids[0]); await wait(ids[0]); openThread(id,false,"reload"); await wait(id); await until(()=>book.active() && doc.querySelector(".book-para"),"text not back after a reload"); };
     await again(); check(book.talking() && $("scroll").offsetHeight,"a reload in the chat went to the text");
