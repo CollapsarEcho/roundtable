@@ -230,7 +230,7 @@ function makeComments(reader) {
     }
   }
   const busyWith = c => c.held ? "This change comes together with the others." : c.queued ? "This comment is next in line." :
-    NAMES[Object.keys(room.live || {})[0] || "gpt"] + " is working on this comment.";
+    NAMES[Object.keys(room.live || {})[0] || lead()] + " is working on this comment.";
 
   // Next to the text with a mouse. It scrolls along with its words.
   function float(near) {

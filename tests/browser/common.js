@@ -30,6 +30,8 @@ async function checkSide(open) {
     check(toggle.closest(".top") && toggle===toggle.parentNode.firstElementChild && box.right<=$("title").closest(".heading").getBoundingClientRect().left &&
       main.clientWidth===innerWidth && (main.ariaHidden==="true")===open && !!$("side-shade").checkVisibility({visibilityProperty:true})===open,"mobile button or drawer");
     check(open ? rail.left===0 : rail.right<=0,"unexpected mobile rail");
+    const ground=n=>getComputedStyle(n).backgroundColor, touch=matchMedia("(hover: none) and (pointer: coarse)").matches;
+    check(!touch || ground(side)===ground(document.body) && ground($("side-shade"))==="rgba(0, 0, 0, 0)","the ground changes beside the sidebar");
     if(open) return;
   } else {
     const title=side.querySelector("h1").getBoundingClientRect();
@@ -157,7 +159,7 @@ const barsInPlace=()=>{
     (!$("scroll").offsetHeight || aligned($("scroll").getBoundingClientRect().top,(beside() ? $("title").closest("header") : $("book-tools")).getBoundingClientRect().bottom)) &&
     (!beside() || innerWidth>innerHeight || cardInPlace());
 };
-// The message box stays at the foot of the text when the chat is away. On a phone it has one row until something is written.
+// The message box stays at the foot of the text when the chat is away. On a touch screen it has one row until something is written.
 const checkReadingControls=()=>{
   const at=n=>n.getBoundingClientRect(), dock=$("composer"), frame=at(input.closest(".entry")), paper=at(doc), seat=at($("who")), arrow=$("stop").hidden ? $("send") : $("stop"), tip=at(arrow);
   const sees=(n,dx=0,dy=0)=>{ const r=at(n); return n.contains(document.elementFromPoint(r.left+r.width/2+dx,r.top+r.height/2+dy)); };
@@ -166,7 +168,7 @@ const checkReadingControls=()=>{
   check(input.offsetWidth && [$("who"),arrow].every(n=>[[-14,0],[14,0],[0,-14],[0,14]].every(([x,y])=>sees(n,x,y))) && sees(input),"the message box cannot be reached under the text");
   check(innerHeight-frame.bottom>=8 && innerHeight-frame.bottom<20 && aligned(seat.bottom,tip.bottom) && aligned(frame.bottom-seat.bottom,8) && seat.left-frame.left<10 && frame.right-tip.right<10 && seat.width===discSize,
     "message box out of place "+[innerHeight-frame.bottom,frame.bottom-seat.bottom,seat.left-frame.left]);
-  const slim=narrow.matches && !stacked && !input.value;
+  const slim=(handsOn || narrow.matches && !stacked) && !input.value && document.activeElement!==input;
   check(slim ? aligned(frame.height,boxHeight) && at(input).left+parseFloat(getComputedStyle(input).paddingLeft)>=seat.right && at(input).right-parseFloat(getComputedStyle(input).paddingRight)<=tip.left : frame.height>boxHeight+20 && at(input).bottom<=seat.top,
     "rows of the message box "+[slim,frame.height,at(input).bottom,seat.top]);
   check(aligned(paper.bottom,innerHeight) && frame.left>=paper.left && frame.right<=paper.right,"the text does not run on under the message box");
@@ -201,9 +203,9 @@ const checkReadingControls=()=>{
 };
 const marker=p=>p.previousElementSibling, tinyNow=()=>[...doc.querySelectorAll(".book-para")].find(p=>p.textContent==="Tiny paragraph.");
 // The ordinary chat and the chat about the text share one box.
-// Two rows: the words, and below them the model at the left and one round button at the right. On a phone and an upright
-// tablet it rests in one row until it is tapped or holds words.
-const resting=()=>narrow.matches && !matchMedia("(min-width:1050px) and (orientation:landscape), (min-width:600px) and (min-height:900px) and (orientation:portrait) and (hover:hover)").matches && !input.value && document.activeElement!==input;
+// Two rows: the words, and below them the model at the left and one round button at the right. On a touch screen
+// it rests in one row until it is tapped or holds words.
+const resting=()=>(handsOn || narrow.matches && !matchMedia("(min-width:1050px) and (orientation:landscape), (min-width:600px) and (min-height:900px) and (orientation:portrait) and (hover:hover)").matches) && !input.value && document.activeElement!==input;
 const checkCompactBox=()=>{
   const rect=n=>n.getBoundingClientRect(), frame=rect(input.closest(".entry")), typed=!!input.value.trim();
   const seat=$("who"), button=$(room.busy && !typed ? "stop" : "send");

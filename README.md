@@ -6,7 +6,7 @@ Review a LaTeX paper with two AI assistants. Ask Claude to critique a paragraph,
 
 ## Quick start
 
-1. On Linux or WSL2, install Python 3.9+ and sign in to [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) in the same environment.
+1. On Linux or WSL2, install Python 3.9+ and sign in to [Codex CLI](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/quickstart) or both in the same environment. One subscription is enough.
 2. Extract the ZIP and open the `roundtable` folder in a terminal.
 3. Run the command below and open the private link printed in the terminal.
 
@@ -14,7 +14,7 @@ Review a LaTeX paper with two AI assistants. Ask Claude to critique a paragraph,
 bash start.sh claude --board "$HOME/.local/share/roundtable-board"
 ```
 
-The first page shows whether both assistants are connected, with the command to run if one is not. Then choose your paper's folder there. Your first chat opens right away. Click **+** beside a project to start another one. Press **Ctrl+C** in the terminal to stop Roundtable.
+On the first page, choose who sits at the table: Claude and GPT, or two independent agents of the same model. Two of the same share one subscription and its limits, and each keeps its own session. The page shows whether they are connected, with the command to run if not. Then choose your paper's folder there. Your first chat opens right away. Click **+** beside a project to start another one. While a chat is empty, **Change assistants** picks a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
 
 To pair GPT with Gemini, replace `claude` with `gemini` and enter your Gemini API key when prompted. API charges may apply.
 

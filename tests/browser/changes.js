@@ -75,7 +75,7 @@ if(!stacked){ // Written under the text, the author stays with the text. A chang
   const write=async text=>{ input.focus(); input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); await settled(); check(box(entry).height>=51+discSize-1 && $("send").offsetWidth,"no room to write "+box(entry).height); await submit(); };
   const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
   await write("Is this readable?");
-  check(alone() && !input.value && (document.activeElement===input)===splitView,"sending left the text, or the keyboard stayed "+document.activeElement.id);
+  check(alone() && !input.value && (document.activeElement===input)===(splitView && !handsOn),"sending left the text, or the keyboard stayed "+document.activeElement.id);
   await until(()=>!room.busy && show.classList.contains("news"),"the way to the chat does not tell of an answer"); await settled();
   check(alone() && show.classList.contains("gpt") && show.title==="Show chat · new answer from GPT" && !reviewShown(),"an answer without a change "+show.title); checkReadingControls();
   const last=room.messages.at(-1).id; show.click(); await settled(); await tick();

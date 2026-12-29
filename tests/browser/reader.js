@@ -361,6 +361,9 @@ if(sheet.matches) {
     getComputedStyle(firstPara).fontSize===size+"px","paper type or math changed");
   $("book-index").click();
   check(!modal.matches(":modal") && $("shade").offsetWidth===innerWidth,"a panel lacks its cover");
+  // The status bar of an iPhone takes its colour from the page, so on a touch screen nothing may darken.
+  const clear=n=>getComputedStyle(n).backgroundColor==="rgba(0, 0, 0, 0)";
+  check(clear($("shade"))===(handsOn || modal.classList.contains("one-side")) && (!handsOn || getComputedStyle($("shade"),"::before").backgroundImage==="none"),"the ground changes behind a panel");
   $("shade").click(); check(!modal.open,"outside tap did not dismiss contents");
   $("book-size").click();
   check([...$("journal-actions").children].every(b=>b.offsetWidth>0),"size controls disappeared after contents");

@@ -17,7 +17,8 @@ text = who + " response"
 if "Review only this version of the plan" in prompt:
     text += "\\n[No substantive objection]"
 if who == "gpt":
-    print(json.dumps({"type": "thread.started", "thread_id": "g-test"}))
+    known = sys.argv[sys.argv.index("resume") + 1] if "resume" in sys.argv else "g-test-b" if "You are GPT B" in prompt else "g-test"
+    print(json.dumps({"type": "thread.started", "thread_id": known}))
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}}))
     print(json.dumps({"type": "turn.completed"}))
 else:
@@ -2200,6 +2201,43 @@ class Flow(Base):
         self.assertIn("--resume", claude)
         self.assertIn("resume", gpt)
 
+    def test_two_independent_agents_of_one_provider(self):
+        pair, old = ["gpt-a", "gpt-b"], self.app.new_room(str(self.p))
+        for wrong in (["gpt", "gpt"], ["gpt-a", "claude"], ["claude", "gpt-b"], "gpt", None, [["gpt-a"], "gpt-b"]):
+            with self.assertRaises(r.UserError):
+                self.app.choose_seats(wrong, self.room)
+        self.room.choose("gpt", "", "high")
+        self.app.choose_seats(pair, self.room)
+        self.assertEqual((pair, ["claude", "gpt"]), (self.room.view()["seats"], self.app.rooms[old].view()["seats"]))
+        self.assertEqual("high", self.room.choice("gpt-b")["effort"])
+        self.room.choose("gpt-b", "", "low")
+        self.assertEqual(["high", "low"], [self.room.choice(seat)["effort"] for seat in pair])
+
+        self.run_it(who=pair)
+        self.assertEqual({"gpt-a": "g-test", "gpt-b": "g-test-b"}, self.room.data["sessions"])
+        prompts = sorted(c["prompt"] for c in self.calls()[-2:])
+        for name, prompt in zip(("GPT A", "GPT B"), prompts):
+            self.assertTrue(prompt.startswith("You are %s in a Roundtable discussion with the user, GPT A and GPT B." % name), prompt[:90])
+            self.assertIn("separate sessions of the same model", prompt)
+        self.assertEqual([("gpt-a", "ok"), ("gpt-b", "ok")], sorted((m["who"], m["status"]) for m in self.room.data["messages"][1:]))
+        self.run_it(who=pair)
+        self.assertEqual({"g-test", "g-test-b"}, {c["argv"][c["argv"].index("resume") + 1] for c in self.calls()[-2:]})  # Each goes on with its own.
+        self.run_it("debate", pair)
+        self.assertIn(self.room.data["messages"][-1]["who"], pair)
+
+        with self.assertRaisesRegex(r.UserError, "Start a new chat"):
+            self.app.choose_seats(["claude", "gpt"], self.room)
+        self.assertEqual(pair, list(self.app.seats))
+        self.restart()
+        self.assertEqual((pair, pair), (list(self.app.seats), list(self.room.seats)))
+        self.assertEqual(pair, self.app.rooms[self.app.new_room(str(self.p))].data["seats"])
+        self.app.rooms[old].data.pop("seats")  # Chats from before the choice.
+        self.assertEqual(("claude", "gpt"), self.app.rooms[old].seats)
+        overview = self.app.overview()
+        self.assertEqual({"claude", "gpt"}, set(self.app.check_agents()))
+        self.assertEqual(3, len(overview["pairs"]))
+        self.assertEqual(overview["options"]["gpt"], overview["options"]["gpt-b"])
+
     def test_first_use_offers_the_folders_the_assistants_know(self):
         home = Path(os.path.realpath(tempfile.mkdtemp(dir=str(self.top))))
         for name in ("paper", "code", ".hidden"):
@@ -3515,8 +3553,8 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
             for name in (key, "gpt"):
                 self.assertIn('id="logo-' + name + '"', page)
                 self.assertIn(r.LOGOS[name], page)
-            self.assertIn('everyone = ["%s","gpt"]' % key, page)
-            self.assertIn(r.NAMES[key] + " drafts", page)
+            self.assertIn('KINDS = ["%s","gpt"]' % key, page)
+            self.assertIn('%s: "%s"' % (key, r.NAMES[key]), page)
             if key == "gemini":
                 self.assertNotIn("Claude", page)
                 self.assertNotIn('name="worker"', page)

@@ -17,8 +17,7 @@ await tick();
 }
 dot().nextElementSibling.click();
 await wait(ids[0]);
-await tick();
-check(atBottom(),"chat name jumped to an old review");
+await until(atBottom,"chat name jumped to an old review");
 dot().click();
 await tick();
 check(!atBottom(),"dot did not navigate to the pending decision");
@@ -245,7 +244,7 @@ click(summary(),"Update consensus");
 await until(()=>!room.busy && summary()?.textContent.includes("Draft plan") && room.summary_card?.message!==firstSummary,"summary update");
 const prior=$("message-"+firstSummary);
 check(prior.querySelector("button.settled.summary-card") && !prior.textContent.includes("Draft plan"),"old summary actionable");
-quoted.click();
+$("log").querySelector(".me .quote").click();
 await until(()=>modal.open && at().startsWith("Consensus 1"),"no way from a quote to a settled text"); $("journal-close").click();
 { // Among the plans a consensus is named after its question. The latest leads on to its card, an earlier one is history.
   $("plans").click(); await until(()=>modal.open && pages.querySelector('.matter[data-kind=consensus]') && heads()[0].textContent.includes("Compare formats"),"no consensus among the plans");

@@ -2,6 +2,10 @@
 
 const $ = (id) => document.getElementById(id);
 const NAMES = { __partner__: "__Partner__", gpt: "GPT", user: "Me" };
+// A table has two seats: one agent of each provider, or two independent agents of the same one, called A and B.
+const KINDS = ["__partner__","gpt"], kindOf = who => who.split("-")[0], letterOf = who => (who.split("-")[1] || "").toUpperCase();
+for (const kind of KINDS) for (const letter of "ab") NAMES[kind + "-" + letter] = NAMES[kind] + " " + letter.toUpperCase();
+const isAgent = who => KINDS.includes(kindOf(who || ""));
 let overview = { projects: [], threads: [], agents: {} };
 let room = null;       // Current chat
 const drafts = new Map(), quotes = new Map(), sending = new Set();
@@ -479,7 +483,7 @@ function drawSide() {
 }
 
 // Keep the icon buttons mounted while the sidebar updates, including during a tap.
-const agentRows = ["__partner__", "gpt"].map(key => {
+const agentRows = KINDS.map(key => {
   const label = "Refresh " + NAMES[key] + " status";
   const button = el("button", { type: "button", title: label, "aria-label": label }, face(key));
   const info = el("div");
@@ -490,9 +494,12 @@ const agentRows = ["__partner__", "gpt"].map(key => {
   return item;
 });
 
+// A provider that sits neither in new chats nor in this one stays out of sight.
+const seated = key => [...(overview.seats || KINDS),...(room ? everyone : [])].some(who => kindOf(who) === key);
 function drawAgents() {
   for (const { key, row, button, info } of agentRows) {
     const state = overview.agents[key] || { online: false, note: "Checking…" };
+    row.hidden = !seated(key);
     row.classList.toggle("on", state.online);
     info.replaceChildren(el("strong", { title: state.online ? "Online" : "Offline" }, NAMES[key] + (state.online ? "" : " offline")),
       el("p", {}, button.ariaBusy === "true" ? "Checking…" : state.note));
@@ -515,6 +522,7 @@ async function refresh() {
     data.avatar = overview.avatar;
   }
   overview = data;
+  if (!room) sit(overview.seats || KINDS);
   drawSide();
   drawEmpty();
   if (room) drawPlans();
@@ -547,7 +555,7 @@ async function checkAgent(item, force = false) {
 
 function refreshVisibleLimits() {
   if ($("menu").getAttribute("aria-expanded") === "true" || $("empty").querySelector(".seat-rows"))
-    for (const item of agentRows) checkAgent(item);
+    for (const item of agentRows) if (seated(item.key)) checkAgent(item);
 }
 setInterval(refreshVisibleLimits, 300000);
 function refreshSide() {
@@ -712,11 +720,12 @@ function receive(event, landing = false, how) {
   if (event.type === "snapshot") {
     const fresh = !room || room.id !== event.room.id;
     room = event.room;
+    sit(room.seats);
     renewPlans();
     if (fresh) {
       stick = true;
       currentMode = "ask";
-      asked = "gpt";
+      asked = lead();
       hideCommands();
       showModels(false);
     }
@@ -774,6 +783,13 @@ function receive(event, landing = false, how) {
       (card.querySelector("input:checked") || card.querySelector(".resume, input"))?.focus({preventScroll:true});
     }
     refresh().catch(() => {});
+  } else if (event.type === "seats") {
+    sit(room.seats = event.seats);
+    asked = lead();
+    drawEmpty();
+    drawAgents();
+    drawModels();
+    grow();
   } else if (event.type === "choices") {
     room.choices = event.choices;
     drawModels();
@@ -862,32 +878,69 @@ function drawRoom() {
 
 // The line above an answer, before there is one. It shows what the first answer will use.
 function seatLine(who) {
-  const { model, effort } = overview.options[who], chosen = room.choices[who] || {};
+  const { model, effort } = overview.options[who], chosen = choiceOf(who);
   return el("button", { type:"button", class:who, title:NAMES[who] + " · Model & effort", "aria-controls":"model-panel", onclick:() => showModels(true,who) },
     face(who), speakerTag({ who, model:chosen.model || model, effort:chosen.effort || (chosen.model ? "" : effort) }));
+}
+
+// Until somebody chooses, both agents of one provider use the settings of that provider.
+const choiceOf = who => room.choices[who] || room.choices[kindOf(who)] || {};
+
+// Who sits at the table: one of each provider, or two of the same.
+function pairPicker(chosen) {
+  const shared = letterOf(chosen[0]) && el("p", {}, "Two independent agents on one subscription. They share its limits.");
+  return el("div", { class: "pairs" }, el("div", { role: "radiogroup", "aria-label": "Assistants" }, ...overview.pairs.map(pair => {
+    const label = letterOf(pair[0]) ? NAMES[kindOf(pair[0])] + " × 2" : pair.map(who => NAMES[who]).join(" + ");
+    return el("button", { type: "button", role: "radio", "aria-checked": String(pair.join() === chosen.join()), onclick: () => chooseSeats(pair) },
+      el("span", {}, ...pair.map(who => face(who))), el("strong", {}, label));
+  })), shared || null);
+}
+async function chooseSeats(pair) {
+  if (pair.join() === (room ? everyone : overview.seats).join()) return drawEmpty();
+  try {
+    await api("/api/seats", { seats: pair, thread: room?.id });
+    overview.seats = pair;
+    if (!room) sit(pair);
+    drawEmpty();
+    drawAgents();
+    refreshVisibleLimits();
+  } catch (error) { toast(error.message); }
 }
 
 function drawEmpty() {
   const box = $("empty");
   box.hidden = !!room?.messages.some(m => !m.hand);
-  box.classList.toggle("home",!room);
   if (box.hidden) return;
   if (room) {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
       el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to choose who answers."),
-      overview.options ? el("div", { class: "seats" }, ...everyone.map(seatLine)) : null);
+      overview.options ? el("div", { class: "seats" }, ...everyone.map(seatLine), changeSeats()) : null);
   } else if (overview.projects.length) box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"));
   else if (!box.querySelector(".connect")) // A path being typed stays.
     box.replaceChildren(art(), el("h3", {}, "Set up Roundtable"),
-      el("section", { class: "setup" }, el("h4", {}, "1. Connect the assistants"), el("div", { class: "seat-rows" })),
+      el("section", { class: "setup" }, el("h4", {}, "1. Connect the assistants"), el("div", { class: "pair-spot" }), el("div", { class: "seat-rows" })),
       el("section", { class: "setup" }, el("h4", {}, "2. Choose a project folder"),
-        el("p", {}, everyone.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged."), connectForm()));
+        el("p", { class: "readers" }), connectForm()));
   drawSetup();
+}
+// Before the first message the table can still change. New chats then start with the same two.
+function changeSeats() {
+  if (room.messages.length || room.busy || !(overview.pairs?.length > 1)) return null;
+  const button = el("button", { type: "button", class: "swap", onclick: () => {
+    const picker = pairPicker(everyone);
+    button.parentElement.replaceWith(picker);
+    if (matchMedia("(hover: hover)").matches) picker.querySelector("[aria-checked=true]")?.focus({ preventScroll: true });
+  } }, el("span", { class: "face", "aria-hidden": "true" }, icon("swap")), "Change assistants");
+  return button;
 }
 
 // The first use begins with the two assistants: connected, or the command that connects them.
 function drawSetup() {
-  $("empty").querySelector(".seat-rows")?.replaceChildren(...agentRows.map(item => {
+  const box = $("empty"), rows = box.querySelector(".seat-rows");
+  if (!rows) return;
+  if (overview.pairs?.length > 1) box.querySelector(".pair-spot").replaceChildren(pairPicker(overview.seats));
+  box.querySelector(".readers").textContent = everyone.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged.";
+  rows.replaceChildren(...agentRows.filter(item => seated(item.key)).map(item => {
     const { key, button } = item, state = overview.agents[key], busy = button.ariaBusy === "true" || !state;
     const [why, command] = (state?.note || "").split("In WSL, run: ");
     const row = el("div", { class: "seat-row " + key }, face(key), el("strong", {}, NAMES[key]));
@@ -1697,7 +1750,7 @@ function labelOf({ stage, label, version, proposal }) {
 
 // Codex labels can use either a space or a hyphen before the family name.
 function modelLabel(who, name) {
-  if (who !== "gpt") return name;
+  if (kindOf(who) !== "gpt") return name;
   return name.replace(/^gpt[- ](\d+(?:\.\d+)*)[- ]([a-z][a-z0-9]*)$/i,
     (_, version, family) => family[0].toUpperCase() + family.slice(1) + " " + version);
 }
@@ -1705,8 +1758,8 @@ function modelLabel(who, name) {
 // Only the turn's own settings belong in its byline.
 function speakerModel({ who, model }) {
   if (!model) return NAMES[who];
-  const known = overview.options?.[who]?.models.find(m => m.id === model);
-  return modelLabel(who, known?.name || model).replace(/ \(needs usage credits\)$/, "");
+  const known = overview.options?.[who]?.models.find(m => m.id === model), letter = letterOf(who);
+  return (letter ? letter + " · " : "") + modelLabel(who, known?.name || model).replace(/ \(needs usage credits\)$/, "");
 }
 
 function speakerName(m) {
@@ -1719,14 +1772,15 @@ function speakerTag(m) {
 }
 
 function face(who, interactive = false) {
-  const logo = $("logo-" + who)?.content;
-  const settings = interactive && ["__partner__", "gpt"].includes(who);
+  const logo = $("logo-" + kindOf(who))?.content, letter = letterOf(who);
+  const settings = interactive && isAgent(who);
   const label = NAMES[who] + " · Model & effort";
   return el(settings ? "button" : "span", { class: "face " + who, ...(settings ?
     { type:"button", "aria-label":label, title:label, "aria-controls":"model-panel", onclick:()=>showModels(true,who) } :
     { "aria-hidden":"true" }) },
     who === "user" ? userMark(NAMES.user) :
-    logo && logo.querySelector("path").getAttribute("d") ? logo.cloneNode(true) : initial(NAMES[who]));
+    logo && logo.querySelector("path").getAttribute("d") ? logo.cloneNode(true) : initial(NAMES[who]),
+    letter ? el("i", { class: "letter" }, letter) : null);
 }
 
 /* A computer shows the avatar, a byline and a bubble. A phone starts an answer with a line that
@@ -1781,6 +1835,7 @@ function placeCard(card, m, before = null, log = $("log")) {
     log.insertBefore(round, before);
   }
   if (!card.dataset.live) round.querySelector(seat + "[data-live]")?.remove();
+  card.classList.toggle("second", m.who === everyone[1]);
   round.append(card);
 }
 
@@ -2145,7 +2200,7 @@ function drawModels() {
   const first = $("model-panel").dataset.agent; // The one that was tapped.
   $("model-fields").replaceChildren(...[...everyone].sort((a, b) => (b === first) - (a === first)).map((agent) => {
     const { models, model, effort } = overview.options[agent];
-    const chosen = room.choices[agent] || {};
+    const chosen = choiceOf(agent);
     const labels = models.map(m => [m.id, modelLabel(agent, m.name)]);
     const defaultLabel = model && (labels.find(([id]) => id === model)?.[1] || modelLabel(agent, model));
     const pick = (label, current, fallback, items, save) => {
@@ -2300,9 +2355,18 @@ function changes(before, after, format = prose) {
 
 // What the next message starts: an answer, a plan or a debate. The manuscript can be open during all of them.
 let currentMode = "ask";
-// Who answers: one of them or both. A chat always opens with GPT.
-const BOTH = "both", everyone = ["__partner__","gpt"];
-let asked = "gpt";
+// Who sits at the table, and who answers: one of them or both. A chat always opens with GPT, or with A of two.
+const BOTH = "both";
+let everyone = KINDS;
+const lead = () => everyone.includes("gpt") ? "gpt" : everyone[0];
+let asked = lead();
+function sit(seats) {
+  const authors = document.querySelector("[data-for=plan]");
+  if (seats.join() === everyone.join() && authors.children.length) return;
+  everyone = seats;
+  authors.replaceChildren(...seats.map((who, i) => el("label", { class: "who " + who },
+    el("input", { type: "radio", name: "author", value: who, checked: !i }), el("span", {}, NAMES[who] + " drafts, " + NAMES[seats[1 - i]] + " critiques"))));
+}
 // A first read takes a part of the text alone, and a wish of the author if there is one. Its capsule stands above the message box.
 let firstRead = false;
 const book = makeReader();
@@ -2315,12 +2379,16 @@ function ask(who) {
 // The button at the left of the lower row shows who gets the message. It unfolds into the choices, and one tap picks:
 // both together, or one of them. Both can discuss, but only one writes a change, so then there are two choices.
 const crowd = who => who === BOTH ? "both" : NAMES[who];
-const seatFace = who => who === BOTH ? [...everyone.flatMap(seat => [...face(seat).childNodes])] : [...face(who).childNodes];
-let seated;
+const seatFace = who => who !== BOTH ? [...face(who).childNodes] : everyone.map(seat => {
+  const mark = face(seat).firstChild;
+  mark.classList?.add(seat);
+  return mark;
+});
+let writes;
 function drawWho(who, change) {
   const button = $("who"), label = change ? NAMES[who] + " writes the change" : "Talking with " + crowd(who);
-  if (seated !== !!change) unfold(false);
-  seated = !!change;
+  if (writes !== !!change) unfold(false);
+  writes = !!change;
   if (button.dataset.seat !== who) {
     unfold(false);
     button.dataset.seat = who;
@@ -2485,7 +2553,7 @@ function drawButtons() {
   $("text").placeholder = busy && !direct ? "Add a message" : firstRead ? "What to look for (optional)" : currentMode === "debate" ? "What should they debate?" :
     currentMode === "plan" ? "What should the plan cover?" : direct ? (who === BOTH ? "Feedback from both · note optional" : "Note for " + NAMES[who] + " (optional)") :
     about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
-    (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + " · / for commands";
+    (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + (letterOf(asked) ? "" : " · / for commands");
   if (!$("who").hidden) drawWho(who,about && about !== "comments");
 }
 

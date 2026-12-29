@@ -4,8 +4,9 @@
 // view. Only a change under review has the focus.
 function makeReader() {
   const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room"), header = shell.querySelector(".top");
-  const input = $("text"), entry = input.closest(".entry"), dock = $("composer"), partner = "__partner__", seats = [partner,"gpt"];
+  const input = $("text"), entry = input.closest(".entry"), dock = $("composer");
   // On a phone the header floats over the page, so it can slide away without moving the text. Match --head in style.css.
+  const touch = matchMedia("(hover: none) and (pointer: coarse)");
   const tablet = matchMedia("(min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse)");
   const bars = () => narrow.matches && !beside() ? tablet.matches ? 68 : 55 : 0;
   const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape), " + handheld);
@@ -379,7 +380,7 @@ function makeReader() {
     localFlag("book-" + id, true);
     let pos = {};
     try { pos = JSON.parse(localStorage.getItem("reading-" + id)) || {}; } catch {}
-    scribe = "gpt";
+    scribe = lead();
     unsaved.clear();
     try { for (const [key,words] of JSON.parse(localStorage.getItem("unsaved-" + room.project)) || []) unsaved.set(key,words); } catch {}
     const read = stick ? null : $("scroll").scrollTop - $("log").offsetTop;
@@ -800,7 +801,7 @@ function makeReader() {
 
   // An answer without a change waits in the chat. The way there says so. Of several comments, some may only be answered.
   function hear(m) {
-    if (!folded() || !seats.includes(m.who)) return;
+    if (!folded() || !isAgent(m.who)) return;
     if (m.answers ? m.answers.every(a => a.change) : m.book && m.revisions) return;
     heard.add(m.who);
     drawNews();
@@ -812,7 +813,7 @@ function makeReader() {
     const from = [...new Set([...heard,...reviews().filter(m => fresh.has(m.id)).map(author)].filter(Boolean))];
     const way = $("chat-show");
     way.classList.toggle("news",!!from.length);
-    for (const seat of seats) way.classList.toggle(seat,from.length === 1 && from[0] === seat);
+    for (const seat of Object.keys(NAMES)) way.classList.toggle(seat,from.length === 1 && from[0] === seat);
     way.title = "Show chat" + (from.length ? " · new answer from " + from.map(seat => NAMES[seat]).join(" and ") : "");
     way.setAttribute("aria-label",way.title);
   }
@@ -931,7 +932,7 @@ function makeReader() {
         go("up",() => stepPlace(-1),"Previous place"),go("down",() => stepPlace(1),"Next place")) : line;
     };
     if (past) {
-      const {c,spots} = past, seat = seats.includes(c.by) && c.by;
+      const {c,spots} = past, seat = everyone.includes(c.by) && c.by;
       const undo = c.undoable && action("Undo",() => takeBack(c,undo),"take-back",true);
       if (undo) undo.title = c.back ? "Wait for a decision again" : "Bring back the earlier words";
       area.append(request(c.title,spots.length > 1,c.hand ? "edit" : "feedback"),
@@ -1823,14 +1824,14 @@ function makeReader() {
 
   // Accepted text and joined paragraphs lead back to the suggestion they came from.
   function author(m) {
-    while (m && !seats.includes(m.who)) m = timeline().find(x => x.id === m.proposal);
+    while (m && !isAgent(m.who)) m = timeline().find(x => x.id === m.proposal);
     return m?.who;
   }
 
   // Someone who did not write the current wording reads it first.
   function firstReader() {
     const by = author([...section().keys].map(k => saved.get(k)).find(Boolean));
-    return by ? seats.find(seat => seat !== by) : asked === BOTH ? partner : asked;
+    return by ? everyone.find(seat => seat !== by) : asked === BOTH ? everyone[0] : asked;
   }
 
   function origin(m) {
@@ -1922,11 +1923,11 @@ function makeReader() {
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // The message box is the same one with the chat and with the text. On a phone and an upright tablet it rests in one row,
-  // and opens to two for writing.
+  // The message box is the same one with the chat and with the text. On a touch screen it rests in one row, and opens to
+  // two for writing.
   function fit(smooth) {
     if (motion) return;
-    const slim = narrow.matches && !split.matches && !input.value && document.activeElement !== input;
+    const slim = (touch.matches || narrow.matches && !split.matches) && !input.value && document.activeElement !== input;
     if (slim === entry.classList.contains("slim")) return;
     const from = smooth && !still() && entry.offsetWidth && stance(), until = performance.now() + 200;
     entry.classList.toggle("slim",slim);
@@ -1939,8 +1940,8 @@ function makeReader() {
     box.animate(heights,options).onfinish = () => { if (!motion) entry.classList.remove("moving"); };
     words.animate(places,options);
   }
-  // After sending, the text has the screen of a phone again, without the keyboard.
-  const rest = () => { if (folded() && narrow.matches) input.blur(); };
+  // After sending, the text has the whole screen again, without the keyboard.
+  const rest = () => { if (folded() && (touch.matches || narrow.matches)) input.blur(); };
   input.addEventListener("input",() => fit());
   input.addEventListener("focus",() => { if (active()) showBars(); fit(true); });
   input.addEventListener("blur",() => fit(true));

@@ -75,7 +75,8 @@ if(!narrow.matches){
   { // Before a chat is chosen, the start page stands near the middle, also on a tall screen. Three letters fit their tile.
     const kept=room, box=$("scroll").getBoundingClientRect(), mark=recentButton(overview.threads[0],"MRM"), tile=mark.firstElementChild;
     room=null; drawEmpty(); $("log").hidden=true; const seen=$("empty").getBoundingClientRect(), end=$("empty").lastElementChild.getBoundingClientRect().bottom;
-    check(seen.top-box.top>=36 && seen.top-box.top<box.height*.45 && end<box.top+box.height*.75,"the start page is out of place "+[seen.top-box.top,end-box.top,box.height]);
+    const middle=(seen.top+end)/2/innerHeight;
+    check(middle>.4 && middle<.54 && end<box.bottom,"the start page is out of place "+[middle,seen.top-box.top,end-box.top,box.height]);
     $("recents").append(mark); const words=document.createRange(); words.selectNodeContents(tile);
     check(words.getBoundingClientRect().width<=tile.offsetWidth-4,"a label wider than its tile"); mark.remove();
     room=kept; drawEmpty(); $("log").hidden=false; }
@@ -226,11 +227,13 @@ activateCommand("chat");
 }
 { // A blank chat shows what the first answer will use, and a tap changes it.
   const kept=room.messages; room.messages=[]; $("log").hidden=true; drawEmpty();
-  const seats=()=>[...$("empty").querySelectorAll(".seats button")], panel=$("model-panel");
+  const seats=()=>[...$("empty").querySelectorAll(".seats button:not(.swap)")], panel=$("model-panel");
   check(seats().length===2 && seats().every(b=>b.offsetHeight>=40 && b.querySelector(".face svg").getBoundingClientRect().width===20) && seats()[1].textContent==="Astra 6.3 · xhigh" &&
     Math.abs(seats()[0].getBoundingClientRect().left-seats()[1].getBoundingClientRect().left)<1 && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"model lines on a blank page "+seats().map(b=>b.textContent));
   const ring=$("empty").getBoundingClientRect(), pair=$("empty").querySelector(".seats").getBoundingClientRect();
   check(Math.abs(ring.left+ring.right-pair.left-pair.right)<2,"model lines are not centred");
+  { const room=$("scroll").getBoundingClientRect(), pad=getComputedStyle($("scroll")), above=ring.top-room.top-parseFloat(pad.paddingTop), below=room.bottom-parseFloat(pad.paddingBottom)-ring.bottom;
+    check($("scroll").scrollHeight>$("scroll").clientHeight || Math.abs(above/below-.8)<.03,"an empty chat is not in the middle "+[above,below]); }
   seats()[1].click(); check(!panel.hidden && [...panel.querySelectorAll("legend")].map(n=>n.textContent).join()==="GPT,"+NAMES[PARTNER],"both settings, the tapped one first");
   const effort=panel.querySelector(".gpt").querySelectorAll("select")[1]; effort.value="medium"; effort.dispatchEvent(new Event("change",{bubbles:true}));
   await until(()=>seats()[1].textContent==="Astra 6.3 · medium","the blank page kept the old effort");
@@ -621,7 +624,7 @@ for(const n of [50,74,200,300]){
   type("Some words"); input.blur(); await still(); check(high()>=rest && (high()>rest+30)===slim,"the box folded over words"); type(""); await still(); check(high()===rest && last(),"the box did not fold "+[rest,high(),last()]);
 }
 { // The start page is the logo and one line. The first use leads to the assistants and to a folder: one they know, or a path.
-  const was={room,overview,api,newThread}, agents=overview.agents, box=$("empty"), sent=[], opened=[]; room=null;
+  const was={room,overview,api,newThread}, agents=overview.agents, box=$("empty"), sent=[], opened=[]; room=null; $("log").hidden=true;
   drawEmpty(); check(box.querySelector("h3").textContent==="Choose a chat, or start a new one" && !box.querySelector("button") && box.childElementCount===2,"the start page holds more than logo and line "+box.textContent);
   overview={...overview,projects:[],folders:[{path:"/home/me/paper",name:"paper",place:"~/paper"},{path:"/home/me/a/very/long/way/to/some/project",name:"project",place:"~/a/very/long/way/to/some/project"}]};
   api=async(path,body)=>{ if(body) sent.push([path,body.path]); if(body?.path==="/no") throw new Error("Folder not found"); return body ? {path:body.path} : overview; }; newThread=async path=>{ opened.push(path); };
@@ -632,8 +635,35 @@ for(const n of [50,74,200,300]){
   overview.agents[PARTNER]={online:true,note:"Signed in",warn:""}; drawAgents(); check(seats().every(n=>n.querySelector(".ok") && !n.querySelector("button")),"a connected assistant still asks for something");
   const form=box.querySelector(".connect"), rows=[...form.querySelectorAll(".folder")], field=form.querySelector("input");
   check(rows.length===2 && [...rows,form.querySelector(".row")].every(n=>n.offsetHeight>=(handsOn ? 44 : 34) && n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=form.getBoundingClientRect().right+.5) && form.offsetWidth<=innerWidth-20 && rows[0].textContent==="paper~/paper","the folders to choose from "+form.textContent);
+  { const [one,two]=[...box.querySelectorAll(".setup")].map(n=>n.getBoundingClientRect()), room=$("scroll"), side=innerWidth>=1050 && innerWidth>innerHeight; // Nothing is cut off where there is room for both steps in a row.
+    check(side ? Math.abs(one.top-two.top)<1 && two.left>one.right && room.scrollHeight<=room.clientHeight+1 : two.top>one.bottom && Math.abs(one.left-two.left)<1,"the two steps of the first use "+JSON.stringify([one,two,room.scrollHeight,room.clientHeight])); }
   field.value="/no"; drawEmpty(); check(box.querySelector(".connect")===form && field.value==="/no","a refresh dropped the typed path");
   form.requestSubmit(); await until(()=>form.textContent.includes("Folder not found"),"no word about a wrong path"); check(!opened.length,"a wrong path opened a chat");
   rows[0].click(); await until(()=>opened.length,"the first chat did not open"); check(sent.at(-1).join()==="/api/projects,/home/me/paper" && opened[0]==="/home/me/paper","another folder was connected");
-  ({room,overview,api,newThread}=was); overview.agents=agents; drawEmpty(); drawSide();
+  ({room,overview,api,newThread}=was); overview.agents=agents; drawEmpty(); drawSide(); $("log").hidden=false;
+}
+{ // Two seats: one agent of each provider, or two independent ones of the same. An empty chat can still change them.
+  const was={room,api,asked}, sent=[], agents=overview.seats;
+  room={...room,messages:[],busy:"",choices:{}}; $("log").hidden=true; drawEmpty(); drawComposer();
+  api=async(path,body)=>{ sent.push([path,body]); return {}; };
+  const swap=()=>$("empty").querySelector(".swap"), options=()=>[...$("empty").querySelectorAll(".pairs button")];
+  check(swap().offsetHeight>=40,"no way to change the assistants"); swap().click();
+  check(options().length===3 && options().filter(n=>n.ariaChecked==="true" || n.getAttribute("aria-checked")==="true").length===1 && options().every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1 && n.querySelectorAll(".face svg").length===2) &&
+    options()[1].textContent.endsWith("GPT × 2") && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"the choices of two assistants "+options().map(n=>n.textContent));
+  options()[1].click(); await until(()=>sent.length && $("empty").querySelector(".seats"),"the choice was not sent");
+  check(sent[0][0]==="/api/seats" && sent[0][1].seats.join()==="gpt-a,gpt-b" && sent[0][1].thread===room.id,"the wrong pair was sent "+JSON.stringify(sent[0]));
+  receive({type:"seats",seats:["gpt-a","gpt-b"]});
+  const lines=[...$("empty").querySelectorAll(".seats .speaker")].map(n=>n.textContent);
+  check(lines.join()==="A · Astra 6.3 · xhigh,B · Astra 6.3 · xhigh" && asked==="gpt-a" && $("who").dataset.seat==="gpt-a" && $("who").querySelector(".letter").textContent==="A" && $("text").placeholder==="Message GPT A","two of a kind "+lines+" "+$("text").placeholder);
+  check([...document.querySelectorAll("input[name=author]")].map(n=>n.value).join()==="gpt-a,gpt-b" && document.querySelector(".opt[data-for=plan]").textContent.includes("GPT B drafts, GPT A critiques"),"who drafts a plan");
+  $("who").click(); const strip=[...$("who-strip").children], colors=strip.map(n=>getComputedStyle(n.querySelector("svg:last-of-type")).color);
+  check(strip.map(n=>n.title).join()==="Both,GPT A,GPT B" && colors[1]!==colors[2] && colors[0]===colors[2],"the two are hard to tell apart "+colors); strip[2].click();
+  check(asked==="gpt-b" && $("send").dataset.agent==="gpt-b","the second one was not chosen");
+  check(!agentRows[0].row.checkVisibility() || overview.seats.some(who=>kindOf(who)===PARTNER),"a provider without a seat is still listed");
+  const cards=["gpt-a","gpt-b"].map(who=>turnCard({id:"twin-"+who,who,model:"g-test",effort:"medium",text:"View",stage:"independent",group:"twins",status:"ok",ts:1700000000}));
+  $("log").hidden=false; for(const [i,who] of ["gpt-a","gpt-b"].entries()) placeCard(cards[i],{id:"twin-"+who,who,stage:"independent",group:"twins"});
+  check(!cards[0].matches(".second") && cards[1].matches(".second") && cards[0].parentElement===cards[1].parentElement && cards[1].querySelector(".speaker").textContent.startsWith("B · "),"a round of two of a kind");
+  const badge=cards[1].querySelector(".letter"), logo=badge.parentElement.getBoundingClientRect(), spot=badge.getBoundingClientRect();
+  check(plain.matches ? !badge.checkVisibility() : Math.abs(spot.right-logo.right)<4 && Math.abs(spot.bottom-logo.bottom)<4,"the letter is away from its logo");
+  cards[0].parentElement.remove(); ({room,api}=was); overview.seats=agents; sit(room.seats); asked=was.asked; drawRoom(); drawAgents();
 }

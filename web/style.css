@@ -36,6 +36,7 @@
   --on-accent: #fff;
   --__partner__: __PARTNER_INK__;
   --partner-mark: #__PARTNER_COLOR__;
+  --partner-b: __PARTNER_B_INK__; --partner-b-mark: __PARTNER_B__; --gpt-b: #06776f; --gpt-b-mark: #0b877f;
   --gpt: #205dd6;
   --gpt-mark: #2563eb;
   --bubble-tint: 8%;
@@ -70,6 +71,7 @@
     --accent: #3a83f7;
     --on-accent: #060c17;
     --__partner__: __PARTNER_DARK__;
+    --partner-b: __PARTNER_B_DARK__; --partner-b-mark: __PARTNER_B_DARK__; --gpt-b: #52d0b9; --gpt-b-mark: #45c4ad;
     --gpt: #86baff;
     --gpt-mark: #78aeff;
     --bubble-tint: 13%;
@@ -155,8 +157,8 @@ input:not([type=radio]):not([type=checkbox]), select {
 }
 
 /* Login */
-.login { min-height: 100%; display: grid; place-items: center; padding: 24px 16px; }
-.login form { width: min(360px, 100%); display: grid; gap: 10px; background: var(--card); border-radius: var(--r-l); padding: 36px 32px 32px; box-shadow: var(--lift); }
+.login { min-height: 100%; display: grid; grid-template-rows: 4fr auto 5fr; justify-items: center; padding: 24px 16px; }
+.login form { grid-row: 2; width: min(360px, 100%); display: grid; gap: 10px; background: var(--card); border-radius: var(--r-l); padding: 36px 32px 32px; box-shadow: var(--lift); }
 .login .table-art { width: 104px; margin: 0 auto 6px; }
 .login h1 { font: 600 var(--xl)/1.2 var(--title); text-align: center; margin-bottom: 14px; }
 .login label { font-weight: 600; font-size: var(--m); }
@@ -220,8 +222,7 @@ input:not([type=radio]):not([type=checkbox]), select {
 /* Panels lie over the page without the browser's own modal state, see showPanel() in app.js. */
 dialog { position: fixed; inset: 0; margin: auto; height: fit-content; z-index: 21; }
 #side-shade, #shade { display: none; }
-#shade { position: fixed; inset: 0; z-index: 20; touch-action: none; }
-#shade::before { content: ""; position: absolute; inset: 0; background: var(--shade, rgb(10 10 20 / .5)); }
+#shade { position: fixed; inset: 0; z-index: 20; touch-action: none; background-color: var(--shade, rgb(10 10 20 / .5)); }
 dialog[open] ~ #shade { display: block; }
 #journal, #chat-search { width: min(640px, 94vw); max-height: 92dvh; border: 1px solid var(--line); padding: 0;
   border-radius: var(--r-l); color: var(--ink); background: var(--card); box-shadow: var(--lift); overscroll-behavior: contain; }
@@ -393,16 +394,41 @@ dialog[open] ~ #shade { display: block; }
 #rename { display: block; height: var(--button); width: 34em; max-width: 100%; min-width: 0; padding: 0 16px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font: 600 var(--m)/1.4 var(--ui); }
 /* Keep screen reader status messages anchored inside the scrolling conversation. */
 .scroll { position: relative; overflow-y: auto; padding: 18px 28px 30px; }
-.empty { max-width: 30em; margin: 7vh auto 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: center; text-align: center; }
+/* A page without messages: the start page, the first use and an empty chat. Everything on it is one block in the middle of
+   the room. A little less space above than below, as on the login page, or it would seem to sink. What does not fit scrolls. */
+.scroll:where(:has(> .empty:not([hidden]))) { display: flex; flex-direction: column; }
+.scroll:where(:has(> .empty:not([hidden])))::before, .scroll:where(:has(> .empty:not([hidden])))::after { content: ""; flex: 5 1 0; }
+.scroll:where(:has(> .empty:not([hidden])))::before { flex-grow: 4; }
+.scroll:where(:has(> .empty:not([hidden]))) > * { flex: none; width: 100%; }
+.empty { max-width: 30em; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: center; text-align: center; }
 .empty .table-art { width: 144px; margin-bottom: 14px; }
 .empty h3 { font: 600 var(--xl)/1.35 var(--title); text-wrap: balance; }
 .empty p { color: var(--soft); text-wrap: balance; }
 .empty button { margin-top: 8px; padding: 9px 24px; }
-.empty:has(.setup) { margin-top: 2vh; }
 .empty:has(.setup) .table-art { width: 104px; margin-bottom: 4px; }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(100%, 25em); margin-top: 12px; text-align: left; }
+@media (min-width: 1050px) and (orientation: landscape) { /* Both steps fit on the screen side by side. */
+  .empty:has(.setup) { max-width: none; grid-template-columns: repeat(2, minmax(0, 25em)); justify-content: center; align-items: start; column-gap: 40px; }
+  .empty:has(.setup) > :is(.table-art,h3) { grid-column: 1 / -1; }
+}
 .setup h4 { font: 600 var(--m)/1.4 var(--ui); }
 .setup p { font-size: var(--s); text-wrap: pretty; }
+/* Who sits at the table: three choices side by side, two logos over a name. */
+.pairs { display: grid; gap: 8px; width: min(100%, 25em); margin-bottom: 4px; }
+.pairs > div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.pairs p { font-size: var(--s); text-wrap: pretty; }
+.empty .pairs button {
+  display: grid; justify-items: center; align-content: center; gap: 5px; min-height: 68px; margin: 0; padding: 8px 4px;
+  border: 1px solid var(--line); border-radius: var(--r-m); background: var(--card); color: var(--ink); font-size: var(--s);
+}
+.empty .pairs button:hover { background: var(--code); }
+.empty .pairs button[aria-checked=true] { border-color: var(--accent); background: var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
+.pairs button > span { display: flex; gap: 6px; }
+.pairs .face { width: 24px; height: 24px; background: none; }
+.pairs .face svg { width: 100%; height: 100%; }
+.pairs strong { max-width: 100%; font-weight: 600; white-space: nowrap; }
+.empty .seats .swap { color: var(--soft); }
+.seats .swap svg { stroke-width: 1.8; }
 .seat-rows, .connect { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .seat-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; min-height: 52px; padding: 6px 14px;
@@ -444,12 +470,22 @@ button.face { padding: 0; border: 0; position: relative; }
 .msg button.face::after { content: ""; position: absolute; inset: calc((var(--avatar) - 44px) / 2); }
 button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
 .chat-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.__partner__, [data-by=__partner__] { --who: var(--__partner__); --mark: var(--partner-mark); }
-.gpt, [data-by=gpt] { --who: var(--gpt); --mark: var(--gpt-mark); }
+.__partner__, .__partner__-a, [data-by=__partner__], [data-by=__partner__-a] { --who: var(--__partner__); --mark: var(--partner-mark); }
+.gpt, .gpt-a, [data-by=gpt], [data-by=gpt-a] { --who: var(--gpt); --mark: var(--gpt-mark); }
+/* The second of two agents of one provider has a colour of its own, and its logo a letter where there is room. */
+.__partner__-b, [data-by=__partner__-b] { --who: var(--partner-b); --mark: var(--partner-b-mark); }
+.gpt-b, [data-by=gpt-b] { --who: var(--gpt-b); --mark: var(--gpt-b-mark); }
 .me, .face.user, [data-by=user] { --who: var(--user); --mark: var(--user-mark); }
 .face { width: 38px; height: 38px; flex: none; border-radius: 50%; display: grid; place-items: center;
   background: color-mix(in srgb, var(--mark) 12%, var(--card)); color: var(--mark); font-weight: 600; }
 .face svg { width: 66%; height: 66%; }
+.letter { display: none; }
+:where(.msg > .face, #who, #who-strip .face) > .letter {
+  display: block; position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--mark); color: var(--card); font: 700 10px/16px var(--ui); text-align: center; box-shadow: 0 0 0 2px var(--paper);
+}
+#composer #who-strip .face { position: relative; }
+#who-strip .letter { right: -1px; bottom: -1px; }
 .face.user { background: linear-gradient(145deg, #9161ee, #6334bd); color: white; font-size: var(--l); }
 .face.user img { width: 100%; height: 100%; min-width: 0; min-height: 0; border-radius: inherit; }
 .agent .face { width: calc(var(--pic) + 1px); height: calc(var(--pic) + 1px); background: none; }
@@ -488,12 +524,12 @@ button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
   .round-title { grid-column: 1 / -1; }
   .round .msg { grid-area: 2 / 1; grid-template-columns: var(--avatar) minmax(0, 1fr); }
   .round .bubble { width: 100%; padding-inline: 16px; }
-  .round .msg.gpt { grid-column: 2; grid-template-columns: minmax(0, 1fr) var(--avatar); }
-  .round .gpt .face { grid-column: 2; }
-  .round .gpt button.face::after { right: 0; left: calc(var(--avatar) - 44px); }
-  .round .gpt .stack { grid-column: 1; }
-  .round .gpt .meta { justify-self: end; flex-direction: row-reverse; }
-  .round .gpt .bubble { border-radius: var(--r-l) var(--r-s) var(--r-l) var(--r-l); }
+  .round .msg.second { grid-column: 2; grid-template-columns: minmax(0, 1fr) var(--avatar); }
+  .round .second .face { grid-column: 2; }
+  .round .second button.face::after { right: 0; left: calc(var(--avatar) - 44px); }
+  .round .second .stack { grid-column: 1; }
+  .round .second .meta { justify-self: end; flex-direction: row-reverse; }
+  .round .second .bubble { border-radius: var(--r-l) var(--r-s) var(--r-l) var(--r-l); }
 }
 .note { color: var(--soft); font-size: var(--s); text-align: center; min-width: 0; overflow-wrap: anywhere; }
 .note.bad { color: var(--bad); }
@@ -753,8 +789,10 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .buttons > :is(#send,#stop) svg { width: 100%; height: 100%; border-radius: 50%; }
 /* The arrow has the colour of whoever answers. For both it is neutral, and pale while there is nothing to send. */
 #send svg { padding: calc(var(--disc)*.23); color: var(--paper); background: var(--ink); }
-#send:is([data-agent="gpt"],[data-agent="__partner__"]) svg { color: white; background: #3478ed; }
-#send[data-agent="__partner__"] svg { background: var(--partner-mark); }
+#send:is([data-agent^="gpt"],[data-agent^="__partner__"]) svg { color: white; background: #3478ed; }
+#send:is([data-agent="__partner__"],[data-agent="__partner__-a"]) svg { background: var(--partner-mark); }
+#send[data-agent="__partner__-b"] svg { background: __PARTNER_B__; }
+#send[data-agent="gpt-b"] svg { background: #0b877f; }
 #send.idle svg { color: var(--soft); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 #send.idle { cursor: default; }
 #send:not(.idle):hover svg { filter: brightness(1.08); }
@@ -782,15 +820,13 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 #model-done { color: var(--link); text-decoration: none; font-weight: 600; font-size: var(--m); min-width: 44px; min-height: 44px; margin-block: -8px; }
 #model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px 28px; }
 .model-panel fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
-.model-panel legend { font-weight: 600; font-size: var(--m); padding: 0; margin-bottom: 4px; color: var(--__partner__); }
-.model-panel .gpt legend { color: var(--gpt); }
+.model-panel legend { font-weight: 600; font-size: var(--m); padding: 0; margin-bottom: 4px; color: var(--who); }
 .model-panel label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 8px; font-size: var(--m); }
 .model-panel label span { color: var(--soft); }
 .model-panel select { min-width: 0; width: 100%; font-size: var(--l); padding: 5px 10px; }
 .opt { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .who { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.who.__partner__ { accent-color: var(--__partner__); }
-.who.gpt { accent-color: var(--gpt); }
+label.who { accent-color: var(--who); }
 .composer .problem { padding: 0 12px; }
 
 .toast { position: fixed; inset: auto auto 26px 50%; height: auto; margin: 0; border: 0; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 10px 20px; border-radius: var(--r-m); width: max-content; max-width: min(520px, 100vw - 32px); max-height: 24dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--m); z-index: 5; }
@@ -846,7 +882,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .app { --side-width: min(310px, 86vw); --bar-height: 61px; grid-template-columns: minmax(0, 1fr); }
   /* Above the reader's chat, whose layers go up to 5. */
   .side { position: fixed; inset: 0 auto 0 0; width: var(--side-width); z-index: 6; transition: transform .18s, visibility .18s; }
-  #side-shade { display: block; position: fixed; inset: 0; z-index: 6; touch-action: none; background: rgb(8 10 16 / .5); transition: opacity .18s, visibility .18s; }
+  #side-shade { display: block; position: absolute; inset: 0 0 auto; height: 100dvh; z-index: 6; touch-action: none; background: rgb(8 10 16 / .5); transition: opacity .18s, visibility .18s; }
   .side-closed #side-shade { opacity: 0; visibility: hidden; }
   .side-closed .side { transform: translateX(-102%); visibility: hidden; }
   .scroll { padding: 12px 14px 22px; }
@@ -897,6 +933,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .msg .stack { display: contents; }
   .msg:not(.me) .stack > * { grid-column: 1 / -1; }
   .msg > .face { grid-area: 1 / 1; align-self: center; width: 20px; height: 20px; background: none; position: static; }
+  .msg > .face > .letter { display: none; } /* The line beside the logo names it. */
   .msg > .face svg { width: 100%; height: 100%; }
   .msg > button.face:hover { box-shadow: none; }
   .msg > button.face::after { inset: -12px auto auto -8px; width: 200px; height: 44px; } /* The logo and the model name. */
@@ -915,9 +952,9 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
   .foot :is(.steps summary, .copy, .reply)::after { content: ""; position: absolute; inset: -4px 0; width: auto; height: auto; transform: none; }
   .round-title::after { content: none; }
   /* Two views of a round that face each other are built alike. */
-  .round .gpt > .face { grid-column: 1; }
-  .round .gpt > button.face::after { right: auto; left: -8px; }
-  .round .gpt .stack > .meta { grid-column: 2; justify-self: start; flex-direction: row; }
+  .round .second > .face { grid-column: 1; }
+  .round .second > button.face::after { right: auto; left: -8px; }
+  .round .second .stack > .meta { grid-column: 2; justify-self: start; flex-direction: row; }
 }
 @media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) {
   @media (prefers-reduced-motion: no-preference) { [data-live] > .face { animation: working 1.8s ease-in-out infinite; } }
@@ -1158,7 +1195,9 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .toast { bottom: calc(max(51px + var(--disc), var(--composer-height, 0px)) + 16px + env(safe-area-inset-bottom)); }
 .toast.placed { left: var(--at); bottom: var(--foot) !important; max-width: var(--room); }
 #journal.placed[open] { position: fixed; inset: var(--spot); margin: auto; width: var(--wide); max-height: var(--high); }
+#journal.one-side[open] ~ #shade { background-color: transparent; }
 #journal.one-side[open] ~ #shade::before {
+  content: ""; position: absolute; inset: 0;
   background: linear-gradient(var(--shade, rgb(10 10 20 / .5)) 0 0) var(--side-left,0) var(--side-top,0) / var(--side-width,100%) var(--side-height,100%) no-repeat;
 }
 /* Without the chat the message box floats over the foot of the text. The text runs on under it to the end of the screen. */
@@ -1343,8 +1382,9 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 /* The two marks share a disc and a narrow, transparent seam at 45 degrees. */
 #composer #who.both { background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
 #composer .both svg { grid-area: 1 / 1; }
-#composer .both svg:first-child { color: var(--partner-mark); clip-path: polygon(0 0, 96% 0, 0 96%); }
-#composer .both svg:last-child { color: var(--gpt); clip-path: polygon(100% 4%, 100% 100%, 4% 100%); }
+#composer .both svg { color: var(--mark); }
+#composer .both svg:first-child { clip-path: polygon(0 0, 96% 0, 0 96%); }
+#composer .both svg:last-child { clip-path: polygon(100% 4%, 100% 100%, 4% 100%); }
 /* Keep thin ends of the rays and the knot clear of the cut. */
 #composer .both svg:first-child path { transform-origin: center; transform: rotate(-1.5deg); }
 #composer .both svg:last-child path { transform: translate(4.375%, 4.375%) scale(.955); }
@@ -1569,9 +1609,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 @media (min-width: 861px) and (orientation: portrait) and (hover: hover) {
   /* Short chats start next to the message box instead of a screen away from it. */
   .room:not(.book-view) .scroll { display: flex; flex-direction: column; }
-  .room:not(.book-view) :is(.log,.empty) { width: 100%; margin-top: auto; }
-  /* Without a chat there is no message box, so the start page stands a little above the middle. */
-  .room:not(.book-view) .empty.home { margin-bottom: auto; padding-bottom: 12vh; }
+  .room:not(.book-view) .log { width: 100%; margin-top: auto; }
 }
 @media (min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover) {
   /* The chat is a card that rises over the text. The text ends just below the round corners of the card, so its scroll
@@ -1706,4 +1744,15 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .composer { width: min(100% - 2*var(--edge), var(--column)); }
   .book-view .composer { padding-inline: var(--box-edge); }
   .book-view #command-list { left: max(var(--edge), 50% - var(--column)/2); max-width: calc(100% - 2*var(--edge)); }
+}
+/* A touch screen keeps one ground colour all the time. An iPhone and an iPad colour their status bar after the page, so a page
+   that darkens and brightens would make it jump. Nothing darkens behind a panel or the sidebar: an edge and a shadow set them
+   apart, and what reaches the status bar has the colour of the page. */
+@media (hover: none) and (pointer: coarse) {
+  #shade, #journal.one-side[open] ~ #shade::before { background: none; }
+  dialog[open], dialog:is(#journal, #chat-search, #profile-dialog):is(*, [open]) { box-shadow: 0 0 0 1px var(--line), 0 0 44px rgb(0 0 0 / .2); }
+  dialog.down:is(#journal, #chat-search, #profile-dialog):is(*, [open]) { background: var(--paper); }
+  .side { --rail: var(--paper); }
+  .agents { background: light-dark(var(--code), color-mix(in srgb, var(--ink) 8%, var(--paper))); }
+  #side-shade { background: linear-gradient(90deg, rgb(0 0 0 / .13), transparent) var(--side-width) 0 / 26px 100% no-repeat; }
 }
