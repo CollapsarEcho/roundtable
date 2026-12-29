@@ -295,6 +295,8 @@ const report=api; // Some checks put something else in the place of api.
      api=async(path,...rest)=>{ if(path==="/api/agents/check") throw Error("Cannot reach Roundtable. Check your VPN connection."); return real(path,...rest); };
      partner.click(); await until(()=>$("toast").textContent.includes("interrupted"),"a dropped check blamed the connection: "+$("toast").textContent);
      api=async()=>{ throw Error("Cannot reach Roundtable. Check your VPN connection."); };
+     if(narrow.matches){ const r=$("toast").getBoundingClientRect(), side=$("side").getBoundingClientRect(), low=$("agents").getBoundingClientRect(), at=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+       check(at===$("toast") && r.left>=side.left && r.right<=side.right && r.bottom<=low.top,"the sidebar hides its own notice "+[r.left,r.right,r.bottom,side.right,low.top]); }
      await until(ready,"dropped check"); partner.click(); await until(()=>$("toast").textContent.includes("VPN"),"a lost connection was not named"); await until(ready,"lost connection");
      api=real; }
  }
@@ -921,12 +923,14 @@ const report=api; // Some checks put something else in the place of api.
  check(fits(),"modal overflow "+[modal.scrollWidth,modal.clientWidth,modal.getBoundingClientRect().top,modal.getBoundingClientRect().bottom,innerHeight,$("journal-body").scrollWidth,$("journal-body").clientWidth,[...$("journal-actions").children].map(b=>b.offsetHeight)]);
  $("journal-tools").querySelector("summary").click();
  check(fits(),"expanded preview overflow");
+ const wide=[...$("journal-actions").children].map(b=>b.offsetWidth), full=[...modal.querySelectorAll("button")].find(b=>b.textContent==="Copy full plan");
  click(modal,"Copy instructions");await tick();
- click(modal,"Copy full plan");await tick();
+ full.click();await tick();
+ check([...$("journal-actions").children].every((b,i)=>b.textContent==="Copied" && b.querySelector("use").getAttribute("href")==="#i-check" && Math.abs(b.offsetWidth-wide[i])<2) && fits(),"the buttons do not say that they copied");
  check(copied[0]===modal.querySelector("#journal-tools p").textContent&&copied[0].includes("/plans/")&&
    copied.every(c=>c.includes("/reports/rt-")) && copied[1].includes("# Updated plan")&&!copied.join("").includes("Later message"),"copied transcript or wrong instructions");
  navigator.clipboard.writeText=()=>{throw Error("denied")};
- click(modal,"Copy full plan");await tick();
+ full.click();await tick();
  check(!fallback.hidden&&fallback.value===copied[1]&&fallback.selectionEnd===copied[1].length&&fits(),"manual fallback");
  click(modal,"Add report");
  pages.querySelector("textarea").value="Report A";
@@ -2108,7 +2112,22 @@ const report=api; // Some checks put something else in the place of api.
  $("book-menu").click();
  const beforeReviewCopy=copied.length;
  click(modal,"Copy accepted edits");
- await until(()=>copied.length>beforeReviewCopy && !$("toast").hidden && $("toast").textContent.startsWith("Copied"),"missing copy confirmation");
+ await until(()=>copied.length>beforeReviewCopy && $("journal-actions").textContent==="Copied" && $("journal-tools").textContent==="Paste into your project chat","the button does not say that it copied");
+ check($("toast").hidden && fits(),"a second notice for the copy");
+ {
+   // A notice comes to the top of an open panel, clear of its buttons, and stays when the panel closes.
+   const note=$("toast"); let over=null; note.showPopover=()=>{ over=modal.open; HTMLElement.prototype.showPopover.call(note); };
+   toast("Cannot reach Roundtable. Check your VPN connection and the address.");
+   const clear=()=>{ const r=note.getBoundingClientRect(); return note.matches(":popover-open") && r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth &&
+     [...modal.querySelectorAll("footer button,header button")].filter(b=>b.checkVisibility()).every(b=>{ const q=b.getBoundingClientRect(); return q.bottom<=r.top || q.top>=r.bottom; }); };
+   check(over===true && clear(),"a notice behind the panel or on its buttons "+[over,...Object.values(note.getBoundingClientRect().toJSON())]);
+   await until(()=>$("journal-actions").textContent==="Copy accepted edits" && $("journal-tools").textContent.includes("accepted"),"the button did not come back");
+   modal.close(); await until(()=>over===false,"the notice stayed where the panel was"); $("profile").click(); await tick();
+   const r=note.getBoundingClientRect(), save=$("profile-dialog").querySelector(".primary").getBoundingClientRect();
+   check(over===false && note.matches(":popover-open") && (save.bottom<=r.top || save.top>=r.bottom) && r.bottom<=innerHeight,"a notice on the buttons of a small window "+[save.top,save.bottom,r.top,r.bottom]);
+   $("profile-dialog").close(); delete note.showPopover;
+   $("book-menu").click(); await tick(); toast("Cannot reach Roundtable.");
+ }
  pages.querySelector('[data-draft="Pending"] .book-row > button').click();
  check(!modal.open && newParagraphs[1].querySelector("ins") && !$("book-actions").hidden,"pending link did not open the edit");
  if(beside()) leaveChat();
@@ -2598,9 +2617,11 @@ const report=api; // Some checks put something else in the place of api.
    check(rows().length===4 && rect(list).top>=0 && rect(list).left>=rect(entry).left-1 && rect(list).right<=rect(entry).right+1 && rect(list).bottom<=rect(notes).top &&
      list.scrollWidth<=list.clientWidth+1 && rows().every(l=>l.offsetHeight>=52),"list of comments");
    // A cross deletes its own comment only, and that can be undone. The manuscript stays open.
+   const extra=()=>room.comments.find(c=>c.text==="One too many"), written=extra().ts;
    rows()[3].querySelector(".drop").click(); await tick();
    check(rows()[3].textContent.includes("Comment deleted") && notes.textContent==="3 comments" && book.active(),"deleting one comment");
    click(rows()[3],"Undo"); await until(()=>room.comments.length===4 && rows()[3].textContent.includes("One too many"),"undo");
+   await until(()=>extra() && extra().ts!==written,"the undo was not saved"); // Its news would bring the comment back for a moment.
    rows()[3].querySelector(".drop").click(); await until(()=>room.comments.length===3,"not deleted again");
    for(const n of [0,1,2]) rows()[n].querySelector(".tick").click();
    check(arrow.classList.contains("idle") && seat.offsetWidth,"an arrow without comments to send");

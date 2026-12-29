@@ -735,7 +735,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .who.gpt { accent-color: var(--gpt); }
 .composer .problem { padding: 0 12px; }
 
-.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 10px 20px; border-radius: var(--r-m); width: max-content; max-width: min(520px, 100vw - 32px); max-height: 24dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--m); z-index: 5; }
+.toast { position: fixed; inset: auto auto 26px 50%; height: auto; margin: 0; border: 0; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 10px 20px; border-radius: var(--r-m); width: max-content; max-width: min(520px, 100vw - 32px); max-height: 24dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--m); z-index: 5; }
 
 @media (width > 860px) and (hover: hover), (min-width: 1050px) and (orientation: landscape) {
   .app { overflow: hidden; transition: grid-template-columns .22s ease; }
@@ -1152,14 +1152,15 @@ body:has(.room:not(.book-view), .room.discuss) .toast {
 .quoted .book-quote { padding: 0; border: 0; color: inherit; }
 .quote.quoted { align-items: center; width: fit-content; }
 /* Comments. The marks are painted over the text, so their colours cannot come from the paragraph. */
-::highlight(comment) { background-color: #ece4fa; text-decoration: underline 1.5px #9a7be0; }
-::highlight(comment-open) { background-color: #d5c2f6; text-decoration: underline 1.5px #7040c9; }
-.tex-preview *::highlight(comment), .tex-preview *::highlight(comment-open) { background: none; text-decoration: none; }
+/* Only in the text: while it is hidden, Safari paints its marks on other words of the page. */
+#book-pages ::highlight(comment) { background-color: #ece4fa; text-decoration: underline 1.5px #9a7be0; }
+#book-pages ::highlight(comment-open) { background-color: #d5c2f6; text-decoration: underline 1.5px #7040c9; }
+#book-pages .tex-preview *::highlight(comment), #book-pages .tex-preview *::highlight(comment-open) { background: none; text-decoration: none; }
 .tex-preview.noted { background: #ece4fa; box-shadow: inset 0 -1.5px #9a7be0; }
 .tex-preview.noted-open { background: #d5c2f6; box-shadow: inset 0 -1.5px #7040c9; }
 @media (prefers-color-scheme: dark) {
-  ::highlight(comment) { background-color: #362b4e; text-decoration: underline 1.5px #9c74f4; }
-  ::highlight(comment-open) { background-color: #574186; text-decoration: underline 1.5px #c5a5ff; }
+  #book-pages ::highlight(comment) { background-color: #362b4e; text-decoration: underline 1.5px #9c74f4; }
+  #book-pages ::highlight(comment-open) { background-color: #574186; text-decoration: underline 1.5px #c5a5ff; }
   .tex-preview.noted { background: #362b4e; box-shadow: inset 0 -1.5px #9c74f4; }
   .tex-preview.noted-open { background: #574186; box-shadow: inset 0 -1.5px #c5a5ff; }
 }

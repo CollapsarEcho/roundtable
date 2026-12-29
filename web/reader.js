@@ -347,6 +347,7 @@ function makeReader() {
     large.style.width = "";
     large.src = src;
     viewer.showModal();
+    raiseNotice();
     scaleTo(1);
     const sharp = new Image();
     sharp.onload = () => { if (viewer.open && shape === part) large.src = sharp.src; };
@@ -354,7 +355,7 @@ function makeReader() {
   }
 
   $("figure-close").onclick = () => viewer.close();
-  viewer.addEventListener("close",() => { shape = null; large.removeAttribute("src"); });
+  viewer.addEventListener("close",() => { shape = null; large.removeAttribute("src"); raiseNotice(); });
   stage.addEventListener("click", e => e.target === large ? scaleTo(scale > 1.05 ? 1 : 2.5,e.clientX,e.clientY) : viewer.close());
   stage.addEventListener("wheel", e => {
     if (!e.ctrlKey) return; // A pinch on a trackpad.
@@ -1268,12 +1269,12 @@ function makeReader() {
     menuPage = showPage("Shared draft · " + projectName(room));
     sync();
     const total = [...saved.keys()].filter(k => aliases.has(k) || blocks.get(k).aliases || current(blocks.get(k)) !== blocks.get(k).text).length;
-    const copy = action("Copy accepted edits",() =>
-      copyChecked(call("-copy",{}).then(r => r.text),"Copied. Paste into your project chat."),"primary");
+    const copy = action("Copy accepted edits",() => copyChecked(call("-copy",{}).then(r => r.text),
+      () => copied(copy,sum,"Paste into your project chat")),"primary");
     copy.disabled = !total;
     // A proposed join can cover multiple accepted paragraphs in a single row.
-    if (total) tools.append(el("div",{class:"handoff-count"},count(total,"accepted paragraph"),
-      pending.size ? " · Excludes pending" : null));
+    const sum = el("div",{class:"handoff-count"},count(total,"accepted paragraph"),pending.size ? " · Excludes pending" : null);
+    if (total) tools.append(sum);
     controls.append(copy);
     const groups = new Map(["Pending","Accepted","Discussion","Source changed","Earlier"].map(tag=>[tag,[]]));
     const seen = new Set();

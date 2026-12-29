@@ -2970,6 +2970,12 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
 
 
 class Access(Base):
+    def test_marks_of_comments_stay_in_the_text(self):
+        # While the text is hidden, Safari paints its marks on other words of the page, such as the usage in the sidebar.
+        rules = re.findall(r"[^\n,{}]*::highlight\(", self.app.assets["/style.css"][1])
+        self.assertEqual([x for x in rules if not x.strip().startswith("#book-pages ")], [])
+        self.assertGreaterEqual(len(rules), 4)
+
     def test_optional_private_fonts(self):
         import http.client
         self.assertFalse(self.app.fonts)

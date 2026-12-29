@@ -47,9 +47,32 @@ async function api(path, body, seconds) {
 function toast(text) {
   $("toast").textContent = text;
   $("toast").hidden = false;
-  placeFloats();
+  raiseNotice();
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { $("toast").hidden = true; }, 5000);
+}
+// A notice lies on top of everything, also of a panel that opens or closes while it is there.
+function raiseNotice() {
+  const note = $("toast");
+  if (note.hidden) return;
+  if (note.matches(":popover-open")) note.hidePopover();
+  note.showPopover?.();
+  placeFloats();
+}
+// With a window it goes below, with a sheet or the sidebar of a phone above what stands at the foot.
+// `foot` takes the height of the notice.
+function noticeSpot() {
+  const panel = [...document.querySelectorAll("dialog[open]")].at(-1), keys = parseFloat(document.documentElement.style.getPropertyValue("--keyboard")) || 0;
+  if (panel) {
+    const {left,right,bottom} = panel.getBoundingClientRect(), slides = sheet.matches && panel.id !== "figure-view";
+    if (slides && panel.classList.contains("down")) return {left,right,foot:() => keys+26};
+    const under = innerHeight-bottom, tall = panel.offsetHeight, inside = (panel.querySelector("footer")?.offsetHeight || 14) + 12;
+    // A sheet with little in it keeps its title and buttons free.
+    if (slides) return {left,right,foot:high => keys + (tall > inside+high+60 ? inside : tall+12)};
+    return {left,right,foot:high => under > high+24 ? under-high-12 : under+inside};
+  }
+  if (!narrow.matches || $("app").classList.contains("side-closed")) return null;
+  return {left:0,right:$("side").offsetWidth,foot:() => innerHeight-$("agents").getBoundingClientRect().top+8};
 }
 
 // With text and chat side by side, dialogs and notices open on the side the author is using.
@@ -62,9 +85,17 @@ for (const type of ["pointerdown","click","keydown"]) document.addEventListener(
 
 function placeFloats() {
   const room = document.querySelector(".room"), box = $("journal"), note = $("toast");
-  const apart = room.classList.contains("apart"), placed = apart || !narrow.matches;
-  for (const node of [box,note]) node.classList.toggle("placed",placed);
+  const apart = room.classList.contains("apart"), placed = apart || !narrow.matches, spot = !note.hidden && noticeSpot();
+  const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
+  const noticeAt = (left, right, foot) => {
+    set(note,"--at",(left+right)/2);
+    set(note,"--room",Math.min(520,right-left-32));
+    set(note,"--foot",foot(note.offsetHeight));
+  };
+  box.classList.toggle("placed",placed);
+  note.classList.toggle("placed",placed || !!spot);
   box.classList.toggle("one-side",apart);
+  if (spot) noticeAt(spot.left,spot.right,spot.foot);
   if (!placed) return;
   let {left,top,right,bottom} = room.getBoundingClientRect(), foot = 26;
   if (apart) {
@@ -75,11 +106,8 @@ function placeFloats() {
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
   } else if (book.active()) foot = Math.max(76,$("book-actions").offsetHeight + 26);
   else foot = $("composer").offsetHeight + 24;
-  const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) set(box,name,value);
-  set(note,"--at",(left+right)/2);
-  set(note,"--foot",innerHeight-bottom+foot);
-  set(note,"--room",Math.min(520,right-left-32));
+  if (!spot) noticeAt(left,right,() => innerHeight-bottom+foot);
   // A side dragged very small lends its dialog some of the other one.
   const grow = (from, to, least, limit) => {
     const size = Math.min(limit,Math.max(least,to-from)), start = Math.min(limit-size,Math.max(0,(from+to-size)/2));
@@ -556,6 +584,7 @@ function showSide(open) {
   $("menu").setAttribute("aria-expanded", String(open));
   if (open) { refreshSide(); refreshVisibleLimits(); }
   else drawRecents();
+  raiseNotice();
 }
 
 function closeDrawer() {
@@ -1196,6 +1225,7 @@ function showPage(title, id = null, typing = false) {
   pages.scrollTop = journal.querySelector("footer").scrollTop = 0;
   placeFloats();
   if (!journal.open) journal.showModal();
+  raiseNotice();
   $("journal-title").focus({preventScroll:true});
   return page;
 }
@@ -1207,12 +1237,30 @@ function selectForCopy(text) {
   fallback.focus(); fallback.select(); fallback.setSelectionRange(0, text.length);
 }
 
-async function copyText(text, label) {
-  const request = page;
+// The button itself says that it copied, for a moment. A line above it can say what comes next.
+function copied(button, line, next) {
+  if (button.timer) return;
+  const before = [[button,...button.childNodes]];
+  button.style.minWidth = button.offsetWidth + "px";
+  button.replaceChildren(icon("check"),"Copied");
+  if (line) {
+    before.push([line,...line.childNodes]);
+    line.replaceChildren(next);
+  }
+  button.timer = setTimeout(() => {
+    button.timer = 0;
+    button.style.minWidth = "";
+    for (const [node,...words] of before) node.replaceChildren(...words);
+  },3000);
+}
+
+async function copyText(event, text) {
+  const request = page, button = event.currentTarget;
   fallback.hidden = true;
+  notice.textContent = "";
   try {
     await navigator.clipboard.writeText(text);
-    if (page === request) notice.textContent = label + " copied.";
+    copied(button);
   } catch {
     if (page === request) selectForCopy(text);
   }
@@ -1281,8 +1329,8 @@ async function viewPlan(plan) {
     if (request !== page) return;
     notice.textContent = data.notice || "";
     if (data.brief) tools.append(el("details",{},el("summary",{},"Preview instructions & report path"),el("p",{},data.brief)));
-    controls.append(action("Copy full plan",()=>copyText(data.text,"Plan")));
-    if (data.brief) controls.append(action("Copy instructions",()=>copyText(data.brief,"Instructions"),"primary"));
+    controls.append(action("Copy full plan",e=>copyText(e,data.text)));
+    if (data.brief) controls.append(action("Copy instructions",e=>copyText(e,data.brief),"primary"));
   } catch (error) { if (request === page) notice.textContent = error.message; }
 }
 
@@ -1329,6 +1377,7 @@ for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
     const area = box.getBoundingClientRect();
     return event.target === box && (event.clientX < area.left || event.clientX > area.right || event.clientY < area.top || event.clientY > area.bottom);
   };
+  box.addEventListener("close",raiseNotice);
   let pressedOutside = false, pull = null;
   const way = () => box.classList.contains("down") ? -1 : 1; // Up to the top edge, or down to the bottom.
   box.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
@@ -1383,6 +1432,8 @@ function clearKeyboard() {
   page.setProperty("--seen",shown ? Math.round(height) + "px" : "100dvh");
 }
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
+// A panel fills up after it opened. A notice over it moves along.
+for (const node of [journal,journal.querySelector("footer")]) new ResizeObserver(() => { if (!$("toast").hidden) placeFloats(); }).observe(node);
 journal.onclose = () => { if (!journal.open) { page++; selectedPlan=null; } };
 
 const art = () => $("table-art").content.firstElementChild.cloneNode(true);
@@ -1902,7 +1953,7 @@ async function manuscriptForm() {
   update();
 }
 
-async function copyChecked(value, success) {
+async function copyChecked(value, done) {
   const chat = room.id;
   try {
     // Safari requires clipboard.write inside the original tap, before the source check completes.
@@ -1910,7 +1961,7 @@ async function copyChecked(value, success) {
       const payload = value.then(text => new Blob([text], {type:"text/plain"}));
       await navigator.clipboard.write([new ClipboardItem({"text/plain":payload})]);
     } else await navigator.clipboard.writeText(await value);
-    toast(success);
+    done();
   } catch {
     try {
       const text = await value;
@@ -2391,6 +2442,7 @@ $("profile").addEventListener("click", () => {
   previewProfile();
   $("profile-error").textContent = "";
   $("profile-dialog").showModal();
+  raiseNotice();
 });
 $("nickname").addEventListener("input", () => {
   if (!$("initial").querySelector("img")) previewProfile();
@@ -2518,6 +2570,7 @@ $("find-chat").onclick = () => {
   $("chat-query").value = "";
   searchChats();
   $("chat-search").showModal();
+  raiseNotice();
 };
 $("chat-query").oninput = searchChats;
 $("chat-query").onkeydown = event => {
