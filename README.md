@@ -40,6 +40,8 @@ Swipe sideways on a wide table or equation to see the rest. The reader includes 
 
 To have one assistant act on the other's advice, choose **Use feedback** on the reply you want. The next assistant gets that reply's recorded checks, even if you have since discussed something else. Quoting a reply, following up on a pending change or switching assistants on the same passage also carries the relevant checks.
 
+When reviewing or revising a passage, both assistants are asked to consider its role in the section and how it connects to the surrounding paragraphs. For example, a transition in the discussion should build on what the introduction established and what the results support. Your instructions about wording, emphasis and scope take priority. **First read** stays independent.
+
 Use `/debate` to compare independent views or `/plan` to draft a proposal. Debate reviews and summaries include the other assistant's recent checks. Plan revisions use the review of the specific version you are updating.
 
 ## Privacy and updates

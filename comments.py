@@ -293,15 +293,16 @@ def rewrite(project, drafts, text, old, places, by, attach):
     selected |= {k for group in together(old) if selected.intersection(group) for k in group}
     keys = [k for k in homes if homes[k][0] in selected]
     # A request by a button keeps its limits for the other partner.
-    request = "\n".join(ASKS.get(line.lower(), line) for line in (old.get("asked") or "Improve this wording.").split("\n"))
-    reply = prepare(project, [], drafts, dict(text=request, seen=[keys[0], keys[-1]]), attach=attach, text=text)
+    requests = (old.get("asked") or "Improve this wording.").split("\n")
+    request = "\n".join(ASKS.get(line.lower(), line) for line in requests)
+    reply = prepare(project, [], drafts, dict(text=request, seen=[keys[0], keys[-1]]), attach=attach, text=text, retry=keys)
     reply["follows"] = old["id"]
     reading = reply["extra"]
+    reading["polish"] = all(line.lower() == "polish" for line in requests)
     numbers = {k: n for n, k in reading["places"].items()}
     rejected = {k: put(text.words(k), homes[k][1]) for k in keys}
     reading["rewrite"] = dict(old=old, rejected=rejected, selected=[homes[k][0] for k in keys],
                               before={k: text.words(k) for k in keys})
-    reading["focus"] = keys
     notes = ["## C1 · The author explicitly rejected " + by + "’s proposed wording.",
              "Original request:", request,
              "Write a fresh alternative from the current working draft. Do not reuse the rejected wording. "
@@ -329,7 +330,39 @@ def check_rewrite(project, drafts, retry, changes):
         changes[0]["replaces"] = [old["id"]]
 
 
-def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text=None):
+def working_pages(text):
+    """Number the working draft and locate each paragraph under its current headings in the same pass."""
+    numbers, pages, sections, contents = {}, {}, {}, {}
+    for ch in text.chapters:
+        page, headings, starts = [], {}, []
+        for i, b in enumerate(ch["blocks"]):
+            key = b["key"]
+            if b["kind"] == "heading":
+                level = b["level"]
+                headings = {n: title for n, title in headings.items() if n < level}
+                if not b.get("titled"):
+                    headings[level] = manuscript.plain(b["title"])
+                    page.append("#" * (level + 1) + " " + b["title"])
+            elif key in text.blocks:
+                if b.get("lead"):  # The editable text of the preceding heading, unless deleted.
+                    headings[ch["blocks"][i - 1]["level"]] = manuscript.plain(text.words(key))
+                numbers[key] = len(numbers) + 1
+                sections[key] = " › ".join(title for title in headings.values() if title)
+                # Articles have sections in one file. A thesis usually has a file per chapter.
+                title = (headings.get(1) if ch.get("paper") else None) or headings.get(0) or ch["title"]
+                if not starts or starts[-1][0] != title:
+                    starts.append((title, numbers[key]))
+                page.append(numbered(text, numbers, key))
+            elif b["kind"] == "tex" and len(b["text"]) <= 1500:
+                page.append("(Read-only)\n" + b["text"])
+        pages[ch["path"]] = "\n\n".join(page) + "\n"
+        ends = [start - 1 for _, start in starts[1:]] + [len(numbers)]
+        index = " · ".join(f"{title} P{start}" + (f"–P{end}" if end > start else "") for (title, start), end in zip(starts, ends))
+        contents[ch["path"]] = index if index and len(index) <= 600 else ch["title"]
+    return numbers, pages, sections, contents
+
+
+def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text=None, retry=()):
     """Everything one turn needs: numbered comments, the paragraphs around them, and the working draft of every file.
     A message without comments counts as one comment on the paragraphs in view. `beside` names changes of the same batch
     that the author has not seen yet."""
@@ -345,19 +378,7 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
     placed.sort(key=lambda item: (paths.index(item[0]["path"]), text.order(item[1][0]) if item[1] else -1,
                                   item[0]["parts"][0]["span"][0] if item[0]["parts"] else 0))
     listed, notes, ids = [], [], {c["id"] for c in chosen}
-    # One line of numbers runs through all files, so a place never needs its file name.
-    numbers, pages = {}, {}
-    for ch in text.chapters:
-        page = []
-        for b in ch["blocks"]:
-            if b["key"] in text.blocks:
-                numbers[b["key"]] = len(numbers) + 1
-                page.append(numbered(text, numbers, b["key"]))
-            elif b["kind"] == "heading" and not b.get("titled"):
-                page.append("# " + b["title"])
-            elif b["kind"] == "tex" and len(b["text"]) <= 1500:
-                page.append("(Read-only)\n" + b["text"])
-        pages[ch["path"]] = "\n\n".join(page) + "\n"
+    numbers, pages, sections, contents = working_pages(text)
     whole = "\n".join(f"===== {path}\n\n{page}" for path, page in pages.items() if path in open_files)
     if attach and len(whole) > MATERIAL:
         raise ValueError("This is too much text for one turn. Send the comments of one chapter at a time.")
@@ -406,15 +427,19 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                         "earlier one does, so that the author can take yours alone, and say so.")
     count = len(listed)
     keys = list(dict.fromkeys(k for _, found, _ in placed for k in found))
-    if not chosen and len(keys) > 1:  # Everything between the first and the last paragraph is on the screen too.
+    if retry:
+        keys_near = retry
+    elif not chosen and len(keys) > 1:  # Everything between the first and the last paragraph is on the screen too.
         keys_near = [k for k in numbers if numbers[keys[0]] <= numbers[k] <= numbers[keys[-1]]]
     else:
         keys_near = keys
     book = dict(path=placed[0][0]["path"], stamp=next(ch["stamp"] for ch in text.chapters if ch["path"] == placed[0][0]["path"]),
                 at="comments", keys=keys, label=f"{count} comment" + "s" * (count > 1) if count else label(text, keys, ""))
+    neighbours = bool(chosen or retry or message and (message.get("feedback") or message.get("change")))
+    polish = all(c.get("ask") == "polish" for c, _, _ in placed)
     extra = dict(asked=[{k: c[k] for k in ("id", "text")} for c, _, _ in placed], notes="\n\n".join(notes),
-                 listed=count, focus=keys_near, near=around(text, numbers, keys_near, bool(chosen)), pages=pages, whole=whole,
-                 titles={ch["path"]: ch["title"] for ch in text.chapters}, places={n: k for k, n in numbers.items()},
+                 listed=count, focus=keys_near, near=around(text, numbers, sections, keys_near, neighbours), pages=pages, whole=whole,
+                 contents=contents, polish=polish, places={n: k for k, n in numbers.items()},
                  paths={k: text.blocks[k][0]["path"] for k in numbers}, words={k: text.words(k) for k in numbers},
                  stamps={ch["path"]: ch["stamp"] for ch in text.chapters},
                  marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
@@ -434,15 +459,25 @@ def numbered(text, numbers, key):
                                  f"TeX of {b['number']}" if "source" in b else manuscript.mark(b)) + "\n" + text.words(key)
 
 
-def around(text, numbers, keys, neighbours):
+def around(text, numbers, sections, keys, neighbours):
     """The paragraphs a turn is about, word for word, with the ones before and after. The files hold the rest."""
-    order, near = list(numbers), set(keys)
+    order, near, prose = list(numbers), set(keys), set(keys)
     path = lambda k: text.blocks[k][0]["path"]
     if neighbours:
         for k in keys:
-            i = order.index(k)
-            near |= {n for n in order[max(0, i-1):i+2] if path(n) == path(k)}
-    for chosen in (near, set(keys)):
+            for step in (-1, 1):
+                i = numbers[k] - 1 + step
+                while 0 <= i < len(order):
+                    other = order[i]
+                    if other in near or path(other) != path(k):
+                        break
+                    near.add(other)
+                    if not manuscript.alone(text.blocks[other][1]):
+                        prose.add(other)
+                        break
+                    i += step  # A heading, caption or equation can stand between two paragraphs.
+    # Keep the prose on both sides even when an intervening table is too large to include.
+    for chosen in (near, prose, set(keys)):
         if sum(len(text.words(k)) for k in chosen) > NEAR:
             continue
         lines, last = [], None
@@ -451,9 +486,13 @@ def around(text, numbers, keys, neighbours):
                 lines.append("===== " + path(k))
             elif numbers[k] != numbers[last] + 1:
                 lines.append("[…]")
+            if last is None or sections[last] != sections[k] or path(last) != path(k):
+                lines.append("# " + sections[k])
             lines.append(numbered(text, numbers, k))
             last = k
-        return "\n\n".join(lines)
+        excerpt = "\n\n".join(lines)
+        if len(excerpt) <= NEAR:
+            return excerpt
     return ""
 
 
@@ -555,10 +594,26 @@ def one(text, limit):
     return "“" + (text if len(text) <= limit else text[:limit] + "…") + "”"
 
 
+STRUCTURE = (
+    "Before judging or revising a passage, silently identify the section's purpose, what the previous paragraph establishes "
+    "and what this one must add for the next. The author's explicit wording, emphasis and scope take priority. "
+    "Choose how to write within those limits. Keep wording-only edits local."
+)
+ARGUMENT = (
+    "Adapt to the actual headings, combined sections and project conventions. Typically the abstract stands alone, the introduction "
+    "sets up the gap and aim, background explains concepts, methods enable replication, results report observations and exceptions, "
+    "discussion interprets findings and limits, and conclusions give supported implications.\n"
+    "For an argument or transition, compare the relevant passages in the working draft. In discussion, check what the abstract, "
+    "introduction and discussion opening already establish and what the results support. Avoid retelling the same rationale in "
+    "different words. Use the finding or limitation to explain what it means or which question follows. Keep useful reminders "
+    "and consistent terms. Never invent claims or widen the edit."
+)
+
+
 def material(reading, folder):
     """The manuscript on the table. A model that cannot read files gets the open chapters instead."""
     if folder:
-        files = "\n".join(f"- {folder}/{path} · {reading['titles'][path]} · {len(page):,} characters" for path, page in reading["pages"].items())
+        files = "\n".join(f"- {folder}/{path} · {reading['contents'][path]} · {len(page):,} characters" for path, page in reading["pages"].items())
         table = ("The author has the manuscript open. Its working draft lies on the table as read-only files, with every change "
                  "accepted so far. The project's own .tex files may be older, so take the wording from here.\n" + files)
     else:
@@ -567,7 +622,11 @@ def material(reading, folder):
             "take a number or the wording of a paragraph from memory. The author does not see them. To point to a place, use its ¶ number and its section."]
     if folder and reading["near"]:
         text.append(("The paragraphs around the comments" if reading["listed"] else "The paragraphs on the author's screen")
-                    + ", as they are now\n\n" + reading["near"])
+                    + ", in context\n\n" + reading["near"])
+    text.append(STRUCTURE)
+    if not reading["polish"]:
+        text.append(ARGUMENT + (" Read the relevant parts of the working files when the excerpts do not suffice." if folder else
+                                " Use only the supplied text and be clear about anything you cannot verify."))
     return "\n\n".join(text)
 
 

@@ -456,6 +456,24 @@ class Paper(Base):
             r"\newcommand{\bad}[1]{\input{#1}}", r"\newcommand{\two}[2]{#1#2}"]),
             {"lead":["strong","",". "], "figno":["span","",""], "figlink":["ref","",""], "todo":["span","[TODO: ","]"]})
 
+    def test_section_context_in_a_paper_and_its_supplement(self):
+        self.room.paper("book-source", {"paths": [self.MAIN, self.SI]})
+        draft = r.comments.Text(self.p, self.room.drafts)
+        keys = list(draft.blocks)
+        reading = r.comments.prepare(self.p, [], self.room.drafts, dict(text="Check the link.", seen=keys[:2]), text=draft)["extra"]
+        prompt = r.comments.material(reading, "/table")
+        self.assertIn("Abstract P1 · Methods P2–P3 · Results P4", prompt)
+        self.assertIn("More methods P5", prompt)
+        self.assertIn("Abstract › Purpose", reading["near"])
+        self.assertIn("Methods › Data x", reading["near"])
+        self.assertNotIn("Abstract › Methods", reading["near"])
+        self.assertIn("### Purpose", reading["pages"][self.MAIN])
+        limited = r.comments.material(reading, None)
+        self.assertIn("## Methods", limited)
+        self.assertIn("silently identify", limited)
+        for hidden in (self.SI, "More methods", "Extra detail.", "/table"):
+            self.assertNotIn(hidden, limited)
+
     def test_edits_name_the_section_and_follow_their_manuscript(self):
         self.room.paper("book-source", {"paths":[self.MAIN]})
         paper = self.room.paper("book", {})["chapters"][0]
@@ -916,7 +934,7 @@ Closing words.
         self.restart()
         _,prompt = self.first_read(self.first)
         self.assertIn("measured step",prompt)
-        for other in ("small step","waiting step","Revised.","Brief."):
+        for other in ("small step","waiting step","Revised.","Brief.",r.comments.STRUCTURE):
             self.assertNotIn(other,prompt)
         self.assertEqual(self.room.data["sessions"],{})
         self.assertFalse(self.room.waiting())
@@ -1427,11 +1445,42 @@ class Comments(Base):
             self.assertEqual(self.room.data["messages"][-1]["who"], result["agent"])
             return self.room.data["messages"][-1], run.call_args.args[2]
 
+    def test_a_transition_includes_the_next_sections_prose_and_respects_the_authors_scope(self):
+        (self.p/self.RESULTS).write_text(
+            "\\chapter{Discussion and conclusions}\n\\section{Cost}\nCalibration was slow.\n\nThis limits adoption.\n\n"
+            "\\section{Reliability}\n\\paragraph{Drift.}\nThe next trial tested stability.\n")
+        draft = r.comments.Text(self.p, self.room.drafts)
+        key, title, after = list(draft.blocks)[-3:]
+        # A heading and the opening paragraph were changed in the working draft.
+        draft.saved[title] = draft.saved[after] = dict(revisions={title: "Stability.", after: "The next trial lasted a week."})
+        note = "Repeat the aim here in my exact words."
+        comment = dict(id="c", path=self.RESULTS, text=note, parts=[dict(key=key, text="This", span=[0, 4])])
+        reading = r.comments.prepare(self.p, [comment], self.room.drafts, text=draft)["extra"]
+        prompt = r.comments.material(reading, "/table")
+        for words in ("Discussion and conclusions › Cost", "Calibration was slow.", "Reliability › Stability.",
+                      "The next trial lasted a week.", "introduction and discussion opening", "take priority"):
+            self.assertIn(words, prompt)
+        for old in ("Drift.", "The next trial tested stability."):
+            self.assertNotIn(old, prompt)
+        self.assertEqual(reading["focus"], [key])
+        self.assertEqual(reading["marked"], {1: {key: [0, 4]}})
+        self.assertIn(note, r.comments.task(reading, "/table"))
+        self.assertNotIn("The noise is large", r.comments.material(reading, None))
+
+    def test_long_intervening_tex_does_not_hide_the_next_paragraph_or_expand_a_polish(self):
+        comment = self.add("Polish", self.part(1, "saw drift"), ask="polish")
+        with patch.object(r.comments, "NEAR", 250):
+            _, prompt = self.ask("No change.", comment)
+        self.assertIn("A last thought", prompt)
+        self.assertNotIn("E=mc^2", prompt)
+        self.assertIn(r.comments.STRUCTURE, prompt)
+        self.assertNotIn(r.comments.ARGUMENT, prompt)
+
     def test_partner_rewrites_the_rejected_change(self):
         comment = self.add("Be precise.", self.part(0, "large"))
         first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)[0]["proposals"][0]
         message, prompt = self.rewrite(first, "Rewritten.\n```edits\n" + self.edit("C1", 1, "large", "substantial") + "```")
-        for line in ("explicitly rejected GPT", "Original: large", "Rejected: high", "Be precise."):
+        for line in ("explicitly rejected GPT", "Original: large", "Rejected: high", "Be precise.", "We also saw drift.", r.comments.STRUCTURE):
             self.assertIn(line, prompt)
         self.assertEqual(message["who"], "claude")
         new = message["proposals"][0]
@@ -1476,7 +1525,9 @@ class Comments(Base):
         self.assertEqual(("Polish", "polish", True), (sent["comments"][0]["text"], sent["comments"][0]["ask"], sent["bare"]))
         self.assertEqual("zh", self.room.author_language({}))  # The name of the button is not the author's language.
         change = self.room.data["messages"][-1]["proposals"][0]
-        self.assertIn("light edit", self.rewrite(change, "Nothing better.")[1])
+        prompt = self.rewrite(change, "Nothing better.")[1]
+        self.assertIn("light edit", prompt)
+        self.assertNotIn(r.comments.ARGUMENT, prompt)
         # Written anew, it is an ordinary comment.
         self.decide(False, change["id"])
         self.add("Why large?", self.part(0, "large"), id=ident)
@@ -1816,6 +1867,7 @@ class Comments(Base):
         self.assertTrue(all(m["stage"] == "paired_answer" and "answers" not in m for m in answers))
         for call in self.calls()[-2:]:
             self.assertIn("The paragraphs on the author's screen", call["prompt"])
+            self.assertIn(r.comments.STRUCTURE, call["prompt"])
             self.assertNotIn("```edits", call["prompt"])
         # Any answer can be put into the text, by one of them.
         _, prompt = self.ask("Done.", seen=seen, feedback=next(m["id"] for m in answers if m["who"] == "claude"))
