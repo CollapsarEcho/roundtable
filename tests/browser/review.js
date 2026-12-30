@@ -211,21 +211,21 @@ checkBookOrder();
   const test=turnCard({...oldEdit,id:"test-footer",steps:Array(12).fill("Check text"),secs:79});
   test.id="message-test-footer";
   $("log").append(test);
-  const row=test.querySelector(".foot"), summary=row.querySelector("summary");
-  const checkFooter=()=>{ // Steps, copy, reply and the time from the left, the change at the right, all on one line.
-    const parts=[...row.children].filter(n=>n.checkVisibility()).map(n=>(n.matches(".steps") ? summary : n)), at=parts.map(n=>n.getBoundingClientRect());
-    const names=parts.map(n=>n===summary ? "steps" : n.className.split(" ")[0]).filter(n=>n!=="hint").join();
-    check(names==="steps,copy,reply,chat-time,view-changes" && at.every((b,i)=>Math.abs(b.top+b.height/2-at[0].top-at[0].height/2)<1 && (!i || b.left>=at[i-1].right-0.1)) &&
+  const row=test.querySelector(".foot"), logo=test.querySelector(".face"), steps=test.querySelector(".steps");
+  const checkFooter=()=>{ // The logo, copy, reply and the time from the left, the change at the right, all on one line.
+    const parts=[logo,...row.children].filter(n=>n.checkVisibility()), at=parts.map(n=>n.getBoundingClientRect());
+    const names=parts.map(n=>n.className.split(" ")[0]).filter(n=>n!=="hint").join();
+    check(names==="face,copy,reply,chat-time,view-changes" && at.every((b,i)=>Math.abs(b.top+b.height/2-at[0].top-at[0].height/2)<1 && (!i || b.left>=at[i-1].right-0.1)) &&
       row.scrollWidth<=row.clientWidth+1 && !row.textContent.includes("1 min"),"closing row wrapped, overlapped or clipped on "+innerWidth+" "+names+JSON.stringify(at));
-    summary.scrollIntoView({block:"center"});
-    for(const n of parts.slice(0,3)) check(reach(n)>=(handsOn || narrow.matches ? 43 : 39) && n.offsetWidth>=(handsOn || narrow.matches ? 34 : 30),"too small to tap: "+n.className+" "+[reach(n),n.offsetWidth]);
+    row.scrollIntoView({block:"center"});
+    for(const n of parts.slice(1,3)) check(reach(n)>=(handsOn || narrow.matches ? 43 : 39) && n.offsetWidth>=(handsOn || narrow.matches ? 34 : 30),"too small to tap: "+n.className+" "+[reach(n),n.offsetWidth]);
   };
   checkFooter();
-  summary.click();
+  logo.click();
   book.showDecisions([{id:"kept",who:"system",proposal:"test-footer",ts:oldEdit.ts,revisions:{}}]);
-  check(row.querySelector("details[open] ol").offsetHeight && row.querySelector("button.kept"),
+  check(steps.querySelector("ol").offsetHeight && row.querySelector("button.kept"),
     "updating a footer collapsed its steps");
-  summary.click();
+  logo.click();
   checkFooter();
   test.remove();
 }

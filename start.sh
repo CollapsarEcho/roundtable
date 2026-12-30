@@ -2,7 +2,7 @@
 set -eu
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ $# -eq 0 ]]; then
-  printf '%s\n' 'Choose a partner    1) Claude + GPT    2) Gemini + GPT'
+  printf '%s\n' 'Choose a mode    1) GPT + Claude    2) GPT + Gemini'
   read -r -p 'Enter 1 or 2 [1]  ' choice
   case "$choice" in
     ""|1) set -- claude ;;

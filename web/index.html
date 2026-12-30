@@ -12,8 +12,13 @@
 </head>
 <body>
 
-<template id="logo-__partner__"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="__LOGO__"/></svg></template>
-<template id="logo-gpt"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="__GPT_LOGO__"/></svg></template>
+__LOGO_TEMPLATES__
+<svg width="0" height="0" aria-hidden="true" class="pair-defs">
+  <linearGradient id="pair-gemini" x1="0%" y1="100%" x2="95%" y2="15%">
+    <stop stop-color="#f36861"/><stop offset=".35" stop-color="#9974df"/>
+    <stop offset=".72" stop-color="#4285f4"/><stop offset="1" stop-color="#33bafa"/>
+  </linearGradient>
+</svg>
 <!-- One set of line icons on a 24 grid. The page shows them at 24 or 18px with the same line weight. -->
 <svg hidden aria-hidden="true">
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
@@ -163,7 +168,7 @@
 
     <button type="button" id="book-strip" aria-label="Show reading controls"><b><span></span><i></i></b></button>
     <article id="book" tabindex="0" aria-label="Manuscript reader"><div id="book-pages"></div></article>
-    <div id="scroll" class="scroll">
+    <div id="scroll" class="scroll bare">
       <div id="empty" class="empty"></div>
       <div id="log" class="log" role="log" aria-live="off"></div>
     </div>

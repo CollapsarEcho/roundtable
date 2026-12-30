@@ -481,7 +481,7 @@ function drawSide() {
 }
 
 // Keep the icon buttons mounted while the sidebar updates, including during a tap.
-const agentRows = KINDS.map(key => {
+const agentRows = [...KINDS].reverse().map(key => {
   const label = "Refresh " + NAMES[key] + " status";
   const button = el("button", { type: "button", title: label, "aria-label": label }, face(key));
   const info = el("div");
@@ -597,7 +597,8 @@ function showSide(open) {
   if (under && chatRoom.contains(document.activeElement)) $("side").focus({ preventScroll: true });
   if (!open && $("side-content").contains(document.activeElement)) $("menu").focus({ preventScroll: true });
   const app = $("app");
-  if (!narrow.matches && app.classList.contains("side-closed") === open && !matchMedia("(prefers-reduced-motion: reduce)").matches) moveRoom(open);
+  // A kept folded sidebar comes up before the page is shown. Then there is nothing to slide.
+  if (!narrow.matches && app.classList.contains("side-closed") === open && chatRoom.offsetWidth && !matchMedia("(prefers-reduced-motion: reduce)").matches) moveRoom(open);
   else {
     endSideMove();
     book.rewrap(() => app.classList.toggle("side-closed", !open));
@@ -608,32 +609,38 @@ function showSide(open) {
   raiseNotice();
 }
 
-// Beside the sidebar the page slides as it is, so the tap is answered at once. Then it takes its new width, a single time.
-// Another tap on the way turns it around.
-let sideMove;
+// Beside the sidebar the page takes its new width with the tap, a single time. Then each part slides from where it stood
+// to its place, so nothing goes too far and comes back. Another tap on the way turns it around.
+const roomParts = {left: ".top, .starts, #book-tools, #chat-show, #book, #book-pages, #scroll, #log, #composer, #composer > :not(i), .entry, #comment-box, #book-card",
+  middle: ".heading, #book-index, #empty, #book-actions, #book-split", right: ".ends"};
+let sideMove = [];
 function moveRoom(open) {
-  const app = $("app"), from = chatRoom.getBoundingClientRect().left, base = sideMove ? sideMove.base : from;
-  const to = parseFloat(getComputedStyle(app).getPropertyValue(open ? "--side-width" : "--rail-width"));
-  sideMove?.move.cancel();
-  app.style.gridTemplateColumns = base + "px minmax(0, 1fr)";
+  const app = $("app"), nodes = [chatRoom,...chatRoom.querySelectorAll(Object.values(roomParts).join())].filter(node => node.getClientRects().length);
+  const ends = nodes.map(node => node.matches(roomParts.middle) ? .5 : node.matches(roomParts.right) ? 1 : 0);
+  const places = () => nodes.map((node, i) => { const box = node.getBoundingClientRect(); return box.left + ends[i]*box.width; });
+  const entry = $("text").closest(".entry"), before = places(), wide = entry.offsetWidth;
+  endSideMove();
+  book.rewrap(() => app.classList.toggle("side-closed", !open));
+  follow();
+  const now = places(), room = entry.offsetWidth, way = new Map(nodes.map((node, i) => [node,before[i] - now[i]]));
   app.classList.add("side-moving");
-  app.classList.toggle("side-closed", !open);
-  const move = chatRoom.animate([{translate:from - base + "px 0"},{translate:to - base + "px 0"}],
-    {duration:200, easing:"cubic-bezier(.3,.7,.1,1)", fill:"forwards"});
-  sideMove = {move,base};
-  move.onfinish = endSideMove;
+  // A pane goes along with its content, or it would cut off the edge. Beside the chat its own edge is what shows.
+  if (way.has($("log"))) way.set($("scroll"),way.get($("log")));
+  if (way.has($("book-pages")) && !(chatRoom.matches(".apart") && $("scroll").getBoundingClientRect().right < now[nodes.indexOf($("book"))] + 20))
+    way.set($("book"),way.get($("book-pages")));
+  for (const node of nodes) { // What stands inside a moving part only makes up the difference.
+    const outer = nodes.findLast(other => other !== node && other.contains(node)), by = way.get(node) - (way.get(outer) || 0);
+    if (node !== chatRoom && Math.abs(by) < .5 && node !== entry) continue;
+    const from = {translate:by + "px 0"}, to = {translate:"0 0"};
+    if (node === entry) { from.width = wide + "px"; to.width = room + "px"; } // The arrow at its end comes along.
+    sideMove.push(node.animate([from,to],{duration:220, easing:"cubic-bezier(.3,.7,.1,1)"}));
+  }
+  sideMove[0].onfinish = () => { endSideMove(); raiseNotice(); };
 }
 function endSideMove() {
-  if (!sideMove) return;
-  const app = $("app"), { move } = sideMove;
-  sideMove = null;
-  book.rewrap(() => {
-    app.style.gridTemplateColumns = "";
-    app.classList.remove("side-moving");
-    move.cancel();
-  });
-  follow();
-  raiseNotice();
+  for (const move of sideMove) { move.onfinish = null; move.cancel(); }
+  sideMove = [];
+  $("app").classList.remove("side-moving");
 }
 
 function closeDrawer() {
@@ -676,7 +683,8 @@ function openThread(id, pending = false, how = "chosen") {
   }
   room = null;
   $("log").replaceChildren();
-  $("composer").hidden = $("plans").hidden = $("empty").hidden = true;
+  $("composer").hidden = $("plans").hidden = true;
+  showEmpty(false);
   $("send").disabled = true;
   $("send-error").textContent = $("text").value = "";
   $("title").textContent = "Loading…";
@@ -887,17 +895,75 @@ const choiceOf = who => room.choices[who] || room.choices[kindOf(who)] || {};
 const usualEffort = who => choiceOf(who).model ? "" : overview.options[who].effort;
 const nextTurn = who => ({ who, model: choiceOf(who).model || overview.options[who].model, effort: choiceOf(who).effort || usualEffort(who) });
 
-// Who sits at the table: one of each provider, or two of the same.
-function pairPicker(chosen) {
-  const shared = letterOf(chosen[0]) && el("p", {}, "Two independent agents on one subscription. They share its limits.");
-  return el("div", { class: "pairs" }, el("div", { role: "radiogroup", "aria-label": "Assistants" }, ...overview.pairs.map(pair => {
-    const label = letterOf(pair[0]) ? NAMES[kindOf(pair[0])] + " × 2" : pair.map(who => NAMES[who]).join(" + ");
-    return el("button", { type: "button", role: "radio", "aria-checked": String(pair.join() === chosen.join()), onclick: () => chooseSeats(pair) },
-      el("span", {}, ...pair.map(who => face(who))), el("strong", {}, label));
-  })), shared || null);
+// The catalogue is for discovery. Only the exact seat IDs advertised by this
+// server can be sent, even when the picker shows GPT first or lists a pair twice.
+const pairNames = { gpt:"GPT", claude:"Claude", gemini:"Gemini", grok:"Grok", qwen:"Qwen", deepseek:"DeepSeek" };
+const providers = Object.keys(pairNames);
+const pairKey = seats => seats.map(kindOf).sort().join("+");
+const pairLabel = (a,b) => a === b ? pairNames[a] + " × 2" : pairNames[a] + " + " + pairNames[b];
+const pairCount = providers.length * (providers.length + 1) / 2;
+
+function pairing(a, b, chosen, pick) {
+  if (b === "gpt") [a,b] = [b,a];
+  const key = pairKey([a,b]), seats = overview.pairs.find(p => pairKey(p) === key);
+  let reason = "";
+  if (!seats) {
+    if ([a,b].some(x => !["gpt","claude","gemini"].includes(x))) reason = "Not integrated";
+    else if (a !== b && a !== "gpt") reason = "Separate modes";
+    else reason = pairNames[b] + " mode";
+  }
+  return el("button", { type:"button", class:"pair", disabled:!seats, "data-pair":key,
+    "aria-pressed":String(key === pairKey(chosen)), onclick:() => { if (seats) pick(seats); } },
+    el("span", {}, face(a), face(a === b ? b + "-b" : b)), el("strong", {}, pairLabel(a,b)),
+    reason ? el("small", {}, reason) : null);
 }
+
+function pairPicker(chosen, setup = false) {
+  const box = el("div", { class:"pairs" });
+  const title = "All " + pairCount + " pairings";
+  const tabs = el("div", { class:"pair-tabs", role:"group", "aria-label":"Show pairings by assistant" });
+  const grid = el("div", { class:"pair-grid", role:"group" });
+  const hint = el("p", { class:"pair-hint" });
+  const current = chosen.map(kindOf);
+  const otherMode = KINDS.includes("gemini") ? "Claude" : "Gemini";
+  const modeHelp = otherMode === "Gemini" ? "Gemini mode requires a separate launch and an API key." : "Restart in Claude mode to use Claude Code.";
+  function filter(kind) {
+    for (const button of tabs.children) button.setAttribute("aria-pressed", String(kind === button.dataset.kind));
+    grid.setAttribute("aria-label", "Pairings with " + pairNames[kind]);
+    grid.replaceChildren(...providers.map(b => pairing(kind, b, chosen, chooseSeats)));
+    const notes = [];
+    if (!current.includes(kind)) notes.push("Selected · " + pairLabel(current[1],current[0]));
+    if (kind === "gpt" || pairNames[kind] === otherMode) notes.push(modeHelp);
+    if (current[0] === current[1]) notes.push("Two independent sessions share the same usage limits.");
+    hint.textContent = notes.join(" ");
+  }
+  for (const kind of providers) tabs.append(el("button", {type:"button", "data-kind":kind, onclick:()=>filter(kind)},
+    face(kind), pairNames[kind]));
+  const all = el("button", { type:"button", class:"all-pairs", "aria-haspopup":"dialog", onclick:() => {
+    showPage(title);
+    const doubles = [], mixed = [];
+    for (const [i,a] of providers.entries()) for (const b of providers.slice(i)) {
+      (a === b ? doubles : mixed).push(pairing(a,b,chosen, pair => {
+        journal.close();
+        chooseSeats(pair);
+      }));
+    }
+    for (const [label,items] of [["Same provider",doubles],["Different providers",mixed]]) {
+      pages.append(el("h3", {class:"pair-group"}, label, el("small", {}, items.length)),
+        el("div", { class:"pair-grid", role:"group", "aria-label":label }, ...items));
+    }
+    pages.append(el("p", {class:"hint"}, modeHelp + " Claude and Gemini use separate launch modes."));
+  } }, title, icon("right"));
+  box.append(el("div", {class:"pair-title"}, el("h4", {}, (setup ? "1. " : "") + "Choose your assistants"), all), tabs, grid, hint);
+  filter(current.includes("gpt") ? "gpt" : current[0]);
+  return box;
+}
+
+let changingSeats = false;
 async function chooseSeats(pair) {
+  if (changingSeats) return;
   if (pair.join() === (room ? everyone : overview.seats).join()) return drawEmpty();
+  changingSeats = true;
   try {
     await api("/api/seats", { seats: pair, thread: room?.id });
     overview.seats = pair;
@@ -906,12 +972,17 @@ async function chooseSeats(pair) {
     drawAgents();
     refreshVisibleLimits();
   } catch (error) { toast(error.message); }
+  finally { changingSeats = false; }
 }
 
+function showEmpty(on) {
+  $("empty").hidden = !on;
+  $("scroll").classList.toggle("bare",on); // Then it stands in the middle of the screen.
+  return on;
+}
 function drawEmpty() {
   const box = $("empty");
-  box.hidden = !!room?.messages.some(m => !m.hand);
-  if (box.hidden) return;
+  if (!showEmpty(!room?.messages.some(m => !m.hand))) return;
   if (room) {
     box.replaceChildren(art(), el("h3", {}, "Start the conversation"),
       el("p", {}, book.active() ? "Ask about the text, or select words in it to comment." : "Type / for commands or @ to choose who answers."),
@@ -919,7 +990,7 @@ function drawEmpty() {
   } else if (overview.projects.length) box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"));
   else if (!box.querySelector(".connect")) // A path being typed stays.
     box.replaceChildren(art(), el("h3", {}, "Set up Roundtable"),
-      el("section", { class: "setup" }, el("h4", {}, "1. Connect the assistants"), el("div", { class: "pair-spot" }), el("div", { class: "seat-rows" })),
+      el("section", { class: "setup" }, el("div", { class: "pair-spot" }), el("div", { class: "seat-rows" })),
       el("section", { class: "setup" }, el("h4", {}, "2. Choose a project folder"),
         el("p", { class: "readers" }), connectForm()));
   drawSetup();
@@ -930,7 +1001,7 @@ function changeSeats() {
   const button = el("button", { type: "button", class: "swap", onclick: () => {
     const picker = pairPicker(everyone);
     button.parentElement.replaceWith(picker);
-    if (matchMedia("(hover: hover)").matches) picker.querySelector("[aria-checked=true]")?.focus({ preventScroll: true });
+    if (matchMedia("(hover: hover)").matches) picker.querySelector(".pair[aria-pressed=true]")?.focus({ preventScroll: true });
   } }, el("span", { class: "face", "aria-hidden": "true" }, icon("swap")), "Change assistants");
   return button;
 }
@@ -939,8 +1010,16 @@ function changeSeats() {
 function drawSetup() {
   const box = $("empty"), rows = box.querySelector(".seat-rows");
   if (!rows) return;
-  if (overview.pairs?.length > 1) box.querySelector(".pair-spot").replaceChildren(pairPicker(overview.seats));
-  box.querySelector(".readers").textContent = everyone.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged.";
+  const spot = box.querySelector(".pair-spot"), selection = overview.seats?.join();
+  // Login checks refresh independently. Keep the user's current filter and focus.
+  if (overview.pairs?.length > 1 && spot.dataset.seats !== selection) {
+    spot.dataset.seats = selection;
+    spot.replaceChildren(pairPicker(overview.seats, true));
+  }
+  const names = everyone[1] === "gpt" ? [...everyone].reverse() : everyone;
+  box.querySelector(".readers").textContent = names.some(who => kindOf(who) === "gemini") ?
+    "Gemini reads shared text only. Your files stay unchanged." :
+    names.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged.";
   rows.replaceChildren(...agentRows.filter(item => seated(item.key)).map(item => {
     const { key, button } = item, state = overview.agents[key], busy = button.ariaBusy === "true" || !state;
     const [why, command] = (state?.note || "").split("In WSL, run: ");
@@ -1107,7 +1186,7 @@ function reviewBar(by, chat, middle, ...main) {
 const cardIcon = kind => el("span", { class: "card-icon" }, icon(kind));
 const joined = facts => facts.filter(Boolean).flatMap((fact, i) => i ? [" · ", fact] : [fact]);
 const cardTitle = (title, facts) => el("span", { class: "card-what" }, el("strong", { title }, title), el("small", {}, ...joined(facts)));
-const closing = (m, text = m.text) => [workSteps(m), text ? copyButton(text) : null, replyButton(m), chatStamp(m.ts)];
+const closing = (m, text = m.text) => [text ? copyButton(text) : null, replyButton(m), chatStamp(m.ts)];
 // In the column of the answers, without a speaker.
 const plain = (...nodes) => el("article", { class: "msg outcome" }, el("div", { class: "stack" }, ...nodes));
 
@@ -1127,7 +1206,7 @@ function record(kind, title, facts, m, ...details) {
   const answers = !m.task_id && !m.change;
   return plain(el("details", { class: "record " + kind + "-card" },
     el("summary", { class: "settled" }, cardIcon(kind), cardTitle(title,[...facts,chatStamp(m.ts)]), icon("down")),
-    el("div", { class: "record-body" }, ...details, answers ? el("div", { class: "foot" }, workSteps(m), replyButton(m)) : null)));
+    el("div", { class: "record-body" }, ...details, answers ? el("div", { class: "foot" }, isAgent(m.who) ? face(m.who,true) : null, replyButton(m)) : null, answers && isAgent(m.who) ? behind(m) : null)));
 }
 
 const draftName = m => m?.matter ? "Draft " + m.matter.n : null;
@@ -1342,7 +1421,7 @@ function decisionMessage(m) {
   const card = m.question ? questionCard(m) : summary ? summaryCard(m) : planChoice(m), waits = !summary && !room.deferred?.includes(m.id);
   card.classList.add("decision");
   card.classList.toggle("optional",!waits);
-  return bubble(m.who,[speakerTag(m)],[card],closing(m,m.question ? [m.text,m.question.question,m.question.options.map(o => "- " + o).join("\n")].filter(Boolean).join("\n\n") : m.text));
+  return bubble(m.who,null,[card],closing(m,m.question ? [m.text,m.question.question,m.question.options.map(o => "- " + o).join("\n")].filter(Boolean).join("\n\n") : m.text),behind(m));
 }
 
 /* Plans, consensus and reports of the project. The server says what belongs together. */
@@ -1792,38 +1871,34 @@ function speakerTag(m) {
 function face(who, interactive = false) {
   const logo = $("logo-" + kindOf(who))?.content, letter = letterOf(who);
   const settings = interactive && isAgent(who);
-  const label = NAMES[who] + " · Show the model";
+  const label = NAMES[who] + " · Details";
   return el(settings ? "button" : "span", { class: "face " + who, ...(settings ?
-    { type:"button", "aria-label":label, title:label, onclick:e => sign(e.currentTarget.closest(".msg")) } :
+    { type:"button", "aria-label":label, title:label, "aria-expanded":"false", onclick:e => lookBehind(e.currentTarget.closest(".msg")) } :
     { "aria-hidden":"true" }) },
     who === "user" ? userMark(NAMES.user) :
     logo && logo.querySelector("path").getAttribute("d") ? logo.cloneNode(true) : initial(NAMES[who]),
     letter ? el("i", { class: "letter" }, letter) : null);
 }
 
-// The logo below an answer tells which model wrote it, in the place of the time. Another tap takes that back.
-function sign(card) {
-  const foot = card.querySelector(".foot"), name = foot.querySelector(".speaker");
-  if (name) name.remove();
-  else foot.querySelector(".chat-time, .elapsed")?.after(card.querySelector(".meta .speaker").cloneNode(true));
-  card.classList.toggle("signed",!name);
+/* The logo of an answer opens what stands behind it, below the closing row: the model that wrote it and its working steps,
+   if there were any. The logo is the only switch, so the summary stays hidden. */
+const stepLine = step => el("li", {}, step);
+const behind = m => el("details", { class: "steps", ontoggle: e =>
+  e.target.closest(".msg")?.querySelector("button.face").setAttribute("aria-expanded",String(e.target.open)) },
+  el("summary", { hidden: true }), speakerTag(m), el("ol", {}, ...(m.steps || []).map(stepLine)));
+function lookBehind(card) {
+  const box = card.querySelector("details.steps");
+  box.open = !box.open;
+  if (box.open) box.scrollIntoView({ block: "nearest" });
 }
 
-/* Only the user's words stand in a bubble. An answer has the full width and closes with the row `.foot`: its logo, steps, copy,
-   reply and the time at the left, the way into the text at the right. */
-function bubble(who, meta, content, foot) {
+/* Only the user's words stand in a bubble. An answer has the full width and closes with the row `.foot`: its logo, copy, reply
+   and the time at the left, the way into the text at the right. */
+function bubble(who, label, content, foot, more = null) {
   const mine = who === "user";
   return el("article", { class: "msg " + (mine ? "me" : who) }, mine ? null : face(who,true),
-    el("div", { class: "stack" }, mine ? null : el("div", { class: "meta" }, ...meta), ...content,
-      el("div", { class: "foot" }, ...foot)));
-}
-
-// The working steps open below the closing row of an answer, where an arrow stands for them.
-function workSteps(message) {
-  if (!message.steps?.length) return null;
-  const label = count(message.steps.length, "step");
-  return el("details", { class: "steps" }, el("summary", { title: label, "aria-label": label }, icon("right")),
-    el("ol", {}, ...message.steps.map(s => el("li", {}, s))));
+    el("div", { class: "stack" }, mine ? null : el("div", { class: "meta" }, label), ...content,
+      el("div", { class: "foot" }, ...foot), more));
 }
 
 function copyButton(text) {
@@ -1904,13 +1979,13 @@ function turnCard(message) {
   const earlier = message.earlier_question;
   const single = message.answers?.length === 1; // One comment needs no number.
   const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
-  const failed = message.status === "error", steps = workSteps(message);
-  const card = bubble(message.who, [speakerTag(message), message.book || message.writing || debates.has(message.id) ? null : label],
+  const failed = message.status === "error";
+  const card = bubble(message.who, message.book || message.writing || debates.has(message.id) ? null : label,
     [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : markdown(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
-    [steps, text && !failed ? copyButton(text) : null, failed ? null : replyButton(message),
-      chatStamp(message.ts,label), state && el("span",{class:"bad"},state)]);
+    [text && !failed ? copyButton(text) : null, failed ? null : replyButton(message),
+      chatStamp(message.ts,label), state && el("span",{class:"bad"},state)], behind(message));
   const foot = card.querySelector(".foot");
   let settled = false;
   if (failed) card.classList.add("error");
@@ -1933,10 +2008,9 @@ function liveCard(agent, state) {
   const body = el("div", { class: "bubble" });
   const now = el("p", { class: "now" });
   const time = el("span", { class: "elapsed" });
-  liveNodes[agent] = { body, now, time, text: null };
   const label = state.stage === "rewrite" || state.paired ? "" : labelOf(state);
-  const card = bubble(agent, [speakerTag({ who: agent, ...state }), label ? el("span", {}, label) : null],
-    [body], [time, now]);
+  const more = behind({ who: agent, ...state }), card = bubble(agent, label || null, [body], [time, now], more);
+  liveNodes[agent] = { body, now, time, list: more.lastChild, text: null };
   card.dataset.live = agent;
   fillLive(agent, state);
   return card;
@@ -1951,6 +2025,7 @@ function fillLive(agent, state) {
     nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "sr" }, "Typing"));
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
+  nodes.list.append(...state.steps.slice(nodes.list.childElementCount).map(stepLine));
   nodes.time.textContent = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
 }
 
@@ -2115,6 +2190,8 @@ function appendMessage(message) {
   }
   const card = messageNode(message);
   if (!card) return;
+  const written = $("log").querySelector('[data-live="' + message.who + '"]');
+  if (written) keepOpen(written, card);
   // Late notes stay above replies that are still being written.
   const waiting = [...$("log").querySelectorAll(":scope > *, :scope > .debate > *")].find(node => node.dataset.live ||
     (node.matches(".round") && !node.querySelector(".msg:not([data-live])")));
@@ -2126,15 +2203,17 @@ function appendMessage(message) {
 }
 
 function drawLive() {
-  const log = $("log");
-  log.querySelectorAll("[data-live]").forEach(node => node.remove());
+  const log = $("log"), before = [...log.querySelectorAll("[data-live]")];
+  before.forEach(node => node.remove());
   liveNodes = {};
   findDebates();
   const speaking = Object.entries(room.live);
   for (const [agent, state] of speaking) {
     // A plan review also uses the critique stage, but has a single speaker.
     state.paired = inDebate(state) && (speaking.length > 1 || !!findRound(roundKey(state),debateNode(turnStart)));
-    placeCard(liveCard(agent, state), {...state, who:agent});
+    const card = liveCard(agent, state), last = before.find(node => node.dataset.live === agent);
+    if (last) keepOpen(last, card);
+    placeCard(card, {...state, who:agent});
   }
   for (const part of log.querySelectorAll(".round, .debate")) if (!part.querySelector(".msg")) part.remove();
   follow();

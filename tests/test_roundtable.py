@@ -2203,7 +2203,8 @@ class Flow(Base):
 
     def test_two_independent_agents_of_one_provider(self):
         pair, old = ["gpt-a", "gpt-b"], self.app.new_room(str(self.p))
-        for wrong in (["gpt", "gpt"], ["gpt-a", "claude"], ["claude", "gpt-b"], "gpt", None, [["gpt-a"], "gpt-b"]):
+        for wrong in (["gpt", "gpt"], ["gpt-a", "claude"], ["claude", "gpt-b"], ["grok", "gpt"],
+                      ["gemini", "gpt"], ["qwen-a", "qwen-b"], "gpt", None, [["gpt-a"], "gpt-b"]):
             with self.assertRaises(r.UserError):
                 self.app.choose_seats(wrong, self.room)
         self.room.choose("gpt", "", "high")
@@ -3430,6 +3431,23 @@ class Models(Base):
 
 
 class Profile(Base):
+    def test_no_style_rule_makes_the_browser_search_the_whole_manuscript(self):
+        # `:has()` in front of `*` looks harmless. Chrome then goes through every element whenever anything shows or hides.
+        # A class of the whole page in front of `*` or `:not()` does the same whenever the class changes.
+        layout = re.compile(r"\.(?:apart|text-only|chat-low|discuss|has-text|book-view|sliding|skim|rising|sinking|parting|side-closed|side-moving)\b")
+        def costly(css):
+            found = []
+            for head in re.findall(r"([^{};]+)\{", re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+                bare, plain = head, None
+                while bare != plain:
+                    bare, plain = re.sub(r"\([^()]*\)", "", bare), bare
+                if (":has(" in head or layout.search(head)) and re.search(r"[\s>~+](?:\*|:not)\s*(?:,|$)", bare):
+                    found.append(head.strip())
+            return found
+        self.assertEqual([".a:where(:has(> .b)) > *", ".apart .c > :not(i)"],
+                         costly(".a:where(:has(> .b)) > * { width: 100%; } .apart .c > :not(i) { width: 1px; } .c:has(> *) { width: 1px; } .c > * { width: 1px; }"))
+        self.assertEqual([], costly((r.WEB / "style.css").read_text(encoding="utf-8")))
+
     def test_nickname_stays_out_of_model_prompts_and_assets(self):
         self.assertEqual("Me", self.app.overview()["nickname"])
         self.app.set_profile("  Violet  ")
@@ -3550,18 +3568,20 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
             self.assertIn('let currentMode = "ask"', js)
             menu = js.split("const commands = {", 1)[1].split("};", 1)[0]
             self.assertEqual(["plan", "debate", "revise", "read"], re.findall(r"(\w+): \[", menu))
-            for name in (key, "gpt"):
-                self.assertIn('id="logo-' + name + '"', page)
-                self.assertIn(r.LOGOS[name], page)
+            for name in ("gpt", "claude", "gemini", "grok", "qwen", "deepseek"):
+                self.assertEqual(html.count('id="logo-' + name + '"'), 1)
+                if name in r.LOGOS:
+                    self.assertIn(r.LOGOS[name], html)
             self.assertIn('KINDS = ["%s","gpt"]' % key, page)
             self.assertIn('%s: "%s"' % (key, r.NAMES[key]), page)
             if key == "gemini":
-                self.assertNotIn("Claude", page)
+                self.assertNotIn("claude", self.app.kinds)
                 self.assertNotIn('name="worker"', page)
 
     def test_single_icon_uses_same_art_in_both_themes(self):
         with tempfile.TemporaryDirectory() as folder:
             web = Path(folder)
+            shutil.copytree(r.WEB / "providers", web / "providers")
             for filename in ("app.js", "reader.js", "comments.js", "math.js", "katex-0.16.47.min.js", "katex-LICENSE.txt",
                              "XCharter-Math.woff2", "XCharter-Math-LICENSE.txt",
                              "style.css", "index.html", "apple-touch-icon.png"):

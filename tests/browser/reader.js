@@ -447,6 +447,22 @@ check($("who").classList.contains(PARTNER) && $("scroll").clientHeight>100,"read
 checkCompactEntry();
 check(barsInPlace(),"the header moved when opening the chat");
 check(["composer","book-shade"].every(id=>!parseFloat(getComputedStyle($(id)).borderTopWidth)),"line above the message box");
+if(!narrow.matches && !reduced){
+  // Beside the sidebar every part goes straight from its old place to its new one, also when the sidebar turns around on the way.
+  matchMedia=watch;
+  const parts=()=>[...(stacked ? [] : [doc]),$("book-pages"),$("book-index"),$("book-menu"),$("log"),$("title"),input.closest(".entry"),$("who"),$("send")].map(n=>n.getBoundingClientRect().left);
+  const hold=p=>sideMove.forEach(m=>{ m.pause(); m.currentTime=p*m.effect.getTiming().duration; }), near=(a,b)=>a.every((x,i)=>Math.abs(x-b[i])<1.5);
+  const old=parts(); showSide(false); check(sideMove.length>5,"the page does not slide"); hold(0);
+  check(near(parts(),old),"parts jumped at the start "+JSON.stringify([old,parts()]));
+  hold(.3); const some=parts(), panes=[doc,$("scroll")].map(n=>[n.scrollLeft,n.scrollWidth-n.clientWidth]);
+  check(panes.every(([x])=>!x),"a pane scrolls sideways on the way "+JSON.stringify(panes));
+  showSide(true); hold(0); check(near(parts(),some),"parts jumped when turning around "+JSON.stringify([some,parts()]));
+  hold(1); check(near(parts(),old),"parts did not come back"); sideMove[0].finish(); await until(()=>!sideMove.length,"the movement did not end");
+  showSide(false); hold(.3); const way=parts(); sideMove[0].finish(); await until(()=>!sideMove.length && !$("app").matches(".side-moving"),"the movement did not end");
+  const now=parts(); check(way.every((x,i)=>x<=Math.max(old[i],now[i])+1.5 && x>=Math.min(old[i],now[i])-1.5),"parts went too far "+JSON.stringify([old,way,now]));
+  check(old.some((x,i)=>Math.abs(x-now[i])>50),"nothing moved"); showSide(true); sideMove[0].finish(); await until(()=>!sideMove.length,"the movement did not end");
+  matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
+}
 if(narrow.matches){ // The projects list covers the whole height, also over a chat that lies on the manuscript.
   const side=$("side"), chatRoom=doc.closest(".room"), mode=chatRoom.className;
   $("menu").click();
@@ -528,7 +544,7 @@ for(const who of ["user","gpt",PARTNER]){
   check(who==="user" ? !row.querySelector(".chat-time") : row.querySelector(".chat-time").textContent.match(/^[0-9]+ [A-Za-z]+ \d\d:\d\d$/),"old message missing date or time");
   if(who!=="user"){
     row.querySelector(".face").click();
-    check(row.querySelector(".foot > .speaker").offsetWidth && modelPanel.hidden,"the logo does not name the model");
+    check(row.querySelector(".steps .speaker").offsetWidth && !row.querySelector(".steps ol").offsetHeight && modelPanel.hidden,"the logo does not name the model");
   }
   row.remove();
 }

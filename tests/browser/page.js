@@ -18,11 +18,11 @@ check(toggle.matches("button[aria-controls=side-content][aria-label]") && toggle
   $("app").querySelectorAll(".table-art").length===1 && $("empty").contains($("app").querySelector(".table-art")),"the ring belongs in the middle, once");
 async function checkIcons(){
   const icons=[...$("agents").querySelectorAll("button")];
-  const [partner,gpt]=icons;
+  const [gpt,partner]=icons;
   const ready=()=>icons.every(b=>b.ariaDisabled==="false");
   check(icons.length===2 && !$("agents").textContent.includes("Check again"),"expected only model icons");
   await until(ready,"initial status check");
-  for(const [i,key] of [PARTNER,"gpt"].entries()){
+  for(const [i,key] of ["gpt",PARTNER].entries()){
     const button=icons[i];
     button.scrollIntoView({block:"nearest"});
     const box=button.getBoundingClientRect(),size=!narrow.matches && matchMedia("(hover: hover)").matches ? 28 : 44;
@@ -276,8 +276,8 @@ check(speakerName({who:"gpt",model:"gpt-6.2-sol",effort:"high"})==="Sol 6.2 · h
 const message=m=>receive({type:"message",message:m});
 room.candidate={message:"draft",state:"reviewed"};
 message(plan);
-const draft=$("message-draft"), steps=draft.querySelector(".foot .steps");
-check(byline(draft)==="Astra 6.3 · medium" && steps.querySelector("summary").title==="1 step" && draft.querySelector(".foot .copy") && draft.querySelector(".foot .chat-time"),"draft byline and closing row");
+const draft=$("message-draft"), steps=draft.querySelector(".steps");
+check(byline(draft)==="Astra 6.3 · medium" && steps.querySelectorAll("li").length===1 && !steps.offsetHeight && draft.querySelector(".foot .copy") && draft.querySelector(".foot .chat-time"),"draft byline and closing row");
 const y=$("composer").getBoundingClientRect().bottom;
 check(draft.querySelector(".card.plan-card.decision:not(.optional)") && draft.querySelector(".plan-text").hidden &&
       draft.querySelector(".excerpt").textContent==="Long" && draft.querySelector(".card-what small").textContent===NAMES[PARTNER]+" agrees","initial plan disclosure "+draft.querySelector("header").textContent);
@@ -359,16 +359,22 @@ check(aligned(stream.body.getBoundingClientRect().right,$("log").getBoundingClie
 }
 check(getComputedStyle(stream.now.closest(".msg").querySelector(":scope > .face")).animationName==="working"===!reduced,"the logo below should breathe while an answer runs");
 check(byline($("log").querySelector('[data-live="gpt"]'))==="Astra 6.3 · xhigh","stream byline");
+const running=()=>$("log").querySelector('[data-live="'+PARTNER+'"]'), told=()=>running().querySelector(".steps");
+running().querySelector(".face").click(); // The logo opens the steps so far, and later ones join them.
+receive({type:"live",agent:PARTNER,step:"Searching"});
+await until(()=>told().offsetHeight && [...told().querySelectorAll("li")].map(n=>n.textContent).join()==="Reading,Searching","steps of a running answer "+told().textContent);
 receive({type:"live",agent:PARTNER,model:"new-model"});
-check(byline($("log").querySelector('[data-live="'+PARTNER+'"]'))==="new-model · xhigh","reported model change");
+check(byline($("log").querySelector('[data-live="'+PARTNER+'"]'))==="new-model · xhigh" && told().open && told().querySelectorAll("li").length===2,"reported model change");
 receive({type:"live",agent:"gpt",delta:"Streaming"});
 await until(()=>liveNodes.gpt.body.textContent==="Streaming","delta");
 for (const stage of ["independent","critique","summary"]) {
   receive({type:"live",all:{gpt:{...agent,stage,text:'Analysis\n```roundtable-decision\n{"question":"Unfinished'}}});
   check(liveNodes.gpt.body.textContent==="Analysis","live choice leaked during "+stage);
 }
+liveNodes.gpt.list.closest(".msg").querySelector(".face").click();
 message({...plan,id:"new",stage:"answer",text:"Final"});
 receive({type:"live",all:{}});
+check($("message-new").querySelector(".steps").open && !$("log").querySelector("[data-live]"),"the steps closed when the answer was done");
 receive({type:"busy",busy:null});
 check(draft===$("message-draft") && steps.open && !draft.querySelector(".approve").disabled,"history changed");
 check(aligned($("composer").getBoundingClientRect().bottom,y),"composer shifted "+
@@ -488,7 +494,7 @@ click(report,"Show less");
 const column=$("log").getBoundingClientRect();
 for(const who of ["user","gpt",PARTNER]){
   const mine=who==="user";
-  const row=messageNode({id:"edges-"+who,who,text:wideText,ts:plan.ts,stage:"answer",status:"ok"});
+  const row=messageNode({id:"edges-"+who,who,text:wideText,ts:plan.ts,stage:"answer",status:"ok",...!mine && {steps:["Read a.py","Run b"]}});
   $("log").append(row);
   const avatar=row.querySelector(".face")?.getBoundingClientRect();
   const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect(), foot=row.querySelector(".foot");
@@ -499,7 +505,7 @@ for(const who of ["user","gpt",PARTNER]){
     check(parts.map(n=>n.className).join()==="copy,reply,chat-time" && at.every((b,i)=>b.width && b.top>=full.bottom-6 && aligned(b.top,at[0].top) && (!i || b.left>=at[i-1].right-0.1)) &&
       glyph.left-avatar.right>8 && glyph.left-avatar.right<20 && !row.querySelector(".meta .reply,.meta .chat-time") && foot.scrollWidth<=foot.clientWidth+1,"closing row "+who+" "+JSON.stringify(at));
   }
-  // The user keeps a bubble. The closing row of an answer starts with the logo, and a tap on it names the model.
+  // The user keeps a bubble. The closing row of an answer starts with the logo, and a tap on it opens the model and the steps below.
   if(mine) {
     check(!avatar && !row.querySelector(".meta") && aligned(full.right,column.right) && full.width<=column.width*.86+1 && full.width>column.width*.8 &&
       getComputedStyle(bubble).paddingInlineStart===(narrow.matches ? "15px" : handsOn ? "20px" : "16px"),"the user's bubble");
@@ -509,14 +515,19 @@ for(const who of ["user","gpt",PARTNER]){
   else{
     check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
       getComputedStyle(bubble).backgroundColor==="rgba(0, 0, 0, 0)","answer width "+who);
-    const copy=foot.querySelector(".copy").getBoundingClientRect(), stamp=foot.querySelector(".chat-time"), name=()=>foot.querySelector(".speaker");
+    const copy=foot.querySelector(".copy").getBoundingClientRect(), more=row.querySelector(".steps"), logo=row.querySelector(".face");
     check(aligned(avatar.left,column.left) && avatar.width===logoSize && Math.abs(avatar.top+avatar.height/2-copy.top-copy.height/2)<2 && avatar.top>=full.bottom-6 && !row.querySelector(".meta").offsetHeight &&
       aligned(row.getBoundingClientRect().top,full.top) && ["::before","::after"].every(end=>getComputedStyle(row,end).content==="none"),"the logo does not open the closing row "+who);
     row.scrollIntoView({block:"center"});
     const at=row.querySelector(".face svg").getBoundingClientRect(), press=(x,y)=>document.elementFromPoint(at.left+at.width/2+x,at.top+at.height/2+y)?.closest(".face,.copy");
     check([[0,0],[0,-18],[0,18],[12,0]].every(p=>press(...p)?.matches(".face")) && press(at.width/2+17,0).matches(".copy"),"the logo is hard to tap "+who);
-    row.querySelector(".face").click(); check(name().offsetWidth && name().textContent===row.querySelector(".meta .speaker").textContent && !stamp.offsetWidth && foot.scrollWidth<=foot.clientWidth+1 && $("model-panel").hidden,"the logo does not name the model "+who);
-    row.querySelector(".face").click(); check(!name() && stamp.offsetWidth,"the name does not go away again");
+    const high=row.offsetHeight, kept=foot.getBoundingClientRect().height;
+    check(!more.offsetHeight && logo.getAttribute("aria-expanded")==="false","details open from the start "+who);
+    logo.click(); await tick(); const open=more.getBoundingClientRect();
+    check(open.height && more.textContent===NAMES[who]+"Read a.pyRun b" && aligned(open.left,column.left) && open.right<=column.right+1 && open.top>=foot.getBoundingClientRect().bottom-5 && open.top<=foot.getBoundingClientRect().bottom+8 &&
+      foot.querySelector(".chat-time").offsetWidth && foot.getBoundingClientRect().height===kept && open.bottom<=$("scroll").getBoundingClientRect().bottom+1 && logo.getAttribute("aria-expanded")==="true" && $("model-panel").hidden,
+      "the logo does not open the model and the steps "+who+" "+more.textContent+JSON.stringify([open,foot.getBoundingClientRect(),column]));
+    logo.click(); await tick(); check(!more.offsetHeight && row.offsetHeight===high && logo.getAttribute("aria-expanded")==="false","the details do not go away again");
   }
   if(!handsOn && !narrow.matches) check(getComputedStyle(document.querySelector(".msg .body")).fontSize==="14px","chat text on a computer");
   row.remove();
@@ -640,7 +651,28 @@ for(const n of [50,74,200,300]){
   api=async(path,body)=>{ if(body) sent.push([path,body.path]); if(body?.path==="/no") throw new Error("Folder not found"); return body ? {path:body.path} : overview; }; newThread=async path=>{ opened.push(path); };
   const command="claude auth login --claudeai"; overview.agents={...overview.agents,[PARTNER]:{online:false,note:"In WSL, run: "+command,warn:""},gpt:{online:true,note:"Signed in",warn:""}};
   drawEmpty(); const seats=()=>[...box.querySelectorAll(".seat-row")], wrote=copyChecked; let copied;
-  check(seats().length===2 && seats()[0].querySelector("code").textContent===command && seats()[0].textContent.includes("Not signed in.") && seats()[1].textContent===NAMES.gpt+"Connected" && seats().every(n=>n.scrollWidth<=n.clientWidth+1),"the assistants to connect "+seats().map(n=>n.textContent).join(" | "));
+  check(seats().length===2 && seats()[1].querySelector("code").textContent===command && seats()[1].textContent.includes("Not signed in.") && seats()[0].textContent===NAMES.gpt+"Connected" && seats().every(n=>n.scrollWidth<=n.clientWidth+1),"the assistants to connect "+seats().map(n=>n.textContent).join(" | "));
+  const tabs=[...box.querySelectorAll(".pair-tabs button")], tiles=()=>[...box.querySelectorAll(".pair")], pairs=new Set();
+  check(tabs.map(t=>t.dataset.kind).join()==="gpt,claude,gemini,grok,qwen,deepseek" && tabs[0].ariaPressed==="true","GPT should lead the provider list");
+  for (const tab of tabs) {
+    tab.click(); drawAgents();
+    check(tab.isConnected && tab.ariaPressed==="true" && tiles().length===6,"refresh dropped a pairing filter");
+    for (const tile of tiles()) {
+      const key=tile.dataset.pair, available=overview.pairs.some(p=>p.map(kindOf).sort().join("+")===key);
+      pairs.add(key);
+      check(key.split("+").includes(tab.dataset.kind) && tile.disabled===!available && tile.querySelectorAll("svg").length===2 && tile.scrollWidth<=tile.clientWidth+1,"invalid pairing "+key);
+      if (!available) {
+        check(tile.querySelector("small")?.textContent && (!/grok|qwen|deepseek/.test(key) || tile.textContent.includes("Not integrated")),"missing availability label "+key);
+        tile.click();
+      }
+    }
+  }
+  check(!sent.length && pairs.size===21,"browsing changed the active pair");
+  box.querySelector(".all-pairs").click();
+  const all=[...pages.querySelectorAll(".pair")];
+  check(journal.open && all.length===21 && new Set(all.map(b=>b.dataset.pair)).size===21 && all.every(b=>pairs.has(b.dataset.pair)) &&
+    all.filter(b=>!b.disabled).length===3 && all[0].textContent.includes("GPT × 2") && pages.scrollWidth<=pages.clientWidth+1,"all pairings");
+  journal.close(); tabs[0].click();
   copyChecked=async(value,done)=>{ copied=await value; done(); }; box.querySelector(".command button").click(); await until(()=>copied===command,"the command was not copied"); copyChecked=wrote;
   overview.agents[PARTNER]={online:true,note:"Signed in",warn:""}; drawAgents(); check(seats().every(n=>n.querySelector(".ok") && !n.querySelector("button")),"a connected assistant still asks for something");
   const form=box.querySelector(".connect"), rows=[...form.querySelectorAll(".folder")], field=form.querySelector("input");
@@ -656,11 +688,11 @@ for(const n of [50,74,200,300]){
   const was={room,api,asked}, sent=[], agents=overview.seats;
   room={...room,messages:[],busy:"",choices:{}}; $("log").hidden=true; drawEmpty(); drawComposer();
   api=async(path,body)=>{ sent.push([path,body]); return {}; };
-  const swap=()=>$("empty").querySelector(".swap"), options=()=>[...$("empty").querySelectorAll(".pairs button")];
+  const swap=()=>$("empty").querySelector(".swap"), options=()=>[...$("empty").querySelectorAll(".pairs .pair")];
   check(swap().offsetHeight>=40,"no way to change the assistants"); swap().click();
-  check(options().length===3 && options().filter(n=>n.ariaChecked==="true" || n.getAttribute("aria-checked")==="true").length===1 && options().every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1 && n.querySelectorAll(".face svg").length===2) &&
-    options()[1].textContent.endsWith("GPT × 2") && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"the choices of two assistants "+options().map(n=>n.textContent));
-  options()[1].click(); await until(()=>sent.length && $("empty").querySelector(".seats"),"the choice was not sent");
+  check(options().length===6 && options().filter(n=>n.ariaPressed==="true").length===1 && options().every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1 && n.querySelectorAll(".face svg").length===2) &&
+    options()[0].textContent.endsWith("GPT × 2") && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"the choices of two assistants "+options().map(n=>n.textContent));
+  options()[0].click(); await until(()=>sent.length && $("empty").querySelector(".seats"),"the choice was not sent");
   check(sent[0][0]==="/api/seats" && sent[0][1].seats.join()==="gpt-a,gpt-b" && sent[0][1].thread===room.id,"the wrong pair was sent "+JSON.stringify(sent[0]));
   receive({type:"seats",seats:["gpt-a","gpt-b"]});
   const lines=[...$("empty").querySelectorAll(".seats .speaker")].map(n=>n.textContent);
@@ -669,7 +701,7 @@ for(const n of [50,74,200,300]){
   $("who").click(); const strip=[...$("who-strip").children], colors=strip.map(n=>getComputedStyle(n.querySelector("svg:last-of-type")).color);
   check(strip.map(n=>n.title).join()==="Both,GPT A,GPT B" && colors[1]!==colors[2] && colors[0]===colors[2],"the two are hard to tell apart "+colors); strip[2].click();
   check(asked==="gpt-b" && $("send").dataset.agent==="gpt-b","the second one was not chosen");
-  check(!agentRows[0].row.checkVisibility() || overview.seats.some(who=>kindOf(who)===PARTNER),"a provider without a seat is still listed");
+  check(!agentRows.find(a=>a.key===PARTNER).row.checkVisibility() || overview.seats.some(who=>kindOf(who)===PARTNER),"a provider without a seat is still listed");
   const cards=["gpt-a","gpt-b"].map(who=>turnCard({id:"twin-"+who,who,model:"g-test",effort:"medium",text:"View",stage:"independent",group:"twins",status:"ok",ts:1700000000}));
   room.messages=["gpt-a","gpt-b"].map(who=>({id:"twin-"+who,who,stage:"independent",group:"twins"})); room.busy="Debate"; findDebates();
   $("log").hidden=false; for(const [i,who] of ["gpt-a","gpt-b"].entries()) placeCard(cards[i],room.messages[i]);

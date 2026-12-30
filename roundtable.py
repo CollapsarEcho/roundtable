@@ -36,6 +36,7 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager, nullcontext
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2899,11 +2900,23 @@ def render_assets(key, provider, font_css=""):
     dark = png("/apple-touch-icon.png", WEB / "apple-touch-icon.png")
     light_path = WEB / "apple-touch-icon-light.png"
     light = png("/icon-light.png", light_path) if light_path.is_file() else dark
+    # The picker also shows providers without an adapter. Include only the path
+    # data from the three local marks, without adding them to the agent registry.
+    marks = LOGOS.copy()
+    for name in ("grok", "qwen", "deepseek"):
+        path = ET.parse(WEB / "providers" / (name + ".svg")).find("{*}path")
+        if path is None or not re.fullmatch(r"[Mm][MmZzLlHhVvCcSsQqTtAa0-9., +\-]+", path.get("d", "")):
+            raise ValueError(f"Invalid provider icon: {name}")
+        marks[name] = path.get("d")
+    templates = "".join(
+        f'<template id="logo-{name}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+        f'<path d="{path}" fill-rule="{"nonzero" if name in LOGOS else "evenodd"}"/></svg></template>\n'
+        for name, path in marks.items())
     # Only trusted registry identifiers are interpolated, never user input or API credentials.
     fields = {"/*__FONTS__*/": font_css, "__MATH_FONT__": math_url,
-              "__partner__": key, "__Partner__": NAMES[key], "__LOGO__": LOGOS.get(key, ""),
+              "__partner__": key, "__Partner__": NAMES[key], "__LOGO_TEMPLATES__": templates,
               "__DARK_ICON__": dark, "__LIGHT_ICON__": light,
-              "__GPT_LOGO__": LOGOS["gpt"], "__PARTNER_COLOR__": "D97757" if key == "claude" else "5285F6",
+              "__PARTNER_COLOR__": "D97757" if key == "claude" else "5285F6",
               "__PARTNER_INK__": "#aa4620" if key == "claude" else "#365dc0",
               "__PARTNER_DARK__": "#ffab7b" if key == "claude" else "#99baff",
               # The second of two agents of the same provider.

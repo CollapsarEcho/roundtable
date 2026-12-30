@@ -14,9 +14,11 @@ Review a LaTeX paper with two AI assistants. Ask Claude to critique a paragraph,
 bash start.sh claude --board "$HOME/.local/share/roundtable-board"
 ```
 
-On the first page, choose who sits at the table: Claude and GPT, or two independent agents of the same model. Two of the same share one subscription and its limits, and each keeps its own session. The page shows whether they are connected, with the command to run if not. Then choose your paper's folder there. Your first chat opens right away. Click **+** beside a project to start another one. While a chat is empty, **Change assistants** picks a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
+On the first page, select an assistant to see its possible partners, or open **All 21 pairings**. In the default mode, choose **GPT + Claude**, **GPT × 2** or **Claude × 2**. Two assistants from the same provider keep independent sessions and share one subscription and its limits. Grok, Qwen and DeepSeek are marked **Not integrated** and cannot be selected.
 
-To pair GPT with Gemini, replace `claude` with `gemini` and enter your Gemini API key when prompted. API charges may apply.
+To use **GPT + Gemini** or **Gemini × 2**, replace `claude` with `gemini` in the launch command and enter your Gemini API key when prompted. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
+
+Check the connection status below the picker and follow any sign-in instructions. Choose your paper's folder to open your first chat. Click **+** beside a project to start another one. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
 
 ## Review a paper
 
