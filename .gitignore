@@ -18,6 +18,11 @@
 !/tests/
 !/web/
 !/languages/
+!/screenshots/
+/screenshots/*
+!/screenshots/start.svg
+!/screenshots/*-desktop.png
+!/screenshots/*-phone.png
 __pycache__/
 *.pyc
 /web/avatar.png

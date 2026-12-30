@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="136" viewBox="0 0 1200 136" role="img" aria-labelledby="title description">
+  <title id="title">Start Roundtable on Linux or WSL2</title>
+  <desc id="description">Extract the ZIP, run bash start.sh in the roundtable folder, then open the private link printed in the terminal.</desc>
+  <rect x="1" y="1" width="1198" height="134" rx="14" fill="#fafbfc" stroke="#d8dee5" stroke-width="2"/>
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M383 58l10 10-10 10m397-20 10 10-10 10" stroke="#9ca3af"/>
+    <path d="M52 45v29m-11-11 11 11 11-11M33 76v10h38V76" stroke="#0670d8"/>
+    <path d="M436 54l14 14-14 14m20 0h19" stroke="#7144cb"/>
+    <rect x="831" y="50" width="43" height="36" rx="5" stroke="#bc5108"/>
+    <path d="M831 61h43m-35-5.5h.2m6 0h.2" stroke="#bc5108"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <g fill="#191f27" font-size="26" font-weight="600">
+      <text x="94" y="60">1. Extract the ZIP</text>
+      <text x="500" y="60">2. Start the server</text>
+      <text x="898" y="60">3. Open the link</text>
+    </g>
+    <g fill="#505967" font-size="21">
+      <text x="94" y="94">Open the roundtable folder</text>
+      <text x="500" y="94" font-family="Consolas, monospace">bash start.sh</text>
+      <text x="898" y="94">Use your browser</text>
+    </g>
+  </g>
+</svg>
