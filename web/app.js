@@ -393,7 +393,7 @@ function groupName(sign, name, key, open, ...rest) {
   return button;
 }
 
-const projectName = t => t.project.split("/").pop() || t.project;
+const projectName = t => t.project.split(/[\\/]/).pop() || t.project;
 function recentButton(t, label) {
   const project = projectName(t);
   let color = 0;
@@ -1080,12 +1080,13 @@ function drawSetup() {
     names.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged.";
   rows.replaceChildren(...agentRows.filter(item => seated(item.key)).map(item => {
     const { key, button } = item, state = overview.agents[key], busy = button.ariaBusy === "true" || !state;
-    const [why, command] = (state?.note || "").split("In the Linux terminal, run: ");
+    const [why, shell, command] = (state?.note || "").split(/In (the Linux terminal|PowerShell), run: /);
     const row = el("div", { class: "seat-row " + key }, face(key), el("strong", {}, NAMES[key]));
     if (busy || state.online) row.append(el("span", { class: busy ? "" : "ok" }, busy ? "Checking…" : icon("check"), busy ? "" : "Connected"));
     else {
       row.append(el("button", { type: "button", onclick: () => checkAgent(item, true) }, "Check again"),
-        el("p", {}, command ? (why.trim() || "Not signed in.") + " Open a new terminal on the computer and run this." : why));
+        el("p", {}, command ? (why.trim() || "Not signed in.") +
+          (shell === "PowerShell" ? " Open PowerShell on the computer and run this." : " Open a new terminal on the computer and run this.") : why));
       if (command) {
         const copy = el("button", { type: "button", title: "Copy command", "aria-label": "Copy command for " + NAMES[key],
           onclick: () => copyChecked(Promise.resolve(command), () => { copy.replaceChildren(icon("check")); }) }, icon("copy"));
@@ -1100,7 +1101,7 @@ function drawSetup() {
 
 // Then a folder: one that the two already know on this computer, or a path of one's own.
 function connectForm() {
-  const path = el("input", { placeholder: "~/projects/demo", "aria-label": "Path of the folder", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  const path = el("input", { placeholder: $("project-path").placeholder, "aria-label": "Path of the folder", autocomplete: "off", autocapitalize: "off", spellcheck: false });
   const problem = el("p", { class: "problem", role: "alert" }), known = overview.folders || [];
   return el("form", { class: "connect", onsubmit: event => { event.preventDefault(); connect(path.value, problem); } },
     ...known.map(folder => el("button", { type: "button", class: "folder", title: folder.path, onclick: () => connect(folder.path, problem) },

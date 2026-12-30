@@ -194,7 +194,7 @@ def is_file(project, path):
     sub, _, name = path.rpartition("/")
     try:
         with passage.folder(project, sub) as fd:
-            return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+            return stat.S_ISREG(passage.file_info(fd, name).st_mode)
     except OSError:
         return False
 
@@ -218,9 +218,9 @@ def candidates(project):
         if n > 20000:
             break
         folders[:] = [f for f in folders if f.lower() not in SKIP and not f.startswith((".", "tmp"))
-                      and not os.path.islink(os.path.join(folder, f))]
+                      and not passage.is_link(os.path.join(folder, f))]
         for name in files:
-            path = os.path.relpath(os.path.join(folder, name), project)
+            path = os.path.relpath(os.path.join(folder, name), project).replace(os.sep, "/")
             if not name.endswith(".tex") or "snapshot" in name.lower() or not is_file(project, path):
                 continue
             try:
@@ -245,7 +245,7 @@ def choose(project, paths):
         path = str(path).strip().strip("\"'")
         if os.path.isabs(os.path.expanduser(path)):
             path = os.path.relpath(os.path.expanduser(path), project)
-        path = posixpath.normpath(path)
+        path = posixpath.normpath(path.replace(os.sep, "/"))
         if not is_file(project, path):
             raise ValueError("Choose a .tex file inside this project: " + path)
         passage.read_text(project, path)
@@ -318,7 +318,7 @@ def preambles(project):
                 break
             preamble.append(line)
         if any(re.fullmatch(r"\\input\s*\{(?:\./)?macros(?:\.tex)?\}", line) for line in preamble):
-            preamble.extend(map(code, optional(str(Path(main).parent / "macros.tex")).splitlines()))
+            preamble.extend(map(code, optional(posixpath.join(posixpath.dirname(main), "macros.tex")).splitlines()))
         definitions += preamble
     return definitions
 
@@ -392,7 +392,7 @@ def included(project, main, source, chosen):
     for name in re.findall(r"\\(?:input|include)\s*\{([^{}]+)\}", source):
         if not name.endswith(".tex"):
             name += ".tex"
-        path = posixpath.normpath(str(Path(main).parent / name))
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(main), name))
         if (is_file(project, path) if chosen else path in files) and path not in paths and path != main and Path(path).stem not in ("macros", "metadata"):
             paths.append(path)
     return paths

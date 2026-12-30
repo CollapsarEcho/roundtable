@@ -85,19 +85,31 @@ Choosing **Use feedback** also passes along the checks recorded for that reply, 
 
 ## Quick start
 
-You need Linux or WSL2 and Python 3.9 or later. One assistant subscription is enough to get started.
+You need Python 3.9 or later. One assistant subscription is enough to get started. [Download the ZIP](https://github.com/CollapsarEcho/roundtable/releases/latest/download/Roundtable-latest.zip) and extract it.
+
+### Windows
+
+1. Install [Python for Windows](https://www.python.org/downloads/windows/) if needed. Enable **Add Python to PATH** if the installer offers it. WSL is optional.
+2. In the extracted `roundtable` folder, double-click **Start Roundtable.bat**. Keep the terminal open. If your browser stays closed, open the private link printed in the terminal.
+3. Use your Windows installations of Codex CLI and Claude Code. The setup page gives you PowerShell commands for any missing steps. Choose a local project folder such as `C:\Projects\paper`.
+
+Windows and WSL keep separate sign-ins, chats and drafts. For Claude subscriptions, native Windows shows sign-in status only. Usage estimates are available on Linux and WSL.
+
+### Linux or WSL2
 
 ![Extract the ZIP, run bash start.sh in the roundtable folder, then open the private link in your browser.](https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/start.svg)
 
-1. [Download the ZIP](https://github.com/CollapsarEcho/roundtable/releases/latest/download/Roundtable-latest.zip) and extract it. Open a terminal in the `roundtable` folder.
-2. Run the command below and leave the terminal open.
+1. Open a terminal in the extracted `roundtable` folder. Run the command below and leave the terminal open.
 
    ```bash
    bash start.sh
    ```
 
-3. Open the private link printed in the terminal. **Connect your assistants** checks [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) and shows any commands needed to install them or sign in.
-4. Choose the folder containing your paper. In the first chat, type `/revise` and select the manuscript if prompted.
+2. Open the private link printed in the terminal.
+
+### Open your paper
+
+**Connect your assistants** checks [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) and shows any commands needed to install them or sign in. Choose the folder containing your paper. In the first chat, type `/revise` and select the manuscript if prompted.
 
 <table>
   <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
@@ -112,7 +124,7 @@ You need Linux or WSL2 and Python 3.9 or later. One assistant subscription is en
 
 With only one of the two, click **Continue with Claude only** or **Continue with GPT only**. For other combinations, open **Use other assistants**, select one to see its possible partners, or open **All 21 pairings**. In the default mode, choose **GPT + Claude**, **GPT × 2** or **Claude × 2**. Two assistants from the same provider keep independent sessions and share one subscription and its limits. Grok, Qwen and DeepSeek are marked **Not integrated** and cannot be selected.
 
-To use **GPT + Gemini** or **Gemini × 2**, run `bash start.sh gemini` instead and enter your Gemini API key when prompted. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
+To use **GPT + Gemini** or **Gemini × 2**, run `bash start.sh gemini` on Linux or WSL and enter your Gemini API key when prompted. On Windows, set `GEMINI_API_KEY` in your PowerShell session and run `& ".\Start Roundtable.bat" --partner gemini` from the extracted folder. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
 
 Click **+** beside a project to start another one, or the name **Roundtable** at the top of the sidebar to return to the start page. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
 
@@ -152,7 +164,7 @@ Roundtable runs locally and sends model requests to your providers. Only add pro
 
 The shared list identifies actions, failures and recognizable project files and line ranges. Working draft files are marked separately. The list omits command text, search terms, URLs, external paths and tool outputs. Gemini receives only action types and status. Local step details, messages and manuscript text are separate from this list. An empty list means no supported checks were recorded.
 
-Before updating, stop the app and back up `~/.local/share/roundtable` and `~/.local/share/roundtable-board`, or your own folder if you start with `--board`. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command. If you started an older version from its menu, its board is in the folder of that version. Keep it with `--board`.
+Before updating, stop the app and back up the `roundtable` and `roundtable-board` folders under `%USERPROFILE%\.local\share` on Windows or `~/.local/share` on Linux and WSL. If you use `--board`, back up that folder too. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command. If you started an older version from its menu, its board is in the folder of that version. Keep it with `--board`.
 
 ## License
 

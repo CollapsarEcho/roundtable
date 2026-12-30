@@ -17,7 +17,6 @@ import local_process
 from local_process import Stopped, kill_group, owned_process
 from gemini_provider import Gemini
 import atexit
-import fcntl
 import weakref
 import hashlib
 import hmac
@@ -44,6 +43,11 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+
+if os.name == "nt":
+    import win_native
+else:
+    import fcntl
 
 NAMES = {"claude": "Claude", Gemini.key: Gemini.name, "gpt": "GPT", "user": "User", "system": "System"}
 # A seat is a provider ("gpt"), or one of two independent agents of the same provider ("gpt-a" and "gpt-b"). Two of a kind
@@ -105,7 +109,7 @@ class LocalAgent:
 
 class Claude(LocalAgent):
     key = "claude"
-    login_hint = "In the Linux terminal, run: claude auth login --claudeai"
+    login_hint = ("In PowerShell, run: " if os.name == "nt" else "In the Linux terminal, run: ") + "claude auth login --claudeai"
 
     def __init__(self, binary="claude", model=None):
         self.binary, self.model = binary, model
@@ -239,6 +243,8 @@ class Claude(LocalAgent):
     def status(self, usage=False, projects=()):
         path = find_binary(self.binary)
         if not path:
+            if os.name == "nt":
+                return offline("Not installed. In PowerShell, run: winget install Anthropic.ClaudeCode")
             return offline("Not installed. In the Linux terminal, run: curl -fsSL https://claude.ai/install.sh | bash")
         if path.startswith("/mnt/"):
             return offline("Only the Windows version was found. Install Claude Code inside WSL")
@@ -246,6 +252,9 @@ class Claude(LocalAgent):
         short, week = None, None
         try:
             method, config = self._login_status(path)
+            if os.name == "nt" and method in subscriptions:
+                # The optional /usage screen runs in a POSIX terminal. Login and review do not depend on it.
+                return {"online": True, "note": "Signed in", "warn": ""}
             if usage and method in subscriptions and time.time() >= self.usage_back:
                 try:
                     short, week = claude_usage(path, config, projects)
@@ -359,11 +368,15 @@ class Codex(LocalAgent):
     def status(self, usage=False):
         path = find_binary(self.binary)
         if not path:
+            if os.name == "nt":
+                return offline("Not installed. In PowerShell, run: irm https://chatgpt.com/codex/install.ps1 | iex")
             return offline("Not installed. In the Linux terminal, run: curl -fsSL https://chatgpt.com/codex/install.sh | sh")
         if path.startswith("/mnt/"):
             return offline("Only the Windows version was found. Install Codex inside WSL")
         code, out = quick([path, "login", "status"])
         if code != 0:
+            if os.name == "nt":
+                return offline("Not signed in. In PowerShell, run: codex login")
             return offline("Not signed in. In the Linux terminal, run: codex login")
         note = "API billing" if "api key" in out.lower() else "Signed in"
         if "chatgpt" in out.lower():
@@ -480,6 +493,10 @@ def remaining(used):
 
 
 def read_chunks(proc, fd, timeout=20):
+    if os.name == "nt":
+        for line, _ in local_process.windows_lines(proc, lambda: False, timeout):
+            yield line
+        return
     end = time.monotonic() + timeout
     while proc.poll() is None:
         delay = end - time.monotonic()
@@ -520,11 +537,13 @@ def codex_usage(path):
                     elif msg.get("id") == 2:
                         return codex_week(msg.get("result") or {})
         finally:
-            kill_group(proc, signal.SIGKILL)
+            kill_group(proc, local_process.KILL)
 
 
 def find_binary(name):
     """Also find a program installed after Roundtable started. The PATH of this process does not know its folder yet."""
+    if os.name == "nt":
+        return win_native.find_binary(name)
     path = shutil.which(os.path.expanduser(name))
     if path and not path.startswith("/mnt/") or os.sep in name:
         return path
@@ -546,6 +565,10 @@ def offline(note):
 
 def quick(cmd):
     try:
+        if os.name == "nt":
+            with owned_process(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                out, _ = proc.communicate(timeout=30)
+                return proc.returncode, out.decode("utf-8", "replace")
         done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=30)
         return done.returncode, done.stdout.decode("utf-8", "replace")
@@ -2379,7 +2402,7 @@ class Room:
 def write_text(path, text, mode=0o644):
     fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
         os.chmod(name, mode)
         os.replace(name, str(path))
@@ -2410,18 +2433,25 @@ def profile_image(encoded):
 class App:
     def __init__(self, home, agents, board, profile_home=None):
         self.home, self.board = Path(home), Path(os.path.realpath(str(board)))
-        # Lock the directory itself, even when started under a different port or alias.
+        # One writer per data directory, even when started under a different port or alias.
         self.home.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.home, os.O_RDONLY | os.O_DIRECTORY)
-        self.release_home = weakref.finalize(self, os.close, fd)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self.release_home()
+            if os.name == "nt":
+                handle = win_native.open_handle(self.home / "instance.lock", lock=True)
+                self.release_home = weakref.finalize(self, win_native.close, handle)
+            else:
+                fd = os.open(self.home, os.O_RDONLY | os.O_DIRECTORY)
+                self.release_home = weakref.finalize(self, os.close, fd)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.home.chmod(0o700)
+        except OSError as exc:
+            if hasattr(self, "release_home"):
+                self.release_home()
+            if not isinstance(exc, BlockingIOError) and getattr(exc, "winerror", None) not in (32, 33):
+                raise
             raise UserError("Roundtable is already using this data directory: %s\n"
                             "Open the link in the terminal where it runs, or stop it there first." % self.home) from None
         (self.home / "threads").mkdir(exist_ok=True)
-        os.chmod(str(self.home), 0o700)
         self.kinds = tuple(kind for kind in agents if kind_of(kind) == kind)
         # Two of a kind are the same program with separate sessions.
         self.agents = {seat: agents[kind] for kind in self.kinds for seat in (kind, *twins(kind))}
@@ -2525,7 +2555,7 @@ class App:
         with self.lock:
             records = [r.data.copy() for r in self.rooms.values() if r.board == board]
         path = board / "DECISIONS.md"
-        if board.is_symlink() or path.is_symlink():
+        if passage.is_link(board) or passage.is_link(path):
             raise ValueError("Check the decision index path.")
         before = path.read_text("utf-8") if path.exists() else ""
         updated = journal.index_text(board, records, before)
@@ -2611,7 +2641,7 @@ class App:
             projects = list(self.config["projects"])
         path = self.home / "read-roots.json"
         try:
-            if path.is_file() and not path.is_symlink():
+            if path.is_file() and not passage.is_link(path):
                 roots = json.loads(path.read_text("utf-8"))
                 if not isinstance(roots, list) or not all(isinstance(p, str) for p in roots):
                     raise ValueError("expected an array of absolute project paths")
@@ -2619,9 +2649,9 @@ class App:
         except (OSError, ValueError) as exc:
             logging.warning("Ignoring %s: %s", path, exc)
         # Never follow a registered folder that has been redirected since.
-        exclude = {str(current), "/", os.path.realpath(os.path.expanduser("~"))}
-        return [p for p in dict.fromkeys(projects) if p not in exclude and os.path.isabs(p)
-                and os.path.isdir(p) and os.path.realpath(p) == p]
+        exclude = {Path(current), Path.home().resolve()}
+        return [p for p in dict.fromkeys(projects) if Path(p) not in exclude and Path(p).is_absolute()
+                and Path(p).name and os.path.isdir(p) and os.path.realpath(p) == p]
 
     def operation(self, *key):
         # Waiting callers hold a strong reference. Unused locks disappear automatically.
@@ -2639,7 +2669,9 @@ class App:
                 base = name = os.path.basename(project)
                 number = 2
                 # Never assign a new project to the private archive or an application directory.
-                while name in boards.values() or name in {"archive", "tests", "web", "share", "profiles"}:
+                reserved = {"archive", "tests", "web", "share", "profiles"}
+                reserved.update(map(os.path.normcase, boards.values()))
+                while os.path.normcase(name) in reserved:
                     name, number = "%s-%d" % (base, number), number + 1
                 boards[project] = name
                 write_json(self.home / "config.json", self.config)
@@ -2650,19 +2682,25 @@ class App:
             raise UserError("Enter the path of the project folder")
         raw = raw.strip().strip("\"'")
         # A path copied from the Windows Explorer means the same folder in WSL.
-        if drive := re.match(r"([A-Za-z]):[\\/]+(.*)", raw):
+        if os.name == "nt":
+            path = Path(os.path.expanduser(raw))
+            if not path.is_absolute() or path.drive.startswith("\\"):
+                raise UserError("Choose a local project folder, for example C:\\Projects\\paper")
+        elif drive := re.match(r"([A-Za-z]):[\\/]+(.*)", raw):
             raw = "/mnt/%s/%s" % (drive[1].lower(), drive[2].replace("\\", "/"))
         elif share := re.match(r"\\\\wsl(?:\.localhost|\$)\\[^\\]+(.*)", raw, re.I):
             raw = share[1].replace("\\", "/") or "/"
         path = os.path.realpath(os.path.expanduser(raw))
         if not os.path.isdir(path):
             raise UserError("Folder not found: %s" % path)
-        if path in ("/", os.path.realpath(os.path.expanduser("~"))):
+        if not Path(path).name or Path(path) == Path.home().resolve():
             raise UserError("That folder is too broad. Choose a specific project folder")
         with self.lock:
-            if path not in self.config["projects"]:
-                self.config["projects"].append(path)
-                write_json(self.home / "config.json", self.config)
+            for existing in self.config["projects"]:
+                if Path(existing) == Path(path):
+                    return existing
+            self.config["projects"].append(path)
+            write_json(self.home / "config.json", self.config)
         return path
 
     def known_folders(self, limit=5):
@@ -2677,14 +2715,26 @@ class App:
             pass
         try:
             config = Path(os.environ.get("CODEX_HOME") or Path(home, ".codex"), "config.toml").read_text("utf-8")
-            paths += re.findall(r'^\[projects\."([^"\\]+)"\]', config, re.M)
+            # Codex writes both literal TOML paths and quoted paths with escaped backslashes.
+            for literal, quoted in re.findall(r"""^\[projects\.(?:'([^']+)'|("(?:[^"\\]|\\.)+"))\]""", config, re.M):
+                try:
+                    paths.append(literal or json.loads(quoted))
+                except ValueError:
+                    continue
         except (OSError, ValueError):
             pass
         found = {}
-        for path in map(os.path.realpath, paths):
+        home, temp = Path(home), Path(tempfile.gettempdir())
+        for raw in paths:
+            if not isinstance(raw, str) or not Path(raw).is_absolute() or (os.name == "nt" and raw.startswith(("\\", "//"))):
+                continue
+            try:
+                path = Path(os.path.realpath(raw))
+            except (OSError, ValueError):
+                continue
             # Not the home folder or one above it, a hidden or temporary place, or this program.
-            if (home + "/").startswith(path.rstrip("/") + "/") or "/." in path or path.startswith(tempfile.gettempdir() + "/") \
-                    or path == str(Path(__file__).resolve().parent):
+            if (not path.name or home.is_relative_to(path) or any(part.startswith(".") for part in path.parts)
+                    or path.is_relative_to(temp) or path == Path(__file__).resolve().parent):
                 continue
             try:
                 if os.path.isdir(path):
@@ -2692,7 +2742,8 @@ class App:
             except OSError:
                 pass
         latest = sorted(found, key=found.get, reverse=True)[:limit]
-        return [{"path": p, "name": os.path.basename(p), "place": "~" + p[len(home):] if p.startswith(home + "/") else p} for p in latest]
+        return [{"path": str(p), "name": p.name, "place": str(Path("~") / p.relative_to(home)) if p.is_relative_to(home)
+                 else str(p)} for p in latest]
 
     def remove_project(self, path):
         with self.lock:
@@ -3085,6 +3136,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = os.name != "nt"
 
 
 def mobile_server(app, port=18443):
@@ -3230,6 +3282,8 @@ def render_assets(key, provider, font_css=""):
               "__PARTNER_B_DARK__": "#e6c25c" if key == "claude" else "#52d0b9"}
     for path, (kind, file) in TEXT_ASSETS.items():
         text = (WEB / file).read_text("utf-8")
+        if os.name == "nt" and file == "index.html":
+            text = text.replace("~/projects/demo", r"C:\Projects\paper")
         for token, value in fields.items():
             text = text.replace(token, value)
         assets[path] = (kind, text)
@@ -3248,6 +3302,8 @@ def main():
     parser = argparse.ArgumentParser(description="Discuss plans and review manuscripts with two AI assistants in Roundtable.")
     parser.add_argument("projects", nargs="*", help="project folders; you can also add them later on the page")
     parser.add_argument("--port", type=int, help="default: 8765, or the next free one")
+    parser.add_argument("--browser", action=argparse.BooleanOptionalAction, default=False,
+                        help="open the private link in the default browser")
     parser.add_argument("--url", help="https address used from other devices, e.g. https://my-pc.example.ts.net")
     parser.add_argument("--home", default="~/.local/share/roundtable", help="where the program keeps its own state (chats, access code)")
     parser.add_argument("--board", default=str(Path(__file__).resolve().parent),
@@ -3270,6 +3326,8 @@ def main():
         # Separate sessions, cookies, decisions and project lists across providers.
         args.home = os.path.join(args.home, "profiles", args.partner)
         args.board = os.path.join(args.board, "profiles", args.partner)
+    if args.partner != "gemini":
+        os.environ.pop("GEMINI_API_KEY", None)
     try:
         partner = PARTNERS[args.partner](args)
     except ValueError as exc:
@@ -3298,12 +3356,21 @@ def main():
     atexit.register(local_process.kill_all_children)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print("\nRoundtable is running.\n\nOpen this private link in your web browser:\n")
-    print("  http://localhost:%d/#code=%s\n" % (port, app.code))
+    link = "http://localhost:%d/#code=%s" % (port, app.code)
+    print("  %s\n" % link)
     print("The page helps you connect your AI assistants and choose a project folder.")
     print("The link contains your access code, so keep it to yourself.\n", flush=True)
     if Handler.public:
         print("Other devices on the same private network can use this link.\n\n  https://%s/#code=%s\n" % (Handler.public, app.code), flush=True)
     print("Leave this terminal open. Press Ctrl+C to stop.", flush=True)
+    if args.browser:
+        def launch():
+            import webbrowser
+            try:
+                webbrowser.open(link)
+            except (OSError, webbrowser.Error):
+                print("Open the link above in your browser.", flush=True)
+        threading.Thread(target=launch, daemon=True).start()
     threading.Thread(target=app.check_agents, kwargs={"usage": False}, name="first-check", daemon=True).start()
     try:
         mobile = mobile_server(app)

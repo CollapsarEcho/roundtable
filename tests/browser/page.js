@@ -685,6 +685,10 @@ for(const n of [50,74,200,300]){
   drawEmpty(); const seats=()=>[...box.querySelectorAll(".seat-row")], wrote=copyChecked; let copied;
   check(seats().length===2 && seats()[1].querySelector("code").textContent===command && seats()[1].textContent.includes("Not signed in.") && seats()[0].textContent===NAMES.gpt+"Connected" && seats().every(n=>n.scrollWidth<=n.clientWidth+1),"the assistants to connect "+seats().map(n=>n.textContent).join(" | "));
   check(box.querySelector("h4").textContent==="1. Connect your assistants" && seats()[1].textContent.includes("Open a new terminal"),"the first step does not say what to do");
+  check(projectName({project:"C:\\Projects\\City trees"})==="City trees","Windows project name");
+  overview.agents[PARTNER].note="In PowerShell, run: "+command; drawAgents();
+  check(seats()[1].querySelector("code").textContent===command && seats()[1].textContent.includes("Open PowerShell"),"Windows sign-in command");
+  overview.agents[PARTNER].note="In the Linux terminal, run: "+command; drawAgents();
   { // What a new user needs comes first. One connected assistant can take both seats. Other pairs wait behind a button.
     const more=box.querySelector(".others"), spot=box.querySelector(".pair-spot"), alone=box.querySelector(".alone button"), choose=chooseSeats; let took;
     check(!spot.offsetHeight && more.ariaExpanded==="false" && box.querySelector(".seat-rows").getBoundingClientRect().bottom<=more.getBoundingClientRect().top && more.offsetHeight>=36,"the pairings come before the connection "+[spot.offsetHeight,more.ariaExpanded,more.offsetHeight,box.querySelector(".seat-rows").getBoundingClientRect().bottom,more.getBoundingClientRect().top]);

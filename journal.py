@@ -8,6 +8,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+import passage
 
 
 def stamp(ts):
@@ -28,10 +29,10 @@ def digest(text):
 
 def location(board, relative, folder):
     path = Path(relative)
-    if path.parent != Path(folder) or path.suffix != ".md":
+    if path.parent != Path(folder) or path.suffix != ".md" or (os.name == "nt" and ":" in path.name):
         raise ValueError("Invalid journal filename.")
     target = board / path
-    if board.is_symlink() or target.parent.is_symlink() or target.is_symlink():
+    if any(passage.is_link(p) for p in (board, target.parent, target)):
         raise ValueError("The journal path includes a symbolic link.")
     return target
 
@@ -41,7 +42,7 @@ def publish(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".entry-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -86,6 +87,12 @@ def report_request(plan, directory):
 @contextmanager
 def report_folder(board):
     """Stay in this board's reports folder even if a directory is replaced."""
+    if os.name == "nt":
+        with passage.folder(board, "") as root:
+            (root / "reports").mkdir(exist_ok=True)
+            with passage.folder(root, "reports") as folder:
+                yield folder
+        return
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
     root = os.open(board, flags)
     try:
@@ -111,13 +118,13 @@ def incoming(board, keys, recorded):
             if not match or match[1] not in keys or rel in recorded:
                 continue
             try:
-                before = os.stat(name, dir_fd=folder, follow_symlinks=False)
-                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.getuid():
+                before = passage.file_info(folder, name)
+                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or (os.name != "nt" and before.st_uid != os.getuid()):
                     continue
                 limit = REPORT_LIMIT * 4 + 1024
                 if not 0 < before.st_size <= limit:
                     continue
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                fd = passage.read_fd(folder, name, report=True)
                 with os.fdopen(fd, "rb") as stream:
                     if not os.path.samestat(before, os.fstat(fd)):
                         continue

@@ -5,6 +5,9 @@ import stat
 from contextlib import contextmanager
 import languages
 
+if os.name == "nt":
+    import win_native
+
 
 LIMIT = 16000
 FIRST_READ = "First read"
@@ -18,6 +21,10 @@ FOLDERS = ("latex/chapters", "chapters", "latex", "")
 @contextmanager
 def folder(project, relative):
     """Open fixed directories without following a swapped chapter directory."""
+    if os.name == "nt":
+        with win_native.folder(project, relative) as path:
+            yield path
+        return
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
     fd = os.open(project, flags)
     try:
@@ -28,6 +35,29 @@ def folder(project, relative):
         yield fd
     finally:
         os.close(fd)
+
+
+def is_link(path):
+    """Include Windows junctions when excluding redirected paths."""
+    if os.name == "nt":
+        try:
+            return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except FileNotFoundError:
+            return False
+    return os.path.islink(path)
+
+
+def read_fd(directory, name, *, report=False):
+    if os.name == "nt":
+        return win_native.read_fd(directory, name, report)
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+
+
+def file_info(directory, name):
+    if os.name == "nt":
+        with os.fdopen(read_fd(directory, name), "rb") as stream:
+            return os.fstat(stream.fileno())
+    return os.stat(name, dir_fd=directory, follow_symlinks=False)
 
 
 def sources(project):
@@ -48,7 +78,7 @@ def read_text(project, path):
     sub, _, name = path.rpartition("/")
     try:
         with folder(project, sub) as fd:
-            file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            file = read_fd(fd, name)
             with os.fdopen(file, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(file).st_mode):
                     raise ValueError("Choose a regular file.")

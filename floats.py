@@ -421,7 +421,7 @@ def content(project, path):
     """A regular image file inside the project, without following links out of it."""
     sub, _, name = path.rpartition("/")
     with passage.folder(project, sub) as fd:
-        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        file = passage.read_fd(fd, name)
         with os.fdopen(file, "rb") as stream:
             info = os.fstat(file)
             if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
@@ -448,7 +448,7 @@ def measure(project, path):
     """Version, width and height of an image. None if this computer cannot convert it."""
     sub, _, name = path.rpartition("/")
     with passage.folder(project, sub) as fd:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        info = passage.file_info(fd, name)
     version, key = f"{info.st_mtime_ns:x}-{info.st_size:x}", (str(project), path)
     if key not in SIZES or SIZES[key][0] != version:
         data, version = content(project, path)

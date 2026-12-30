@@ -8,8 +8,9 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 FILES = (
-    "README.md", "LICENSE", "start.sh", "roundtable.py", "gemini_provider.py",
+    "README.md", "LICENSE", "start.sh", "Start Roundtable.bat", "win_native.py", "roundtable.py", "gemini_provider.py",
     "journal.py", "passage.py", "comments.py", "floats.py", "local_process.py", "tests/__init__.py", "tests/test_roundtable.py",
+    "tests/test_windows.py",
     "languages/__init__.py", "languages/eld-2.0.3.json.gz", "languages/NOTICE.txt", "languages/LICENSE.txt",
     "tests/browser_test.py", *(f"tests/browser/{name}.js" for name in ("common", "page", "chat", "reader", "review", "changes", "comments", "edit")),
     "web/index.html", "web/style.css", "web/app.js", "web/reader.js", "web/comments.js", "manuscript.py",
