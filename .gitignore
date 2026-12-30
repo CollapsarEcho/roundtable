@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
 !/start.sh
 !/roundtable.py
 !/gemini_provider.py

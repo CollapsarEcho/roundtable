@@ -49,3 +49,7 @@ Roundtable runs locally and sends model requests to your providers. Only add pro
 The shared list identifies actions, failures and recognizable project files and line ranges. Working draft files are marked separately. The list omits command text, search terms, URLs, external paths and tool outputs. Gemini receives only action types and status. Local step details, messages and manuscript text are separate from this list. An empty list means no supported checks were recorded.
 
 Before updating, stop the app and back up `~/.local/share/roundtable` and `~/.local/share/roundtable-board`, or your own folder if you start with `--board`. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command. If you started an older version from its menu, its board is in the folder of that version. Keep it with `--board`.
+
+## License
+
+Roundtable is available under the [MIT License](LICENSE). Third-party files keep their own licenses: [KaTeX](web/katex-LICENSE.txt), [XCharter Math](web/XCharter-Math-LICENSE.txt), the [language profiles](languages/NOTICE.txt) and the [provider icons](web/providers/NOTICE.txt).
