@@ -63,26 +63,26 @@ await openText();
   check($("waiting").hidden,"waiting list kept a decided change");
 }
 if(splitView){ // The header stays, except in a slim window without the chat.
-  const slim=narrow.matches && !beside() && !stacked, shown=node=>getComputedStyle(node).visibility==="visible";
+  const slim=narrow.matches && !beside(), shown=node=>getComputedStyle(node).visibility==="visible";
   doc.scrollTop=0; await tick(); doc.scrollTop=40; await tick(); doc.scrollTop=300; await tick();
   await until(()=>shown($("book-tools"))!==slim && ($("book-strip").offsetWidth>0 && shown($("book-strip")))===slim,"header while reading on");
   doc.scrollTop-=40;
   await until(()=>shown($("book-tools")) && barsInPlace(),"header did not return");
 }
-if(!stacked){ // Written under the text, the author stays with the text. A change shows itself there, and the way to the chat says when an answer waits.
+{ // Written under the text, the author stays with the text. A change shows itself there, and the way to the chat says when an answer waits.
   leaveChat(); await settled(); doc.scrollTop=0; await tick();
-  const show=$("chat-show"), entry=input.closest(".entry"), box=n=>n.getBoundingClientRect(), alone=()=>!$("scroll").offsetHeight && book.active();
+  const show=$("chat-show"), rise=$("chat-rise"), entry=input.closest(".entry"), box=n=>n.getBoundingClientRect(), alone=()=>!$("scroll").offsetHeight && book.active();
   const write=async text=>{ input.focus(); input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); await settled(); check(box(entry).height>=51+discSize-1 && $("send").offsetWidth,"no room to write "+box(entry).height); await submit(); };
   const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
   await write("Is this readable?");
-  check(alone() && !input.value && (document.activeElement===input)===(splitView && !handsOn),"sending left the text, or the keyboard stayed "+document.activeElement.id);
-  await until(()=>!room.busy && show.classList.contains("news"),"the way to the chat does not tell of an answer"); await settled();
-  check(alone() && show.classList.contains("gpt") && show.title==="Show chat · new answer from GPT" && !reviewShown(),"an answer without a change "+show.title); checkReadingControls();
+  check(alone() && !input.value && (document.activeElement===input)===(!narrow.matches && !handsOn),"sending left the text, or the keyboard stayed "+document.activeElement.id);
+  await until(()=>!room.busy && rise.classList.contains("news"),"the arrow does not tell of an answer"); await settled();
+  check(alone() && rise.classList.contains("gpt") && rise.title==="Show latest messages · new answer from GPT" && !reviewShown(),"an answer without a change "+rise.title); checkReadingControls();
   const last=room.messages.at(-1).id; show.click(); await settled(); await tick();
-  check($("scroll").offsetHeight && !show.classList.contains("news") && box($("message-"+last)).bottom<=box($("composer")).top+1,"the new answer is not in view");
-  leaveChat(); await settled(); check(!show.classList.contains("news"),"the dot stayed after reading");
+  check($("scroll").offsetHeight && !rise.classList.contains("news") && box($("message-"+last)).bottom<=box($("composer")).top+1,"the new answer is not in view");
+  leaveChat(); await settled(); check(!rise.classList.contains("news"),"the dot stayed after reading");
   await write("[[Combined|Joined]]"); await until(reviewShown,"the change did not show itself"); await tick(); await settled();
-  check(alone() && doc.querySelector(".fixed ins") && !show.classList.contains("news"),"the change did not open in the text"); checkReadingControls();
+  check(alone() && doc.querySelector(".fixed ins") && !rise.classList.contains("news"),"the change did not open in the text"); checkReadingControls();
   // Writing what should be different. A phone has no room for the review bar next to the keyboard, and a tap in the text only ends the writing.
   input.focus(); await settled();
   check(handsOn && !tablet ? !bar.offsetHeight : bar.offsetHeight && box(bar).bottom<=box(entry).top-7,"review bar while writing "+[bar.offsetHeight,box(bar).bottom,box(entry).top]);
@@ -101,56 +101,71 @@ if(!stacked){ // Written under the text, the author stays with the text. A chang
   }
   await drop(); talkTo("gpt"); await settled(); leaveChat(); await settled();
 }
-if(stacked){ // While the chat is folded, a change shows itself in the text, and the button of the chat says when an answer waits.
-  if(!beside()){ $("chat-show").click(); await settled(); }
-  check(!$("chat-show").offsetWidth,"two buttons for the chat");
-  leaveChat(); await settled(); doc.scrollTop=0; await tick();
-  const rise=$("chat-show"), bar=$("book-actions"), key=doc.querySelector(".book-para").dataset.block;
+{ // The arrow above the message box brings up the newest messages as a card over the text. The text stands still.
+  const rise=$("chat-rise"), card=$("book-card"), shell=doc.closest(".room"), entry=input.closest(".entry"), box=n=>n.getBoundingClientRect(), key=doc.querySelector(".book-para").dataset.block;
+  const high=Math.max(innerHeight*(innerHeight>=1000 ? .333 : .4),Math.min(320,innerHeight-80)), up=()=>shell.classList.contains("peek"), middle=n=>{ const b=box(n); return n.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)); };
   const ask=text=>api("/api/threads/"+room.id+"/book-send",{draft:room.draft_version,comments:[],seen:[key,key],agent:"gpt",text});
   const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
-  check(barsInPlace() && !reviewShown() && rise.className==="top-icon" && rise.title==="Show chat","folded chat");
-  input.value="Half a thought"; grow();
-  await ask("[[Combined|Joined]]"); await until(()=>!$("book-count").hidden && !room.busy,"no change came"); await tick();
-  check(!reviewShown() && rise.classList.contains("gpt") && rise.title==="Show chat · new answer from GPT" && input.value==="Half a thought" && !$("book-context").children.length,"a change got between the author and the message");
-  input.value=""; input.dispatchEvent(new Event("input",{bubbles:true}));
-  await until(reviewShown,"the change did not show itself"); await tick();
-  check(doc.scrollTop===0 && rise.className==="top-icon" && doc.querySelector(".fixed ins") && $("book-context").textContent==="This change" && barsInPlace(),"the change moved the page or left the button lit "+[doc.scrollTop,rise.className]);
-  check(bar.getBoundingClientRect().bottom<=$("book-context").getBoundingClientRect().top && $("book-context").getBoundingClientRect().bottom<=input.closest(".entry").getBoundingClientRect().top,"review bar, capsule and message box overlap");
-  toast("Saved. A longer notice shows how it stays clear of the review bar."); await tick();
-  check($("toast").getBoundingClientRect().bottom<=bar.getBoundingClientRect().top-8,"notice covers the review bar"); $("toast").hidden=true;
-  click(bar,"¶"+bar.querySelector(".review-place").textContent.split("¶")[1]); await tick(); await drop();
-  await ask("[[Combined|Joined]]"); await until(reviewShown,"a change with an empty message box"); await drop();
-  await ask("Is this readable?"); await until(()=>rise.classList.contains("news") && !room.busy,"the button does not tell of an answer"); check(!reviewShown(),"an answer without a change");
-  const last=room.messages.at(-1).id;
-  rise.click(); await settled(); await tick();
-  check(beside() && rise.className==="top-icon" && $("message-"+last).getBoundingClientRect().bottom<=$("composer").getBoundingClientRect().top+1,"the new answer is not in view");
-  // With real movement: the card slides, the text and the message box stand still, also at the end of the text and when
-  // the author changes direction half way.
-  { const shell=doc.closest(".room"), reduced=matchMedia, still=reduced("(prefers-reduced-motion: reduce)").matches && watch("(prefers-reduced-motion: reduce)").matches, card=$("book-card"), entry=input.closest(".entry");
-    matchMedia=watch;
-    const all=[...doc.querySelectorAll(".book-para")], line=()=>all.find(p=>p.getBoundingClientRect().top>doc.getBoundingClientRect().top+20) || all.at(-1), usual=card.offsetHeight;
+  const raised=what=>{ const c=box(card), talk=box($("scroll")), e=box(entry), a=box(rise), last=$("message-"+room.messages.at(-1).id);
+    check(up() && !book.talking() && aligned(c.height,high) && aligned(c.bottom,innerHeight) && aligned(a.top+15,c.top) && aligned(a.left+a.width/2,c.left+c.width/2) && talk.top>=c.top+15 && talk.bottom<=e.top && e.left>=c.left && e.right<=c.right &&
+      middle(rise) && middle($("who")) && readerFits() && rise.title==="Hide latest messages" && rise.getAttribute("aria-expanded")==="true","the card is out of place "+what+" "+[up(),high,c.top,c.bottom,a.top,talk.top,talk.bottom,e.top]);
+    check(!last || !last.offsetHeight || box(last).bottom<=talk.bottom+1 && box(last).bottom>talk.bottom-90,"the newest message is not in view "+what+" "+[last && box(last).bottom,talk.bottom]);
+    const words=$("log").querySelector(".msg:not(.me) .body"); check(!words || box(words).left>=box(entry).left-1 && box(words).right<=box(entry).right+1,"messages wider than the message box "+[box(words).left,box(words).right,box(entry).left,box(entry).right]); };
+  const lowered=what=>{ check(!up() && !card.offsetHeight && !$("scroll").offsetHeight && rise.getAttribute("aria-expanded")==="false" && rise.title.startsWith("Show latest messages"),"the card stayed "+what); };
+  talkTo("gpt"); await settled(); check(!rise.offsetWidth,"an arrow in the whole chat"); leaveChat(); await settled(); doc.scrollTop=0; await tick(); checkReadingControls();
+  rise.click(); await settled(); raised("after a tap"); if(narrow.matches) check(barsInPlace() || !splitView,"bars");
+  { const seat=box($("who")).top; rise.click(); await settled(); lowered("after a second tap"); check(aligned(box($("who")).top,seat),"the message box moved with the card"); checkReadingControls(); }
+  // An answer lights the arrow. In the open card it simply appears.
+  await ask("Is this readable?"); await until(()=>rise.classList.contains("news") && !room.busy,"the arrow does not tell of an answer"); await settled();
+  rise.click(); await settled(); await tick(); raised("with a new answer"); check(!rise.classList.contains("news"),"the dot stayed on the open card");
+  await ask("Is this readable?"); await until(()=>!room.busy,"no answer"); await tick(); await tick(); raised("after an answer"); check(!rise.classList.contains("news"),"a dot on the open card");
+  // Its links work. View changes puts the card away, and a change also shows itself once the card is folded.
+  await ask("[[Combined|Joined]]"); await until(()=>!$("book-count").hidden && !room.busy,"no change came"); await tick(); await settled();
+  check(up() && !reviewShown(),"a change got in the way of the card");
+  { const link=[...$("log").querySelectorAll(".view-changes")].at(-1); check(middle(link),"View changes cannot be reached"); link.click(); }
+  await until(()=>reviewShown() && !card.offsetHeight,"View changes did not put the card away"); await settled(); lowered("under review"); check(doc.querySelector(".fixed ins"),"no change in the text"); checkReadingControls();
+  toast("Saved. A longer notice shows how it stays clear of the review bar."); await tick(); check(box($("toast")).bottom<=box(bar).top,"notice covers the review bar"); $("toast").hidden=true;
+  rise.click(); await settled(); raised("during a review"); check(!bar.offsetHeight && $("book-context").offsetHeight,"the review bar fills the card");
+  rise.click(); await settled(); check(reviewShown(),"the review bar did not come back"); await drop();
+  rise.click(); await settled(); await ask("[[Combined|Joined]]"); await until(()=>!$("book-count").hidden && !room.busy,"no change came"); await tick(); await settled();
+  rise.click(); await settled(); await until(reviewShown,"the change did not show itself after the card"); await drop();
+  // The keyboard of a touch screen takes the room of the card, which comes back after the writing.
+  rise.click(); await settled(); input.focus(); await settled();
+  check(up()===!handsOn && (!handsOn || !rise.offsetHeight),"the card next to the keyboard"); input.blur(); await settled(); raised("after writing");
+  input.focus(); input.value="Is this readable?"; input.dispatchEvent(new Event("input",{bubbles:true})); await settled(); await submit(); if(handsOn) input.blur(); await until(()=>!room.busy,"no answer"); await settled(); await tick(); raised("after sending"); input.blur(); await settled();
+  // Escape, and the whole chat in its place.
+  document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})); await settled(); lowered("after Escape");
+  rise.click(); await settled(); $("chat-show").click(); await settled(); check(!up() && !card.offsetHeight && !rise.offsetWidth && book.talking() && barsInPlace(),"the whole chat did not take the place of the card"); leaveChat(); await settled(); lowered("after the whole chat");
+  // With real movement: the text and the message box stand still, also at the end of the text and when the author changes direction half way.
+  { const reduced=matchMedia, still=reduced("(prefers-reduced-motion: reduce)").matches && watch("(prefers-reduced-motion: reduce)").matches; matchMedia=watch;
+    const all=[...doc.querySelectorAll(".book-para")], line=()=>all.find(p=>box(p).top>box(doc).top+90) || all.at(-1), size=[doc.clientWidth,doc.clientHeight].join();
     for(const where of [0,.5,1]){
-      doc.scrollTop=where*(doc.scrollHeight-doc.clientHeight); await tick();
-      const p=line(), y=p.getBoundingClientRect().top, box=entry.getBoundingClientRect().top, stays=what=>check(Math.abs(p.getBoundingClientRect().top-y)<.5 && aligned(entry.getBoundingClientRect().top,box),what+" moved the text at "+where+" "+[y,p.getBoundingClientRect().top,box,entry.getBoundingClientRect().top]);
-      $("chat-hide").click(); stays("folding"); check(still || shell.classList.contains("sinking") && card.offsetHeight===usual && doc.getBoundingClientRect().bottom===innerHeight,"the card does not slide down");
-      await tick(); stays("the card on its way down");
-      if(where===.5) check(still || card.getBoundingClientRect().top>innerHeight-usual+5,"the card stands still");
-      else await settled();
-      stays("the folded card"); const from=card.offsetHeight ? card.getBoundingClientRect().top : innerHeight;
-      $("chat-show").click(); stays("raising"); check(still || shell.classList.contains("rising") && card.getBoundingClientRect().top<=from+1 && card.getBoundingClientRect().top>=from-60,"the card jumps on its way "+[from,card.getBoundingClientRect().top]);
-      await settled(); stays("the raised card"); check(beside() && barsInPlace() && aligned(card.offsetHeight,usual),"the card did not arrive");
+      doc.scrollTop=where*(doc.scrollHeight-doc.clientHeight); await tick(); shell.classList.remove("bars-away"); await tick(); await settled();
+      const p=line(), y=box(p).top, seat=box(entry).top, stays=what=>check(Math.abs(box(p).top-y)<.5 && aligned(box(entry).top,seat) && [doc.clientWidth,doc.clientHeight].join()===size,what+" moved the text at "+where+" "+[y,box(p).top,seat,box(entry).top]);
+      const start=box(rise).top; rise.click(); stays("raising"); check(still || Math.abs(box(rise).top-start)<30 && box(card).top>innerHeight-60,"the card jumps up "+[start,box(rise).top,box(card).top]);
+      await tick(); stays("the card on its way up"); if(where!==.5) await settled(); stays("the card"); const from=box(card).top;
+      rise.click(); stays("folding"); check(still || shell.classList.contains("sinking") && box(card).top>=from-1 && (where===.5 || box(card).top<from+60),"the card jumps down "+[from,box(card).top]);
+      await settled(); stays("the folded card"); lowered("at "+where);
     }
-    check(!document.getAnimations().some(a=>a.effect.target===card),"a movement was left behind"); matchMedia=reduced;
+    check(!document.getAnimations().some(a=>a.effect.target===card),"a movement was left behind");
+    // A pull at the upper edge moves the card. A short one lets it spring back, a longer one folds it.
+    doc.scrollTop=0; await tick(); rise.click(); await settled(); for(const grip of [card,rise]) grip.setPointerCapture=()=>{};
+    const pull=(grip,by)=>{ const x=box(card).left+40, y=box(card).top+8, put={clientX:x,button:0,bubbles:true,cancelable:true};
+      grip.dispatchEvent(new PointerEvent("pointerdown",{...put,clientY:y})); grip.dispatchEvent(new PointerEvent("pointermove",{...put,clientY:y+by}));
+      const now=box(card).top; grip.dispatchEvent(new PointerEvent("lostpointercapture",{bubbles:true})); if(grip===rise) rise.click(); return now; };
+    const top=box(card).top; check(card.contains(document.elementFromPoint(box(card).left+40,top+8)),"the edge of the card cannot be reached "+[document.elementFromPoint(box(card).left+40,top+8)?.id,document.elementFromPoint(box(card).left+40,top+8)?.className,top,box($("scroll")).top,getComputedStyle(card).pointerEvents]);
+    check(aligned(pull(card,30),top+30),"the card does not follow a pull"); await settled(); raised("after a short pull");
+    check(aligned(pull(rise,40),top+40),"the card does not follow its arrow"); await settled(); await tick(); raised("after a short pull at the arrow");
+    pull(rise,120); await settled(); lowered("after a long pull"); await tick(); await tick(); rise.click(); await settled(); raised("after a pull and a tap"); matchMedia=reduced;
     // A comment on words near the foot of the text opens clear of the card, and of the message box while that is folded.
-    for(const low of [false,true]){
-      if(low){ leaveChat(); await settled(); }
+    if(!handsOn) for(const low of [false,true]){
+      if(low){ rise.click(); await settled(); }
       doc.scrollTop=0; await tick();
-      const foot=(low ? entry : card).getBoundingClientRect().top, p=all.findLast(p=>p.getBoundingClientRect().bottom<foot-6), r=document.createRange(); r.selectNodeContents(p);
+      const foot=(low ? entry : card).getBoundingClientRect().top, p=all.findLast(p=>box(p).bottom<foot-6), r=document.createRange(); r.selectNodeContents(p);
       check(p,"no paragraph above the card"); book.comments.open({text:"",...book.comments.pick(r)},r.getBoundingClientRect());
-      const b=$("comment-box"); await until(()=>b.offsetHeight && b.getBoundingClientRect().bottom<=foot && b.getBoundingClientRect().top>=doc.getBoundingClientRect().top,"the comment is covered "+low+" "+[b.getBoundingClientRect().top,b.getBoundingClientRect().bottom,foot]);
+      const b=$("comment-box"); await until(()=>b.offsetHeight && box(b).bottom<=foot && box(b).top>=box(doc).top,"the comment is covered "+low+" "+[box(b).top,box(b).bottom,foot]);
       book.comments.finish(); check(b.hidden && !room.comments.length,"an empty comment was kept"); }
-    $("chat-show").click(); await settled(); }
-  // Hidden on a wide screen means folded on an upright one, and the other way round.
+    else { rise.click(); await settled(); } }
   leaveChat(); await settled();
 }
 if(narrow.matches && !splitView){
@@ -251,7 +266,7 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
   if(r.width){
     check(arrow.title==="Back to text" && foldArrows()==="right left" && r.width===knob && r.height===knob &&
       arrow.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)) && Math.abs(centerY(arrow)-centerY($("title")))<1 &&
-      (!narrow.matches || stacked || !offLine("menu","plans")),"arrow placement");
+      (!narrow.matches || !offLine("menu","plans")),"arrow placement");
     input.value="A line begun without the text"; arrow.click();
     await until(()=>book.active() && doc.querySelector(".book-para"),"arrow did not open the text");
     check(!$("scroll").offsetHeight,"the arrow should show the text, not the chat");
@@ -280,7 +295,7 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
   check(pair.every(n=>[...n.querySelectorAll(".foot button")].filter(b=>b.offsetWidth).every(b=>b.offsetHeight>=(tablet ? 40 : narrow.matches || handsOn ? 36 : 32) && b.getBoundingClientRect().right<=innerWidth)) && readerFits(),"closing row of an answer");
   activateCommand("plan"); await tick();
   check(book.active() && $("options").offsetWidth && input.placeholder==="What should the plan cover?" && $("who").hidden && !$("send").hidden && readerFits() &&
-    [...document.querySelectorAll("input[name=author]")].every(n=>n.checkVisibility()),"a plan next to the text");
+    [...optionBox("plan").children].every(n=>n.checkVisibility()),"a plan next to the text "+JSON.stringify([book.active(),$("options").offsetWidth,input.placeholder,$("who").hidden,$("send").hidden,readerFits(),[...optionBox("plan").children].map(n=>n.checkVisibility()),document.documentElement.scrollWidth,innerWidth]));
   $("clear-mode").click(); check(book.active() && !$("options").offsetWidth && $("who").offsetWidth,"plan not cancelled");
   const quoted=room.messages.at(-1).id; setQuote(quoted); check(!$("reply-preview").hidden && readerFits(),"reply next to the text"); setQuote(null);
   openThread(ids[0]); await wait(ids[0]); ask("gpt");

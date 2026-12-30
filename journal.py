@@ -217,7 +217,7 @@ def grouped(data):
     messages, plans = data["messages"], data.get("plans", {})
     of, found = {}, []  # The matter of a message, and of the request for a draft
     adopted = {p["message"] for p in plans.values()}
-    request = {}
+    request, made, taken = {}, {}, {}  # What came from using a consensus: its changes, and the decisions that took them over
 
     def step(matter, m, kind, **more):
         if matter is None:
@@ -231,8 +231,16 @@ def grouped(data):
         stage = m.get("stage") if m.get("status") == "ok" else None
         if m["who"] == "user" and not m.get("aside") and not m.get("plan"):
             request = m
-            if m.get("uses") and m["uses"] in of:
-                of[m["uses"]]["used"] = True  # Its changes are among the drafts.
+        for p in m.get("proposals") or ():
+            # A change to such a change counts as well, unless it came from something else.
+            before = [made.get(i) for i in (p.get("follows") or m.get("follows"), *(p.get("replaces") or ()))]
+            source = of.get(request["uses"]) if request.get("uses") else next(filter(None, before), None)
+            if source is not None:
+                made[p["id"]] = source
+        if m["who"] == "system" and m.get("revisions") and m.get("proposal") in made:
+            taken[m["id"]] = made[m["proposal"]]
+        for i in m.get("undoes") or ():
+            taken.pop(i, None)
         if stage == "summary":
             step(of.get(request.get("refresh_summary")), m, "consensus")
         elif stage in ("draft", "final"):
@@ -247,6 +255,8 @@ def grouped(data):
             source = of.get(plans[m["report_for"]]["message"])
             if source:
                 step(source, m, "report", plan=m["report_for"], imported=bool(m.get("imported")))
+    for matter in taken.values():
+        matter["used"] = True
     return found
 
 

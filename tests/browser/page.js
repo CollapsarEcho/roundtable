@@ -541,6 +541,21 @@ if(handsOn){ // While writing, the keyboard covers the bar at the foot of the sc
   $("log").append(card); const lines=n=>{ const r=document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map(b=>Math.round(b.top))).size; };
   check([...card.querySelectorAll("th")].every(n=>lines(n)===1) && card.querySelector(".table").getBoundingClientRect().right<=column.right+1 && $("scroll").scrollWidth<=$("scroll").clientWidth,"words broken in a table "+[...card.querySelectorAll("th")].map(lines)); card.remove();
 }
+{ // The mode and its choices are capsules above the message box, like a reply: one tap each, and the keyboard stays.
+  $("toast").hidden=true; const mode=document.querySelector(".mode"), r=n=>n.getBoundingClientRect(), entry=input.closest(".entry"), kept=asked, chips=()=>[...$("options").children].filter(n=>n.offsetWidth);
+  ask(PARTNER);
+  for(const [name,first,next,count] of [["plan",PARTNER,"gpt",2],["debate","2","3",3]]){
+    activateCommand(name); await tick();
+    const buttons=[...optionBox(name).children], [a,b]=chips(), press=new MouseEvent("mousedown",{bubbles:true,cancelable:true});
+    check(mode.textContent==="/"+name && chips().length===2 && buttons.length===count && option(name)===first,"the choices of /"+name+" "+$("options").textContent);
+    check([a,b].every(n=>n.offsetHeight===36 && r(n).right<=r(entry).right+1 && n.scrollWidth<=n.clientWidth+1 && getComputedStyle(n).backgroundColor===getComputedStyle(a).backgroundColor) && Math.abs(r(a).left-r(entry).left)<=1 && r(b).bottom+4<=r(entry).top && r(a).top===r(b).top,"the capsules of /"+name+" "+JSON.stringify([r(a),r(b),r(entry)]));
+    const hit=(n,y)=>document.elementFromPoint(r(n).left+r(n).width/2,y)?.closest("button")===n; check(buttons.every(n=>n.offsetWidth>=36 && hit(n,r(n).top-9) && hit(n,r(n).bottom+1)),"small targets in /"+name+" "+JSON.stringify(buttons.map(n=>[r(n).top,r(n).bottom,...[-9,31].map(d=>{ const at=document.elementFromPoint(r(n).left+r(n).width/2,r(n).top+d); return at?.id || at?.className || at?.tagName; })])));
+    const pick=buttons.find(n=>n.dataset.value===next); pick.dispatchEvent(press); pick.click(); check(press.defaultPrevented && option(name)===next && buttons.filter(n=>n.ariaChecked==="true").length===1 && document.activeElement===input,"a tap on a choice of /"+name);
+  }
+  { const real=api, sent=[]; api=async(path,body)=>{ sent.push(body); throw Error("Stop here"); }; input.value="Which one?"; input.dispatchEvent(new Event("input")); await submit(); check(sent[0]?.rounds===3 && sent[0].mode==="debate","the rounds were not sent "+JSON.stringify(sent));
+    activateCommand("plan"); setOption("plan","gpt"); await submit(); check(sent[1]?.targets.join()==="gpt" && sent[1].mode==="plan","the author was not sent "+JSON.stringify(sent)); api=real; $("send-error").textContent=""; input.value=""; input.dispatchEvent(new Event("input")); }
+  setOption("debate",2); $("clear-mode").click(); check(currentMode==="ask" && !chips().length,"the mode does not go"); ask(kept); input.blur(); await tick();
+}
 { // A whole debate stands in one frame, half in the colour of each side. Its rounds pair both speakers, whichever finishes first.
   const said=(id,who,stage,group,label)=>({id,who,stage,group,label,status:"ok",ts:plan.ts,text:stage==="summary" ? "### Consensus\nUse vectors.\n\n### Next step\nAdd a test." : wideText});
   const own=(id,more)=>({id,who:"user",text:"One more point",ts:plan.ts,...more}), box=n=>n.getBoundingClientRect();
@@ -564,7 +579,8 @@ if(handsOn){ // While writing, the keyboard covers the bar at the foot of the sc
         (wide ? aligned(a.bubble.top,b.bubble.top) && a.bubble.right<b.bubble.left : aligned(a.bubble.left,b.bubble.left) && (a.bubble.top>=b.face.bottom || b.bubble.top>=a.face.bottom)),"the two views of a round "+JSON.stringify([a,b]));
     }
   };
-  checkRounds(); drawLog(); checkRounds();
+  checkRounds(); drawLog(); checkRounds(); refreshDecision("r1"); refreshDecision("r2"); checkRounds();
+  { const card=turnCard({...said("ok","gpt","critique","g9"),text:"It holds.\n[No substantive objection]"}); check(card.querySelector(".agreed").textContent==="No substantive objection" && !card.querySelector(".bubble").textContent.includes("["),"the mark for the server is on the screen "+card.textContent); }
   receive({type:"live",all:{[PARTNER]:{...agent,group:"g3",stage:"critique",label:"Critique, round 2"}}});
   const last=[...$("log").querySelectorAll(".round")].at(-1);
   check(last.querySelectorAll(".msg").length===2 && last.querySelector("[data-live]") && wholes().length===had+1,"late speaker outside its round");
@@ -573,12 +589,15 @@ if(handsOn){ // While writing, the keyboard covers the bar at the foot of the sc
   check(!last.querySelector("[data-live]") && last.querySelectorAll(".msg").length===2,"finished reply overlaps its live card");
   receive({type:"live",all:{[PARTNER]:{...agent,stage:"summary",text:"Both agree"}}});
   const heads=()=>[...whole().querySelectorAll(".round-title")];
+  { const name=heads().at(-1); // It has a name until its own heading arrives, and never two.
+    const wrote=text=>{ room.live[PARTNER].text=text; fillLive(PARTNER,room.live[PARTNER]); };
+    wrote("## Consensus\nBoth"); check(!name.offsetHeight && whole().lastElementChild.querySelector(".bubble h3"),"the running consensus is named twice"); wrote("Both agree"); check(name.offsetHeight>0,"the running consensus lost its name"); }
   check(whole().lastElementChild.dataset.live===PARTNER && heads().at(-1).textContent==="Consensus" && whole().lastElementChild.contains(heads().at(-1)) && box(heads().at(-1)).bottom<=box(whole().lastElementChild.querySelector(".bubble")).top && !whole().lastElementChild.querySelector(".meta"),"the consensus has no name while it is written "+heads().map(n=>n.textContent));
   message(said("r8",PARTNER,"summary")); receive({type:"live",all:{}}); room.busy=null;
   const card=whole().querySelector(".summary-card"), order="r1,r2,r3,r4,r5,r7,r6,r8";
   check(ids()===order && getComputedStyle(card).borderTopWidth==="0px" && aligned(box(card).left,box(whole().querySelector(".round")).left),"the consensus stands in a frame of its own "+ids());
-  check(heads().map(n=>n.textContent).join("|")==="Independent views|Critique|Critique, round 2|Consensus" && heads().every(n=>aligned(box(n).left,box(heads()[0]).left) && getComputedStyle(n).fontSize===getComputedStyle(heads()[0]).fontSize) &&
-    card.firstElementChild===heads().at(-1) && !card.querySelector("header") && aligned(box(card.querySelector(".body")).left,box(card).left),"the names of the rounds and the consensus "+heads().map(n=>[n.textContent,box(n).left]));
+  check(heads().map(n=>n.textContent).join("|")==="Independent views|Critique|Critique, round 2" && heads().every(n=>aligned(box(n).left,box(heads()[0]).left) && getComputedStyle(n).fontSize===getComputedStyle(heads()[0]).fontSize) &&
+    card.firstElementChild.matches(".bubble") && card.querySelector(".body").textContent.startsWith("Consensus") && !card.querySelector("header") && aligned(box(card.querySelector(".body")).left,box(card).left),"the names of the rounds and the consensus "+heads().map(n=>[n.textContent,box(n).left]));
   // The chat goes on below the frame. A reload shows the same.
   message(own("r9")); message(said("r10","gpt","answer")); const after=()=>[...$("log").children].slice(-2).map(n=>n.id).join();
   check(after()==="message-r9,message-r10" && ids()===order && box(whole()).bottom<box($("message-r9")).top,"later messages stand in the debate");
@@ -636,13 +655,17 @@ for(const n of [50,74,200,300]){
     drawLog(); check($("log").childElementCount===n+5,"a reconnect dropped what was on the page"); stick=true; follow();
   }
 }
-{ // The message box of a chat rests in one row on a phone, opens for writing and folds again. The end of the chat stays above it.
+{ // The message box of a chat rests in one row, opens for writing and folds again. The end of the chat stays above it.
   const type=text=>{ input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); };
   const high=()=>Math.round(input.closest(".entry").getBoundingClientRect().height), still=()=>until(()=>!input.closest(".entry").matches(".moving") && !input.closest(".entry").getAnimations().length,"the box did not settle");
   const last=()=>$("log").lastElementChild.getBoundingClientRect().bottom<=$("composer").getBoundingClientRect().top+1;
   room.busy=null; type(""); input.blur(); drawComposer(); await still(); checkCompactBox(); const rest=high(), slim=resting(); stick=true; follow();
-  input.focus(); await still(); await tick(); checkCompactBox(); check((high()>rest+30)===slim && last(),"tapping the message box "+[slim,rest,high(),last()]);
-  type("Some words"); input.blur(); await still(); check(high()>=rest && (high()>rest+30)===slim,"the box folded over words"); type(""); await still(); check(high()===rest && last(),"the box did not fold "+[rest,high(),last()]);
+  check(slim,"the message box does not rest in one row");
+  if(!handsOn){ input.focus(); await still(); checkCompactBox(); check(high()===rest,"the cursor alone opened the message box"); type("W"); await still(); checkCompactBox(); check(high()>rest+30 && last(),"the first letter does not open it");
+    type(""); await still(); check(high()>rest+30,"it folded under the cursor"); input.blur(); await still(); check(high()===rest,"it stays open without words"); }
+  tapBox(); await still(); await tick(); checkCompactBox(); check(high()>rest+30 && last(),"tapping the message box "+[rest,high(),last()]);
+  if(!handsOn){ $("who").focus(); await still(); check(high()>rest+30,"it folded while the keys go on to its buttons"); input.focus(); }
+  type("Some words"); input.blur(); await still(); check(high()>rest+30,"the box folded over words"); type(""); await still(); check(high()===rest && last(),"the box did not fold "+[rest,high(),last()]);
 }
 { // The start page is the logo and one line. The first use leads to the assistants and to a folder: one they know, or a path.
   const was={room,overview,api,newThread}, agents=overview.agents, box=$("empty"), sent=[], opened=[]; room=null; $("log").hidden=true;
@@ -697,7 +720,7 @@ for(const n of [50,74,200,300]){
   receive({type:"seats",seats:["gpt-a","gpt-b"]});
   const lines=[...$("empty").querySelectorAll(".seats .speaker")].map(n=>n.textContent);
   check(lines.join()==="A · Astra 6.3 · xhigh,B · Astra 6.3 · xhigh" && asked==="gpt-a" && $("who").dataset.seat==="gpt-a" && $("who").querySelector(".letter").textContent==="A" && $("text").placeholder==="Message GPT A","two of a kind "+lines+" "+$("text").placeholder);
-  check([...document.querySelectorAll("input[name=author]")].map(n=>n.value).join()==="gpt-a,gpt-b" && document.querySelector(".opt[data-for=plan]").textContent.includes("GPT B drafts, GPT A critiques"),"who drafts a plan");
+  check([...optionBox("plan").children].map(n=>n.dataset.value+" "+n.title).join()==="gpt-a GPT A drafts, GPT B critiques,gpt-b GPT B drafts, GPT A critiques","who drafts a plan");
   $("who").click(); const strip=[...$("who-strip").children], colors=strip.map(n=>getComputedStyle(n.querySelector("svg:last-of-type")).color);
   check(strip.map(n=>n.title).join()==="Both,GPT A,GPT B" && colors[1]!==colors[2] && colors[0]===colors[2],"the two are hard to tell apart "+colors); strip[2].click();
   check(asked==="gpt-b" && $("send").dataset.agent==="gpt-b","the second one was not chosen");
@@ -724,7 +747,7 @@ for(const n of [50,74,200,300]){
   api=async(path,body)=>{ sent.push(body); room.choices={...room.choices,[body.agent]:{model:body.model,effort:body.effort}}; receive({type:"choices",choices:room.choices}); return {}; };
   $("toast").hidden=true; // Left over from an earlier check.
   const kept=room.choices; room.busy=null; room.choices={}; $("log").hidden=false; type(""); input.blur(); ask("gpt"); await still();
-  if(resting()) check(!$("model-names").offsetWidth,"a model name in the single row");
+  check(resting() && !$("model-names").offsetWidth,"a model name in the single row");
   type("Some words"); await still();
   {
     const entry=()=>rect(input.closest(".entry")), frame=()=>rect(low ? sheet2 : strip()), here=()=>rect(names()[0]), mid=r=>r.top+r.height/2;
@@ -744,7 +767,7 @@ for(const n of [50,74,200,300]){
     { // On a computer the cursor stays where it was. On a touch screen the keyboard leaves and does not come back on its own. The box keeps its two rows and shows the choice.
       const written=()=>document.activeElement===input, tap=n=>n.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})), name=()=>names()[0].textContent;
       for(const words of ["Some words",""]){
-        type(words); input.focus(); await still(); names()[0].click(); await still();
+        type(words); tapBox(); await still(); names()[0].click(); await still();
         check(low ? sheet2.contains(document.activeElement) : written(),"the focus with an open card is on "+(document.activeElement.id || document.activeElement.tagName));
         check(!!strip() && (low && !handsOn || !input.closest(".entry").matches(".slim")),"the message box folds under the card");
         rows(1)[1].click(); await still(); check(!strip() && written()===!handsOn && name()==="Astra 6.3 · medium" && !!$("model-names").offsetWidth && input.value===words,"after a choice "+[document.activeElement.id,name(),words]);

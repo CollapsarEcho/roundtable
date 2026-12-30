@@ -275,7 +275,7 @@ if(sheet.matches) {
       "wrong chat icon or recipient for "+name);
   };
   typeNote("");
-  input.focus();
+  tapBox(); await settled();
   checkChatSpeaker("gpt");
   checkCompactEntry();
   const idleBox=rect($("send").querySelector("svg"));
@@ -401,7 +401,7 @@ await tick();
 await tick();
 await tick();
 check(!modal.open && $("book-index").textContent.includes("Brief section") && tiny.getBoundingClientRect().top>docTop() && book.section().length,"the contents led elsewhere "+$("book-index").textContent);
-if(!reduced && !stacked){
+if(!reduced){
   // One message box for both. Its lower edge, logo and arrow stay where they are while the pages change. Side by side it
   // travels from its old place to the new one.
   matchMedia=watch;
@@ -434,7 +434,7 @@ if(!reduced && !stacked){
   await end(false);
   same(box(frame),under[0],"the message box did not return to its place");
   // Writing opens the second row, and an empty box closes it again. In a wide window the cursor goes along with the box.
-  input.focus(); await settled();
+  tapBox(); await settled();
   check(box(frame).height>=51+discSize-1 && aligned(box(frame).bottom,handsOn ? innerHeight-(tablet ? 8 : 4) : under[0].bottom) && box(input).bottom<=box($("who")).top,"no second row for writing "+[box(frame).height,innerHeight-box(frame).bottom]);
   if(splitView){ book.talk(); await settled(); check(document.activeElement===input,"the cursor stayed behind"); $("chat-hide").click(); await settled(); check(document.activeElement===input,"the cursor stayed in the chat"); }
   input.blur(); await settled(); same(box(frame),under[0],"the second row stayed");
@@ -449,11 +449,16 @@ check(barsInPlace(),"the header moved when opening the chat");
 check(["composer","book-shade"].every(id=>!parseFloat(getComputedStyle($(id)).borderTopWidth)),"line above the message box");
 if(!narrow.matches && !reduced){
   // Beside the sidebar every part goes straight from its old place to its new one, also when the sidebar turns around on the way.
+  // Where they do not share the screen, this holds for the whole chat, and for the text with the newest messages on a card.
   matchMedia=watch;
-  const parts=()=>[...(stacked ? [] : [doc]),$("book-pages"),$("book-index"),$("book-menu"),$("log"),$("title"),input.closest(".entry"),$("who"),$("send")].map(n=>n.getBoundingClientRect().left);
+  for(const view of splitView ? ["both"] : ["chat","text"]){
+  if(view==="text"){ leaveChat(); await settled(); $("chat-rise").click(); await settled(); }
+  const paper=[...(splitView ? [doc] : []),$("book-pages"),$("book-index"),$("book-menu")], all=[...(view==="chat" ? [] : paper),...(view==="text" ? [$("book-card"),$("chat-rise")] : [$("title")]),$("log"),input.closest(".entry"),$("who"),$("send")];
+  const parts=()=>all.map(n=>n.getBoundingClientRect().left);
   const hold=p=>sideMove.forEach(m=>{ m.pause(); m.currentTime=p*m.effect.getTiming().duration; }), near=(a,b)=>a.every((x,i)=>Math.abs(x-b[i])<1.5);
   const old=parts(); showSide(false); check(sideMove.length>5,"the page does not slide"); hold(0);
   check(near(parts(),old),"parts jumped at the start "+JSON.stringify([old,parts()]));
+  check(view!=="chat" || doc.getBoundingClientRect().right<=0,"the text came onto the screen");
   hold(.3); const some=parts(), panes=[doc,$("scroll")].map(n=>[n.scrollLeft,n.scrollWidth-n.clientWidth]);
   check(panes.every(([x])=>!x),"a pane scrolls sideways on the way "+JSON.stringify(panes));
   showSide(true); hold(0); check(near(parts(),some),"parts jumped when turning around "+JSON.stringify([some,parts()]));
@@ -461,6 +466,8 @@ if(!narrow.matches && !reduced){
   showSide(false); hold(.3); const way=parts(); sideMove[0].finish(); await until(()=>!sideMove.length && !$("app").matches(".side-moving"),"the movement did not end");
   const now=parts(); check(way.every((x,i)=>x<=Math.max(old[i],now[i])+1.5 && x>=Math.min(old[i],now[i])-1.5),"parts went too far "+JSON.stringify([old,way,now]));
   check(old.some((x,i)=>Math.abs(x-now[i])>50),"nothing moved"); showSide(true); sideMove[0].finish(); await until(()=>!sideMove.length,"the movement did not end");
+  if(view==="text"){ $("chat-rise").click(); await settled(); talkTo(PARTNER); await settled(); }
+  }
   matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
 }
 if(narrow.matches){ // The projects list covers the whole height, also over a chat that lies on the manuscript.

@@ -6,33 +6,34 @@ function makeReader() {
   const panel = $("book"), article = $("book-pages"), shell = panel.closest(".room"), header = shell.querySelector(".top");
   const input = $("text"), entry = input.closest(".entry"), dock = $("composer");
   // On a phone the header floats over the page, so it can slide away without moving the text. Match --head in style.css.
+  let awake = false; // See fit(). The first drawing of the page asks for it already.
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
   const tablet = matchMedia("(min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse)");
   const bars = () => narrow.matches && !beside() ? tablet.matches ? 68 : 55 : 0;
-  const paged = matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 899px), (max-width: 1049px) and (orientation: landscape), " + handheld);
+  const paged = matchMedia("(max-width: 1049px), (orientation: portrait)");
   // Text and chat are both visible: side by side, or one above the other on a portrait monitor.
-  const split = matchMedia("(min-width: 1050px) and (orientation: landscape), " +
-    "(min-width: 600px) and (min-height: 900px) and (orientation: portrait) and (hover: hover)");
+  const split = matchMedia("(min-width: 1050px) and (orientation: landscape)");
   const beside = () => talking && split.matches;
-  // On a portrait monitor the chat lies below the text, as a card.
-  const tall = matchMedia("(orientation: portrait)"), stacked = () => split.matches && tall.matches;
   // Only the text is on screen. The message box stays with it everywhere, so the author can write while reading.
-  const folded = () => !!opened && (stacked() ? chatHidden : !talking);
-  const chatting = () => talking && !folded(); // Its messages are on screen.
+  const folded = () => !!opened && !talking;
+  const chatting = () => talking; // Its messages are on screen.
+  const card = $("book-card"), rise = $("chat-rise");
+  let peeking = false, resume = false; // The newest part of the chat lies over the text as a card, or will again after writing.
   const away = node => active() && talking && paged.matches && panel.contains(node); // In the text while it waits beside the screen.
   // The chat is the ordinary one, with its own header and message box. The reader has its own bar. A wide
   // screen shows both, a phone one at a time.
   function arrange() {
     const apart = beside();
     shell.classList.toggle("apart",apart);
-    shell.classList.toggle("chat-low",stacked() && folded());
-    shell.classList.toggle("text-only",!stacked() && folded());
+    shell.classList.toggle("text-only",folded());
+    shell.classList.toggle("peek",peeking);
+    rise.setAttribute("aria-expanded",String(peeking));
     shell.classList.toggle("discuss",!opened || talking); // The chat is on screen, alone or with the text.
     $("chat-hide").title = apart ? "Hide chat" : "Back to text";
     $("chat-hide").setAttribute("aria-label",$("chat-hide").title);
     // The same button at the same end of the bar folds the chat away and brings it back. Its arrow shows the way the chat goes.
     // With one page at a time it shows the way to the other page: the chat at the left, the text at the right.
-    const [hide,show] = !split.matches ? ["right","left"] : stacked() ? ["down","up"] : ["left","right"];
+    const [hide,show] = split.matches ? ["left","right"] : ["right","left"];
     for (const [id,way] of [["chat-hide",hide],["chat-show",show]]) $(id).querySelector("use").setAttribute("href","#i-to-" + way);
     // An ordinary chat keeps the button once its manuscript has been read.
     shell.classList.toggle("has-text",!active() && !split.matches && !!room?.has_book && wasRead());
@@ -46,42 +47,29 @@ function makeReader() {
     try { if (localStorage.getItem("reading-" + room.id)) return true; } catch {}
     return room.messages.some(m => m.book);
   }
-  // A folded card still counts as the chat, whose message box keeps its place in the card's column.
-  let pile = stacked();
-  for (const layout of [split,tall]) layout.addEventListener("change",() => {
-    if (opened && pile !== stacked()) {
-      if (pile) talking = !chatHidden;
-      else { chatHidden = !talking; talking = true; }
-    }
-    pile = stacked();
+  split.addEventListener("change",() => {
     arrange();
     if (active() && following) { context(); locationBar(); grow(); }
   });
-  // Drag the line between text and chat, or the card by its handle. Each layout remembers its own share for the chat.
-  const divider = $("book-split"), card = $("book-card");
-  const shares = {wide:39, tall:47};
+  // Drag the line between text and chat.
+  const divider = $("book-split");
   function share(value) {
-    const key = tall.matches ? "tall" : "wide", usual = value == null;
-    const percent = Math.round(10*Math.min(75,Math.max(20,usual ? shares[key] : value)))/10;
-    shell.style.setProperty("--chat-" + key,percent + (tall.matches ? "dvh" : "%"));
-    divider.setAttribute("aria-orientation",tall.matches ? "horizontal" : "vertical");
+    const usual = value == null, percent = Math.round(10*Math.min(75,Math.max(20,usual ? 39 : value)))/10;
+    shell.style.setProperty("--chat-wide",percent + "%");
     divider.setAttribute("aria-valuenow",Math.round(percent));
     return usual ? null : percent;
   }
   function resize(value, save = true) {
-    const line = following, top = line?.node.getBoundingClientRect().top, y = panel.scrollTop;
+    const line = following, top = line?.node.getBoundingClientRect().top;
     const kept = share(value);
-    if (stacked()) keepText(y);
-    const key = "split-" + (tall.matches ? "tall" : "wide");
     // Keep the same paragraph in place while the lines rewrap.
     if (line) panel.scrollTop += line.node.getBoundingClientRect().top - top;
     follow();
-    if (save) try { kept == null ? localStorage.removeItem(key) : localStorage.setItem(key,kept); } catch {}
+    if (save) try { kept == null ? localStorage.removeItem("split-wide") : localStorage.setItem("split-wide",kept); } catch {}
   }
   // While the line is dragged, only what is on screen follows. That works if the browser knows how tall the rest is.
   function skim() {
     shell.classList.add("moving");
-    if (tall.matches) return; // The card leaves the width of the text alone.
     const whole = panel.scrollHeight;
     shell.classList.add("skim");
     if (Math.abs(panel.scrollHeight - whole) > .01*whole + 60) shell.classList.remove("skim");
@@ -105,36 +93,31 @@ function makeReader() {
   }
   function savedShare() {
     let value;
-    try { value = parseFloat(localStorage.getItem("split-" + (tall.matches ? "tall" : "wide"))); } catch {}
+    try { value = parseFloat(localStorage.getItem("split-wide")); } catch {}
     share(Number.isFinite(value) ? value : null);
   }
   // What the pointer means as a share, and the share now on screen after the limits.
   function shareAt(e) {
     const room = shell.getBoundingClientRect();
-    return 100*(tall.matches ? (room.bottom-e.clientY)/room.height : (e.clientX-room.left)/room.width);
+    return 100*(e.clientX-room.left)/room.width;
   }
-  const shareNow = () => shareAt({clientX:$("scroll").getBoundingClientRect().right, clientY:foot()});
+  const shareNow = () => shareAt({clientX:$("scroll").getBoundingClientRect().right});
   divider.onpointerdown = e => {
     if (e.button) return;
     e.preventDefault();
     divider.setPointerCapture(e.pointerId);
     divider.classList.add("dragging");
-    endSlide();
     track(); // The text may have moved a moment ago.
-    // A card pulled below its smallest height follows the pointer, and folds when it is let go there.
-    const grip = tall.matches ? e.clientY - foot() : 0, before = shareNow();
-    let moved = false, pull = 0, at = null, frame = 0;
+    let moved = false, at = null, frame = 0;
     const step = () => { // Once for each picture, however often the pointer reports.
       cancelAnimationFrame(frame);
       frame = 0;
       if (!at) return;
-      const {clientX,clientY} = at;
+      const {clientX} = at;
       at = null;
       moved = true;
       if (!shell.classList.contains("moving")) skim();
-      resize(shareAt({clientX, clientY:clientY-grip}),false);
-      pull = tall.matches ? Math.max(0,clientY-grip-foot()) : 0;
-      for (const node of parts) node.style.translate = pull ? "0 " + pull + "px" : "";
+      resize(shareAt({clientX}),false);
     };
     divider.onpointermove = e => {
       at = e;
@@ -144,53 +127,87 @@ function makeReader() {
       step();
       divider.onpointermove = divider.onlostpointercapture = null;
       divider.classList.remove("dragging");
-      if (moved && pull <= 80) resize(shareNow()); // Before the whole text takes its shape, which happens once.
+      if (moved) resize(shareNow()); // Before the whole text takes its shape, which happens once.
       lay();
-      for (const node of parts) node.style.translate = "";
-      if (pull > 80) { share(before); discuss(false,true,pull); }
-      else if (pull) slideCard(true,pull);
     };
   };
   divider.ondblclick = () => resize(null);
   divider.onkeydown = e => {
-    const by = tall.matches ? {ArrowUp:2, ArrowDown:-2}[e.key] : {ArrowRight:2, ArrowLeft:-2}[e.key];
+    const by = {ArrowRight:2, ArrowLeft:-2}[e.key];
     if (!by) return;
     e.preventDefault();
     resize(shareNow()+by);
   };
-  tall.addEventListener("change",savedShare);
   savedShare();
-  // The card slides up over the text and down again. The text stands still and the message box keeps its place.
-  const parts = [card,header,$("scroll"),divider];
+  // While only the text is on screen, the arrow above the message box brings up the newest part of the chat as a card. It
+  // slides out from below the message box, and the text behind it stands still.
+  const parts = [card,$("scroll")];
   let slide;
-  function slideCard(on, from, review) {
-    const name = on ? "rising" : "sinking", y = panel.scrollTop;
-    shell.classList.add(name);
-    keepText(y);
-    const high = card.offsetHeight, time = still() ? 0 : 280, move = (node,a,b) =>
-      node.animate([{translate:"0 " + a + "px"},{translate:"0 " + b + "px"}],{duration:time,easing:"cubic-bezier(.2,.8,.2,1)"});
-    slide = {name, moves:time ? parts.map(node => on ? move(node,from ?? high,0) : move(node,from ?? 0,high)) : []};
-    const bar = $("book-actions");
-    if (time && review?.height && bar.offsetHeight) slide.moves.push(move(bar,review.bottom-bar.getBoundingClientRect().bottom,0));
-    if (time) slide.moves[0].onfinish = endSlide; else endSlide();
+  function peek(on, animate = true, pulled = 0) {
+    if (!active() || on === peeking || on && talking) return;
+    const from = rise.getBoundingClientRect(), down = endSlide(); // Half way, it turns around where it is.
+    if (on) {
+      unfold(false);
+      comments.finish();
+      comments.fold();
+    }
+    const y = panel.scrollTop, moves = animate && !still();
+    peeking = on;
+    shell.classList.toggle("sinking",!on && moves);
+    arrange();
+    panel.scrollTop = y;
+    showBars();
+    context(); drawNews();
+    if (on) {
+      heard.clear();
+      drawNews(); remember();
+      stick = true;
+      foldLong(); follow();
+    } else if (!resume) offer();
+    if (!moves) return placeFloats();
+    const high = card.offsetHeight, lift = from.top + pulled - rise.getBoundingClientRect().top;
+    glideCard(down ?? (on ? high : pulled),on ? 0 : high,from.height && rise.offsetHeight ? lift : 0);
   }
+  function glideCard(from, to, lift) {
+    const move = (node,a,b) => node.animate([{translate:"0 " + a + "px"},{translate:"0 " + b + "px"}],{duration:280,easing:"cubic-bezier(.2,.8,.2,1)"});
+    slide = [...parts.map(node => move(node,from,to)),move(rise,lift,0)];
+    slide[0].onfinish = endSlide;
+  }
+  // The card follows a pull at its upper edge, and folds when it is let go further down.
+  let pulledAway = false;
+  for (const grip of [card,rise]) grip.addEventListener("pointerdown",e => {
+    pulledAway = false;
+    if (!peeking || e.button) return;
+    if (grip === card) e.preventDefault(); // Not a selection.
+    endSlide();
+    grip.setPointerCapture(e.pointerId);
+    let by = 0;
+    const put = way => { for (const node of [...parts,rise]) node.style.translate = way; };
+    const follow = now => {
+      const y = now.clientY - e.clientY;
+      if (!pulledAway && y < 5) return;
+      pulledAway = true;
+      put("0 " + (by = Math.max(0,y)) + "px");
+    };
+    grip.addEventListener("pointermove",follow);
+    grip.addEventListener("lostpointercapture",() => {
+      grip.removeEventListener("pointermove",follow);
+      put("");
+      setTimeout(() => { pulledAway = false; }); // After the click that may follow.
+      if (!by || !peeking) return;
+      if (by > 60) peek(false,true,by);
+      else if (!still()) glideCard(by,0,by);
+    },{once:true});
+  });
   // Ends the movement, and tells how far down the card was.
   function endSlide() {
     if (!slide) return;
-    const {name,moves} = slide, down = Math.max(0,card.getBoundingClientRect().top - (shell.getBoundingClientRect().bottom - card.offsetHeight));
+    const down = Math.max(0,card.getBoundingClientRect().bottom - shell.getBoundingClientRect().bottom);
+    for (const move of slide) { move.onfinish = null; move.cancel(); }
     slide = null;
-    for (const move of moves) { move.onfinish = null; move.cancel(); }
-    shell.classList.remove(name);
-    keepText(panel.scrollTop);
+    shell.classList.remove("sinking");
     placeFloats();
     return down;
-  }
-  // At the end of the text a taller pane would move the lines down. Room below them keeps them where they are.
-  function keepText(y) {
-    article.style.removeProperty("--hold");
-    const lack = y - (panel.scrollHeight - panel.clientHeight);
-    if (lack > 0) article.style.setProperty("--hold",Math.ceil(lack) + "px");
-    panel.scrollTop = y;
   }
   const fresh = new Set(), heard = new Set(); // While the chat is folded: changes that wait to be shown, and who answered.
   let latest; // The last message when the chat was folded.
@@ -212,9 +229,11 @@ function makeReader() {
     sink();
     placeFloats();
   }).observe($("book-actions"), {box:"border-box"});
+  // A notice stays clear of the arrow above the message box.
+  const noteFoot = () => $("toast").style.setProperty("--composer-height",dock.offsetHeight + (folded() && !peeking && rise.offsetHeight ? 41 : 0) + "px");
   // Dragging the line or changing the message box moves the notice with its side.
   for (const node of [panel,dock]) new ResizeObserver(() => {
-    $("toast").style.setProperty("--composer-height",dock.offsetHeight + "px");
+    noteFoot();
     sink();
     if (!$("toast").hidden) placeFloats();
   }).observe(node);
@@ -232,12 +251,12 @@ function makeReader() {
     const box = panel.getBoundingClientRect(), top = box.top + bars();
     const bottom = foot(box), height = bottom - top;
     // A little above the middle, but never far down a tall portrait monitor. It stays put when the message box moves away.
-    return {left:box.left, width:box.width, top, bottom, height, line:Math.min(.44*(stacked() ? height : box.bottom - top),380)};
+    return {left:box.left, width:box.width, top, bottom, height, line:Math.min(.44*(peeking ? height : box.bottom - top),380)};
   }
   // Where the text in view ends. The card and, without the chat, the message box lie over its lower part.
   function foot(box = panel.getBoundingClientRect()) {
-    return folded() ? Math.min(box.bottom,dock.getBoundingClientRect().top) :
-      stacked() && talking ? shell.getBoundingClientRect().bottom - card.offsetHeight : box.bottom;
+    return peeking ? shell.getBoundingClientRect().bottom - card.offsetHeight :
+      folded() ? Math.min(box.bottom,dock.getBoundingClientRect().top) : box.bottom;
   }
 
   // At the start the first lines count.
@@ -257,7 +276,7 @@ function makeReader() {
 
   // Reading on hides the bars and the message box. Turning back, or reaching the top, returns them.
   function slideBars() {
-    if (hand || talking && !split.matches || document.activeElement === input) return showBars();
+    if (hand || peeking || talking && !split.matches || document.activeElement === input) return showBars();
     const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
     const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
     $("book-strip").querySelector("i").style.transform = "scaleX(" + y / end + ")";
@@ -315,7 +334,8 @@ function makeReader() {
     stopEditing(true);
     remember();
     if (!switching) localFlag("book-" + room.id, false);
-    opened = talking = firstRead = false;
+    endSlide();
+    opened = talking = firstRead = peeking = resume = false;
     fresh.clear(); heard.clear(); drawNews();
     part = null;
     shell.classList.remove("book-view","bars-away");
@@ -387,7 +407,7 @@ function makeReader() {
     opened = true;
     // Choose the final column width before laying out the manuscript and its math.
     chatHidden = !!pos.chatHidden;
-    talking = stacked() || (chat && split.matches && !chatHidden);
+    talking = chat && split.matches && !chatHidden;
     notation.configure(data);
     shell.classList.add("book-view");
     arrange();
@@ -677,6 +697,7 @@ function makeReader() {
     if (next.append) next.history = previous.history.concat(added);
     shared = next;
     if (previous) showDecisions(added);
+    renewUses();
     const versions = new Map(next.history.map(m => [m.id,m]));
     saved.clear(); pending.clear();
     for (const [k,id] of Object.entries(next.saved)) if (locate(k)) saved.set(k,versions.get(id));
@@ -788,7 +809,7 @@ function makeReader() {
   // Without the chat its links are out of reach, so a change from this chat comes under review by itself. The page stays
   // where it is, and nothing interrupts what the author is writing.
   function offer() {
-    if (!fresh.size || past) return;
+    if (!fresh.size || past || peeking) return; // The card shows the answer. Its change waits until the card is away.
     if (!folded() || candidate()) fresh.clear(); // The review bar also leads to the others.
     else if (!hand && !comments.writing() && !input.value.trim()) {
       const change = reviews().find(m => fresh.has(m.id));
@@ -801,7 +822,7 @@ function makeReader() {
 
   // An answer without a change waits in the chat. The way there says so. Of several comments, some may only be answered.
   function hear(m) {
-    if (!folded() || !isAgent(m.who)) return;
+    if (!folded() || peeking || !isAgent(m.who)) return;
     if (m.answers ? m.answers.every(a => a.change) : m.book && m.revisions) return;
     heard.add(m.who);
     drawNews();
@@ -810,12 +831,11 @@ function makeReader() {
   }
 
   function drawNews() {
-    const from = [...new Set([...heard,...reviews().filter(m => fresh.has(m.id)).map(author)].filter(Boolean))];
-    const way = $("chat-show");
-    way.classList.toggle("news",!!from.length);
-    for (const seat of Object.keys(NAMES)) way.classList.toggle(seat,from.length === 1 && from[0] === seat);
-    way.title = "Show chat" + (from.length ? " · new answer from " + from.map(seat => NAMES[seat]).join(" and ") : "");
-    way.setAttribute("aria-label",way.title);
+    const from = peeking ? [] : [...new Set([...heard,...reviews().filter(m => fresh.has(m.id)).map(author)].filter(Boolean))];
+    rise.classList.toggle("news",!!from.length);
+    for (const seat of Object.keys(NAMES)) rise.classList.toggle(seat,from.length === 1 && from[0] === seat);
+    rise.title = peeking ? "Hide latest messages" : "Show latest messages" + (from.length ? " · new answer from " + from.map(seat => NAMES[seat]).join(" and ") : "");
+    rise.setAttribute("aria-label",rise.title);
   }
 
   function mark(b, on) {
@@ -1072,26 +1092,25 @@ function makeReader() {
   }
 
   // Show or hide the chat.
-  function discuss(on, animate = true, pulled) {
+  function discuss(on, animate = true) {
     if (!active()) return;
     unfold(false);
     comments.finish();
     comments.fold();
     settle();
     if (!talking || split.matches) track(); // The text may have moved a moment ago.
-    pulled = endSlide() ?? pulled;
+    endSlide();
     endCarry();
-    const from = chatting(), upright = stacked(), moves = animate && on !== from && !still() && dock.offsetWidth, moving = moves && !split.matches;
-    const before = moves && !upright && stance(), writing = split.matches && document.activeElement === input;
+    if (on) peeking = resume = false; // The whole chat takes the place of the card.
+    const from = chatting(), moves = animate && on !== from && !still() && dock.offsetWidth, moving = moves && !split.matches;
+    const before = moves && stance(), writing = split.matches && document.activeElement === input;
     // Keep the text visible throughout a slide. Toggling inherited visibility in
     // between layout reads makes WebKit restyle every formula twice.
     if (moving || swipe?.moving) shell.classList.add("sliding");
-    // The text keeps its place while its pane changes size. On a portrait monitor it only moves when the card would
-    // cover the place being read, or the one under review.
-    const anchor = upright && on && (past || focus) ? places()[place()] : following, y = panel.scrollTop;
+    // The text keeps its place while its pane changes size.
+    const anchor = following;
     const gap = () => anchor.node.getBoundingClientRect().top - panel.getBoundingClientRect().top;
-    const held = !upright && !paged.matches ? gap() : 0;
-    const review = upright ? $("book-actions").getBoundingClientRect() : null;
+    const held = !paged.matches ? gap() : 0;
     const oldWidth = panel.clientWidth, oldHeight = panel.clientHeight, opening = on && !from;
     // Keep the same line in the shared log when returning from the reader.
     if (!on && from) {
@@ -1100,24 +1119,17 @@ function makeReader() {
       latest = room.messages.at(-1)?.id;
     }
     if (on && folded() && latest !== room.messages.at(-1)?.id) discussionOffset = null; // Up to what is new.
-    talking = on || stacked();
+    talking = on;
     if (split.matches) chatHidden = !on;
     if (on) { fresh.clear(); heard.clear(); drawNews(); }
-    if (upright && animate && on !== from) shell.classList.add(on ? "rising" : "sinking"); // The text is laid out once, not again for the movement.
     arrange();
     showModels(false);
     drawButtons();
     remember();
     showBars();
     context(); locationBar(); comments.draw();
-    if (upright) {
-      if (on) {
-        const box = anchor.node.getBoundingClientRect(), {top,bottom} = readingArea(), end = Math.min(bottom,...[$("book-actions")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
-        if (box.top > end-40 || box.bottom > end && box.height < .8*(end-top)) go(anchor);
-      } else keepText(y);
-      track();
-    } else if (!paged.matches && (panel.clientWidth !== oldWidth || panel.clientHeight !== oldHeight)) {
-      if (anchor !== following || held > panel.clientHeight*.7) go(anchor);
+    if (!paged.matches && (panel.clientWidth !== oldWidth || panel.clientHeight !== oldHeight)) {
+      if (held > panel.clientHeight*.7) go(anchor);
       else { panel.scrollTop += gap() - held; lastY = panel.scrollTop; track(); }
     }
     if (folded()) grow();
@@ -1128,7 +1140,6 @@ function makeReader() {
       if (!stick) $("scroll").scrollTop = $("log").offsetTop + discussionOffset;
     }
     if (on) follow();
-    if (upright && animate && on !== from) slideCard(on,pulled,review);
     if (writing) input.focus({preventScroll:true}); // The cursor goes along.
     if (moving) {
       const after = stance();
@@ -1140,6 +1151,7 @@ function makeReader() {
   // Beside the chat the text is already in view. Only a covered page has to close the chat first.
   function uncover() {
     if (talking && !split.matches) discuss(false);
+    peek(false);
   }
 
   function jumpChange() {
@@ -1217,6 +1229,56 @@ function makeReader() {
     return link;
   }
 
+  // The change that an answer or a consensus led to: one that waits, else one that is in the text. A change to that change
+  // counts as well, unless it came from something else. Nothing is left of what was discarded.
+  function use(id) {
+    const list = room.messages;
+    let used = null;
+    for (let i = list.length - 1; i >= 0; --i) {
+      if (list[i].uses !== id) continue;
+      const end = list.findIndex((m,n) => n > i && m.who === "user" && !m.aside), made = list.slice(i + 1,end < 0 ? list.length : end).flatMap(m => (m.proposals || []).map(p => ({...m,...p})));
+      for (let change of made) {
+        for (let next; change && fate(change.id) === "waits" && (next = successor(change.id));) change = next.uses && next.uses !== id ? null : next;
+        const end = change && fate(change.id);
+        if (end === "waits") return change;
+        if (end === "used") used ||= {...change,used:true};
+      }
+    }
+    return used;
+  }
+  // The shared history covers other chats, and this chat already has a decision made a moment ago. Many buttons ask, so the
+  // records are gone through only when there are new ones.
+  let decided = {};
+  function decisionsOn(id) {
+    const own = room.messages, others = shared?.history || [];
+    if (decided.own !== own || decided.others !== others || decided.size !== own.length + others.length) {
+      const back = new Set(), steps = new Map(), known = new Set();
+      for (const list of [others,own]) for (const m of list) for (const i of m.undoes || []) back.add(i);
+      for (const list of [others,own]) for (const m of list) {
+        if (m.who !== "system" || !m.proposal || !m.revisions || back.has(m.id) || known.has(m.id)) continue;
+        known.add(m.id);
+        steps.get(m.proposal)?.push(m) || steps.set(m.proposal,[m]);
+      }
+      decided = {own,others,size:own.length + others.length,steps};
+    }
+    return decided.steps.get(id) || [];
+  }
+  function fate(id) {
+    const steps = decisionsOn(id);
+    return !steps.length || steps.at(-1).left ? "waits" : steps.some(m => Object.keys(m.revisions).length) ? "used" : "discarded";
+  }
+  function useLink(change) {
+    const link = changeLink(change);
+    if (!change.used) return link;
+    const [part,all] = tally(change.id), label = part < all ? "Accepted " + part + " of " + all : "Accepted";
+    link.dataset.outcome = label + " · " + clock(decisionsOn(change.id).at(-1).ts);
+    link.classList.add("accepted");
+    link.replaceChildren(icon("approved"),"Used");
+    link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
+    link.setAttribute("aria-label","Used · View changes");
+    return link;
+  }
+
   // What became of each comment, below the answer to all of them. A single one needs no list: its link stands in
   // the closing row. The author thinks in comments, so a row shows its comment, not a paragraph.
   function answers(m) {
@@ -1273,7 +1335,7 @@ function makeReader() {
   // Keep the original note if this log doesn't contain that proposal.
   function showDecisions(records = shared?.history || room.messages) {
     let decided = false;
-    const links = new Map([...$("log").querySelectorAll(".view-changes[data-change]")].map(link => [link.dataset.change,link]));
+    const links = new Map([...$("log").querySelectorAll(".view-changes[data-change]:not([data-use])")].map(link => [link.dataset.change,link]));
     for (const m of records) {
       if (m.undoes) { // Undone, so the change waits again.
         const link = links.get(m.reopens);
@@ -1312,21 +1374,23 @@ function makeReader() {
 
   // How many places of a change were accepted, and how many were decided on.
   function tally(id) {
-    // The shared history covers other chats, and this chat already has a decision made a moment ago.
-    const records = [...new Map([...shared?.history || [],...room.messages].map(m => [m.id,m])).values()], back = new Set(records.flatMap(m => m.undoes || []));
-    const steps = records.filter(m => m.who === "system" && m.proposal === id && m.places && !back.has(m.id)), sum = list => list.reduce((n,m) => n + m.places.length,0);
+    const steps = decisionsOn(id).filter(m => m.places), sum = list => list.reduce((n,m) => n + m.places.length,0);
     return [sum(steps.filter(m => Object.keys(m.revisions).length)),sum(steps)];
   }
 
   // A later change took the place of this one before it was decided. The same rule as in manuscript.py.
-  function overtaken(id) {
-    if (shared && Object.values(shared.pending).includes(id)) return false;
-    let old = null;
-    for (const m of room.messages) for (const p of m.proposals || []) {
-      if (old && (p.replaces?.includes(id) || (p.follows || m.follows) === id || p.comments.some(c => old.comments.includes(c)))) return true;
-      if (p.id === id) old = p;
+  const overtaken = id => !!successor(id);
+  function successor(id) {
+    if (shared && Object.values(shared.pending).includes(id)) return null;
+    let old = null, uses = null;
+    for (const m of room.messages) {
+      if (m.who === "user" && !m.aside) uses = m.uses;
+      for (const p of m.proposals || []) {
+        if (old && (p.replaces?.includes(id) || (p.follows || m.follows) === id || p.comments.some(c => old.comments.includes(c)))) return {...m,...p,uses};
+        if (p.id === id) old = p;
+      }
     }
-    return false;
+    return null;
   }
 
   async function view(message,outcome) {
@@ -1923,11 +1987,12 @@ function makeReader() {
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // The message box is the same one with the chat and with the text. On a touch screen it rests in one row, and opens to
-  // two for writing.
+  // The message box is the same one with the chat and with the text. It rests in one row, and opens to two for writing. On
+  // a computer the cursor often stands in it already, so there it opens for a click or the first letter.
   function fit(smooth) {
     if (motion) return;
-    const slim = (touch.matches || narrow.matches && !split.matches) && !input.value && document.activeElement !== input && !entry.matches(".held");
+    const at = document.activeElement, used = touch.matches ? at === input : awake && entry.contains(at);
+    const slim = !input.value && !used && !entry.matches(".held");
     if (slim === entry.classList.contains("slim")) return;
     const from = smooth && !still() && entry.offsetWidth && stance(), until = performance.now() + 200;
     entry.classList.toggle("slim",slim);
@@ -1941,11 +2006,27 @@ function makeReader() {
     box.animate(heights,options).onfinish = () => { if (!motion) entry.classList.remove("moving"); };
     words.animate(places,options);
   }
+  // The keyboard leaves no room for the card, which comes back when the writing is done.
+  shell.addEventListener("focusin",e => {
+    if (!peeking || !touch.matches || !e.target.matches("textarea,input") || $("scroll").contains(e.target)) return;
+    resume = e.target === input;
+    peek(false);
+  });
+  input.addEventListener("blur",() => { if (resume) { resume = false; peek(folded()); } });
   // After sending, the text has the whole screen again, without the keyboard.
-  const rest = () => { if (folded() && (touch.matches || narrow.matches)) input.blur(); };
-  input.addEventListener("input",() => fit());
+  const rest = () => {
+    awake = false;
+    if (folded() && (touch.matches || narrow.matches)) input.blur();
+    fit(true);
+  };
+  input.addEventListener("pointerdown",() => { awake = true; fit(true); });
+  input.addEventListener("input",() => { awake = document.activeElement === input; fit(true); });
   input.addEventListener("focus",() => { if (active()) showBars(); fit(true); });
-  input.addEventListener("blur",() => fit(true));
+  entry.addEventListener("focusout",e => { // Not when the keys go on to its buttons or models, or another window comes to the front.
+    if (!touch.matches && (entry.contains(e.relatedTarget) || $("model-sheet").contains(e.relatedTarget) || document.activeElement === input)) return;
+    awake = false;
+    fit(true);
+  });
 
   // Where the box is, and where its first line of words starts, counted from its lower left corner.
   function stance(slim = entry.classList.contains("slim")) {
@@ -2193,12 +2274,17 @@ function makeReader() {
     way.addEventListener("mousedown",e => { if (active() && split.matches && document.activeElement === input) e.preventDefault(); });
   $("chat-hide").onclick = () => active() ? discuss(false) : open(false);
   $("chat-show").onclick = () => discuss(true);
+  rise.onclick = () => { if (!pulledAway) peek(!peeking); };
+  document.addEventListener("keydown",e => {
+    if (e.key !== "Escape" || !peeking || e.defaultPrevented || e.isComposing || openPanel() || !$("model-panel").hidden || comments.writing() || hand) return;
+    peek(false);
+  });
   $("book-index").onclick = index;
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;
   $("book-menu").onclick = menu;
   $("book-exit").onclick = () => close();
-  return {active,away,fit,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
+  return {active,away,fit,use,useLink,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
     uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
     readWhat, readHere() { part = null; },
     section:() => section() && part ? part.name.flatMap(t => typeset(t)) : typeset((following.heading || following).title || shortLabel(following))};

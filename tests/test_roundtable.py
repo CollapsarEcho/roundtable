@@ -262,6 +262,24 @@ class Matters(unittest.TestCase):
         for item in self.list():
             self.assertEqual(item["title"], r.journal.names(self.data)[item["steps"][0]["message"]]["title"])
 
+    def test_a_consensus_is_used_once_a_change_from_it_is_in_the_text(self):
+        used = lambda: self.list()[0]["used"]
+        self.add("user", "Is the opening clear?")
+        agreed = self.add("claude", "## Consensus\nSay it first", "summary")
+        self.add("user", "Revise the text along this consensus.", uses=agreed)
+        self.add("gpt", "Done.", "rewrite", proposals=[dict(id="c1")])
+        self.assertFalse(used())
+        self.add("system", "Discarded", proposal="c1", revisions={})
+        self.assertFalse(used())
+        self.add("user", "Again, but shorter", uses=agreed)
+        self.add("gpt", "Done.", "rewrite", proposals=[dict(id="c2")])
+        self.add("user", "Shorter still")
+        self.add("gpt", "Done.", "rewrite", proposals=[dict(id="c3", follows="c2")])
+        done = self.add("system", "Accepted", proposal="c3", revisions={"p": "Say it"})
+        self.assertTrue(used())
+        self.add("system", "Undone", undoes=[done], reopens="c3", revisions={})
+        self.assertFalse(used())
+
     def test_messages_without_a_request_stay_apart(self):
         self.add("gpt", "# Export", "draft")
         self.add("gpt", "## Consensus\nShort", "summary")
@@ -1279,7 +1297,7 @@ class Comments(Base):
         self.assertEqual((asked["text"], asked["uses"]), ("Revise the text along this consensus.", agreed["id"]))
         self.assertEqual({"message": agreed["id"], "stale": False}, self.room.summary_card())
         item = next(i for i in self.app.matters(self.room.data["project"]) if i["kind"] == "consensus")
-        self.assertEqual((item["used"], item["state"]), (True, "open"))
+        self.assertEqual((item["used"], item["state"]), (False, "open"))  # Its change still waits.
         self.decide(False, reply["proposals"][0]["id"])
         # Where one file ends and the next begins, both are on the screen.
         reply, prompt = self.ask("Fine.", text="Does this follow?", seen=[self.blocks[3]["key"], self.blocks[2]["key"]])
@@ -3531,18 +3549,19 @@ class Profile(Base):
     def test_no_style_rule_makes_the_browser_search_the_whole_manuscript(self):
         # `:has()` in front of `*` looks harmless. Chrome then goes through every element whenever anything shows or hides.
         # A class of the whole page in front of `*` or `:not()` does the same whenever the class changes.
-        layout = re.compile(r"\.(?:apart|text-only|chat-low|discuss|has-text|book-view|sliding|skim|rising|sinking|parting|side-closed|side-moving)\b")
+        # `:not(:has(button))` makes Safari restyle the whole page with every tap on a button.
+        layout = re.compile(r"\.(?:apart|text-only|peek|discuss|has-text|book-view|sliding|skim|sinking|parting|side-closed|side-moving)\b")
         def costly(css):
             found = []
             for head in re.findall(r"([^{};]+)\{", re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
                 bare, plain = head, None
                 while bare != plain:
                     bare, plain = re.sub(r"\([^()]*\)", "", bare), bare
-                if (":has(" in head or layout.search(head)) and re.search(r"[\s>~+](?:\*|:not)\s*(?:,|$)", bare):
+                if (":has(" in head or layout.search(head)) and re.search(r"[\s>~+](?:\*|:not)\s*(?:,|$)", bare) or re.search(r":not\(:has\([a-z]", head):
                     found.append(head.strip())
             return found
-        self.assertEqual([".a:where(:has(> .b)) > *", ".apart .c > :not(i)"],
-                         costly(".a:where(:has(> .b)) > * { width: 100%; } .apart .c > :not(i) { width: 1px; } .c:has(> *) { width: 1px; } .c > * { width: 1px; }"))
+        self.assertEqual([".a:where(:has(> .b)) > *", ".apart .c > :not(i)", ".d:not(:has(button)) .e"],
+                         costly(".a:where(:has(> .b)) > * { width: 100%; } .apart .c > :not(i) { width: 1px; } .c:has(> *) { width: 1px; } .c > * { width: 1px; } .d:not(:has(button)) .e { width: 1px; } .d:not(:has(> .f)) { width: 1px; }"))
         self.assertEqual([], costly((r.WEB / "style.css").read_text(encoding="utf-8")))
 
     def test_nickname_stays_out_of_model_prompts_and_assets(self):

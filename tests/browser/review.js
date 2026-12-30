@@ -93,11 +93,11 @@ check(firstPara.querySelector("del").textContent.trim()==="small" && $("book-act
   const above=Math.max(...[...$("book-actions").querySelectorAll(".review-nav button")].map(n=>n.getBoundingClientRect().bottom));
   check(yes.top-above>=8 && yes.left-no.right>=12 && yes.height<=44 && [...$("book-actions").querySelectorAll(".review-main button")].every(tapsBelow),"decisions too close or too tall "+[above,yes.top,no.right,yes.left,yes.height]);
   const entry=input.closest(".entry").getBoundingClientRect(), gap=entry.top-bar.bottom;
-  if(!stacked) check(beside() ? aligned(bar.bottom,entry.bottom) && aligned(yes.top+yes.height/2,entry.bottom-8-discSize/2) : gap>=8 && gap<=14 && aligned(bar.left+bar.width/2,entry.left+entry.width/2),
+  check(beside() ? aligned(bar.bottom,entry.bottom) && aligned(yes.top+yes.height/2,entry.bottom-8-discSize/2) : gap>=8 && gap<=14 && aligned(bar.left+bar.width/2,entry.left+entry.width/2),
     "decisions off the line of the message box "+[bar.bottom,yes.top,yes.height,entry.top,entry.bottom]);
 }
 checkReadingControls();
-check([...(stacked ? [] : ["chat-show"]),"book-more","book-menu"].every(id=>$(id).offsetWidth===knob && $(id).offsetHeight===knob) && $("book-index").offsetHeight===knob,"reader buttons too small to tap");
+check(["chat-show","book-more","book-menu"].every(id=>$(id).offsetWidth===knob && $(id).offsetHeight===knob) && $("book-index").offsetHeight===knob,"reader buttons too small to tap");
 {
   const menu=$("book-menu"), look=getComputedStyle(menu), badge=getComputedStyle($("book-count"));
   check(look.color===badge.backgroundColor && badge.color!==badge.backgroundColor && look.backgroundColor!==getComputedStyle($("book-more")).backgroundColor && look.backgroundColor===getComputedStyle($("plans")).backgroundColor,"drafts and plans do not stand apart");
@@ -446,7 +446,8 @@ await settled();
 }
 await until(()=>!room.busy && room.messages.at(-1).proposals && $("message-"+room.messages.at(-1).id),"advice was not used");
 await book.sync();
-const revision=room.messages.at(-1);
+const revision=room.messages.at(-1), usedAs=()=>$("message-"+reviewId).querySelector("[data-use]").textContent;
+check(usedAs()==="View changes","the advice does not show its change "+usedAs());
 check(!modal.open && revision.who===PARTNER && room.messages.at(-2).text==="Use this plan" && !input.value,"the open chat did not write the change, or lost the note");
 { const mine=$("message-"+room.messages.at(-2).id), from=mine.querySelector(".quote.quoted"), words=mine.querySelector(".bubble"), r=n=>n.getBoundingClientRect();
   check(from?.textContent.includes("Use feedback") && r(from).bottom<=r(words).top && Math.abs(r(from).right-r(words).right)<=1 && getComputedStyle(from).whiteSpace!=="pre-wrap" && from.offsetHeight<=36,"feedback is not shown above the note"); }
@@ -566,6 +567,19 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   await until(()=>!room.busy && room.messages.at(-1).proposals?.length,"no change from the consensus "+room.messages.at(-1).text);
   const asked=$("message-"+room.messages.at(-2).id);
   check(room.messages.at(-2).uses===id && asked.querySelector(".quote").textContent.startsWith("Use consensus") && !quotes.size,"the request does not show the consensus "+asked.textContent);
-  await until(()=>$("book-count").textContent==="1","the change does not wait"); check(names()==="Use consensus,Draft plan," && debated().querySelector(".round-title").textContent==="Consensus · used in the text","the consensus is used up "+names());
+  await until(()=>$("book-count").textContent==="1","the change does not wait"); 
+  // The button keeps what became of it. Only what is in the text counts as used, and what was discarded can be used again.
+  const states=()=>[...debated().querySelectorAll(".acts > button")].map(b=>b.textContent).join(), menu=()=>[...debated().querySelectorAll(".popup button")].map(b=>b.textContent).join(), change=room.messages.at(-1).proposals[0].id;
+  check(names()==="View changes,Draft plan," && debated().querySelector(".round-title").textContent==="Consensus" && menu()==="Close","a consensus with a change to decide on "+names());
+  room.busy="Working"; renewUses(); check(states()==="Writing…,Draft plan" && [...debated().querySelectorAll(".acts > button")].every(b=>b.disabled),"a consensus that is being put to use "+states());
+  const asks=room.messages.findLast(m=>m.who==="user"); asks.uses=null; asks.summary_of=id; renewUses(); check(states().endsWith("Drafting plan…"),"a plan that is being drafted "+states());
+  delete asks.summary_of; asks.uses=id; room.busy=null; renewUses(); check(states()==="View changes,Draft plan","the end of a turn "+states());
+  click(debated(),"View changes"); await until(()=>!bar.hidden && doc.querySelector("ins"),"the change does not open from the consensus"); await settled();
+  click(bar,"Accept"); await until(()=>states()==="Used,Draft plan" && $("book-count").hidden,"an accepted change is not marked "+states()); await settled();
+  check(menu()==="Use again,Close" && debated().querySelector(".view-changes").dataset.outcome.startsWith("Accepted · "),"what is left to do with a used consensus "+menu());
+  await api("/api/threads/"+room.id+"/book-undo",{change,draft:room.draft_version}); await until(()=>states()==="View changes,Draft plan","undone, but still marked as used "+states()); await settled();
+  await api("/api/threads/"+room.id+"/book-review",{changes:[change],accept:false,draft:room.draft_version}); await until(()=>states()==="Use consensus,Draft plan" && $("book-count").hidden,"a discarded change blocks the consensus "+states());
+  if(!beside() && !$("scroll").offsetHeight){ talkTo(PARTNER); await settled(); }
+  check(names()==="Use consensus,Draft plan," && menu()==="Close","the consensus cannot be used again "+names());
   book.close(); await tick(); check(names()==="Draft plan,","a consensus goes into a closed text "+names());
 }

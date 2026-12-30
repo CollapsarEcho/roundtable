@@ -180,11 +180,9 @@ __LOGO_TEMPLATES__
       <i id="book-shade" aria-hidden="true"></i>
       <div id="book-actions" class="review-bar" hidden></div>
       <div id="options" class="options" hidden>
-        <button id="clear-mode" type="button" aria-label="Return to chat"><span></span><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button>
-        <div class="opt" data-for="debate" hidden>
-          <label>Critique <select id="rounds"><option value="1">1 round</option><option value="2" selected>2 rounds</option><option value="3">3 rounds</option></select></label>
-        </div>
-        <div class="opt" data-for="plan" hidden></div>
+        <div class="chip mode"><strong></strong><button id="clear-mode" class="unquote" type="button" aria-label="Return to chat" title="Return to chat"><svg class="icon small" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+        <div class="chip opt" data-for="debate" hidden><span aria-hidden="true">Rounds</span><div role="radiogroup" aria-label="Rounds of critique"></div></div>
+        <div class="chip opt" data-for="plan" hidden><span aria-hidden="true">Drafted by</span><div role="radiogroup" aria-label="Who drafts the plan"></div></div>
       </div>
       <section id="model-panel" class="model-panel" aria-label="Model &amp; effort" hidden>
         <header><strong>Model &amp; effort</strong><button type="button" class="link" id="model-done">Done</button></header>
@@ -200,6 +198,9 @@ __LOGO_TEMPLATES__
         <button type="button" id="book-notes" class="chip" aria-controls="comment-list" aria-expanded="false" hidden></button>
         <div id="book-context" class="chip"></div>
       </div>
+      <button type="button" id="chat-rise" aria-label="Show latest messages" title="Show latest messages" aria-controls="scroll" aria-expanded="false">
+        <svg class="icon small" aria-hidden="true"><use href="#i-up"/></svg>
+      </button>
       <div class="compose-line">
         <div class="entry">
           <ul id="command-list" role="listbox" aria-label="Commands" hidden></ul>

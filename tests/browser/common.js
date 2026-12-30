@@ -16,7 +16,7 @@ const until=async (condition,description)=>{
 };
 const textFont=family(document.body);
 const hasCJK=font=>font.includes("PingFang SC") && font.includes("Microsoft YaHei") && font.includes("Noto Sans CJK SC");
-const submit=()=>send({preventDefault(){}});
+const submit=()=>{ tapped=false; return send({preventDefault(){}}); };
 const toggle = $("menu"), side = $("side"), content = $("side-content");
 const main = document.querySelector(".room");
 async function checkSide(open) {
@@ -104,25 +104,17 @@ const firstReadFits=who=>{
 };
 const doc=$("book");
 // On a phone the header floats over the page instead of taking space from it.
-const splitView=innerWidth>=1050 && innerWidth>innerHeight || innerWidth>=600 && innerHeight>=900 && innerHeight>innerWidth && !handsOn;
-const stacked=splitView && innerHeight>innerWidth;
-// The chat folds down to its message box.
+const splitView=innerWidth>=1050 && innerWidth>innerHeight;
 const beside=()=>splitView && !!$("scroll").offsetHeight;
 const covering=()=>!splitView && !!$("scroll").offsetHeight;
 // Open the chat to ask one of them.
 const talkTo=who=>{ ask(who); if(!$("scroll").offsetHeight) $("chat-show").click(); };
-// On a phone the chat has the whole screen.
+// Where text and chat do not share the screen, each has the whole of it.
 const leaveChat=()=>{ if($("scroll").offsetHeight) $("chat-hide").click(); };
 const docTop=()=>doc.getBoundingClientRect().top+(narrow.matches && !beside() ? (tablet ? 68 : 55) : 0);
 const reviewShown=()=>!!$("book-actions").querySelector(".primary")?.offsetHeight;
 const readerFits=()=>[$("book-tools"),doc,$("composer"),$("book-actions")].every(
   n=>n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth+1);
-// The chat of an upright screen is a card over the text, which runs on to its round corners.
-const cardInPlace=()=>{
-  const card=$("book-card").getBoundingClientRect(), top=$("title").closest("header").getBoundingClientRect(), foot=$("composer").getBoundingClientRect(), text=doc.getBoundingClientRect(), talk=$("scroll").getBoundingClientRect();
-  return aligned(card.top,top.top) && aligned(card.top,text.bottom-18) && aligned(card.bottom,innerHeight) && aligned(card.left,text.left) && aligned(card.right,text.right) && card.height>=300 &&
-    aligned(talk.top,top.bottom) && talk.bottom<=foot.top+1 && foot.bottom<=innerHeight && parseFloat(getComputedStyle($("book-card")).borderTopLeftRadius)===18 && $("book-split").contains(document.elementFromPoint(card.left+card.width/2,card.top+9));
-};
 // The outer buttons at the top share their edges with the message box.
 const offLine=(first,last)=>{
   const at=n=>n.getBoundingClientRect(), box=at(input.closest(".entry")), off=[at($(first)).left-box.left,$(last).offsetWidth ? at($(last)).right-box.right : 0];
@@ -148,30 +140,33 @@ const barsInPlace=()=>{
       getComputedStyle($("book-tools")).visibility==="hidden" && doc.getBoundingClientRect().right<=0 && doc.ariaHidden==="true" && (!narrow.matches || $("menu").closest(".top")===$("title").closest(".top"));
   }
   if(narrow.matches && !!$("menu").offsetWidth!==beside()) return false; // The projects button stays with the chat.
-  if(foldArrows()!==(!splitView ? "right left" : stacked ? "down up" : "left right")) return false;
+  if(foldArrows()!==(splitView ? "left right" : "right left")) return false;
   { const b=$("chat-show").getBoundingClientRect(), index=$("book-index").getBoundingClientRect();
     if(beside() ? b.width : getComputedStyle($("chat-show")).visibility!=="hidden" && !(b.width===knob && b.right<=index.left && b.left>=header.left)) return false; }
-  if(stacked && !beside() && !(input.offsetWidth && !top.width && !offLine("chat-show","book-menu"))) return false; // Only the message box is left of the chat.
   return (narrow.matches && !beside() || aligned(doc.getBoundingClientRect().top,header.bottom)) &&
-    (!$("scroll").offsetHeight || aligned($("scroll").getBoundingClientRect().top,(beside() ? $("title").closest("header") : $("book-tools")).getBoundingClientRect().bottom)) &&
-    (!beside() || innerWidth>innerHeight || cardInPlace());
+    (!$("scroll").offsetHeight || aligned($("scroll").getBoundingClientRect().top,(beside() ? $("title").closest("header") : $("book-tools")).getBoundingClientRect().bottom));
 };
-// The message box stays at the foot of the text when the chat is away. On a touch screen it has one row until something is written.
+// The message box stays at the foot of the text when the chat is away. It has one row until something is written.
 const checkReadingControls=()=>{
   const at=n=>n.getBoundingClientRect(), dock=$("composer"), frame=at(input.closest(".entry")), paper=at(doc), seat=at($("who")), arrow=$("stop").hidden ? $("send") : $("stop"), tip=at(arrow);
   const sees=(n,dx=0,dy=0)=>{ const r=at(n); return n.contains(document.elementFromPoint(r.left+r.width/2+dx,r.top+r.height/2+dy)); };
-  check(!$("scroll").offsetHeight && (!narrow.matches || stacked || document.activeElement!==input) && barsInPlace() && readerFits(),
+  check(!$("scroll").offsetHeight && (!narrow.matches || document.activeElement!==input) && barsInPlace() && readerFits(),
     "unexpected reader layout "+[innerWidth,$("scroll").offsetHeight,document.activeElement.id,barsInPlace(),readerFits()]);
   check(input.offsetWidth && [$("who"),arrow].every(n=>[[-14,0],[14,0],[0,-14],[0,14]].every(([x,y])=>sees(n,x,y))) && sees(input),"the message box cannot be reached under the text");
   check(innerHeight-frame.bottom>=8 && innerHeight-frame.bottom<20 && aligned(seat.bottom,tip.bottom) && aligned(frame.bottom-seat.bottom,8) && seat.left-frame.left<10 && frame.right-tip.right<10 && seat.width===discSize,
     "message box out of place "+[innerHeight-frame.bottom,frame.bottom-seat.bottom,seat.left-frame.left]);
-  const slim=(handsOn || narrow.matches && !stacked) && !input.value && document.activeElement!==input;
+  const slim=resting();
   check(slim ? aligned(frame.height,boxHeight) && at(input).left+parseFloat(getComputedStyle(input).paddingLeft)>=seat.right && at(input).right-parseFloat(getComputedStyle(input).paddingRight)<=tip.left : frame.height>boxHeight+20 && at(input).bottom<=seat.top,
     "rows of the message box "+[slim,frame.height,at(input).bottom,seat.top]);
   check(aligned(paper.bottom,innerHeight) && frame.left>=paper.left && frame.right<=paper.right,"the text does not run on under the message box");
-  if($("book-actions").hidden && !$("book-line").offsetHeight && !stacked) check(doc.contains(document.elementFromPoint(frame.left+frame.width/2,frame.top-14)),"something covers the text above the message box");
-  if(splitView) check(stacked ? !$("book-card").offsetHeight : $("chat-show").offsetWidth===knob,"no way back to the hidden chat");
-  if(narrow.matches && !stacked){
+  if($("book-actions").hidden && !$("book-line").offsetHeight) check([-60,60].every(x=>doc.contains(document.elementFromPoint(frame.left+frame.width/2+x,frame.top-14))),"something covers the text above the message box");
+  if(!room.messages.some(m=>!m.hand)) check(!$("chat-rise").offsetHeight,"an arrow to messages that do not exist");
+  else if(document.activeElement!==input || !handsOn){ // The arrow to the newest messages, in the middle and clear of everything below it.
+    const rise=$("chat-rise"), arrow=at(rise), below=Math.min(...[...$("composer").children].filter(n=>n!==rise && n.tagName!=="I" && n.offsetHeight).map(n=>at(n).top));
+    check(sees(rise) && sees(rise,-24,0) && aligned(arrow.left+arrow.width/2,frame.left+frame.width/2) && below-arrow.bottom>=8 && !$("book-card").offsetHeight,"the arrow above the message box is out of place "+[arrow.left,arrow.bottom,below,frame.left]);
+  }
+  if(splitView) check($("chat-show").offsetWidth===knob,"no way back to the hidden chat");
+  if(narrow.matches){
     check(!offLine("chat-show","book-menu"),"buttons at the top are out of line with the message box "+offLine("chat-show","book-menu"));
   }
   check(!offCentre("book-index","chat-show","book-more"),"the name is off the middle "+offCentre("book-index","chat-show","book-more"));
@@ -200,9 +195,14 @@ const checkReadingControls=()=>{
 };
 const marker=p=>p.previousElementSibling, tinyNow=()=>[...doc.querySelectorAll(".book-para")].find(p=>p.textContent==="Tiny paragraph.");
 // The ordinary chat and the chat about the text share one box.
-// Two rows: the words, and below them the model at the left and one round button at the right. On a touch screen
-// it rests in one row until it is tapped or holds words.
-const resting=()=>(handsOn || narrow.matches && !matchMedia("(min-width:1050px) and (orientation:landscape), (min-width:600px) and (min-height:900px) and (orientation:portrait) and (hover:hover)").matches) && !input.value && document.activeElement!==input;
+// Two rows: the words, and below them the model at the left and one round button at the right. It rests in one row until
+// it is tapped or holds words. On a computer a cursor that a script put there does not open it.
+let tapped=false;
+input.addEventListener("pointerdown",()=>{ tapped=true; });
+input.addEventListener("input",()=>{ tapped=document.activeElement===input; });
+input.addEventListener("blur",()=>{ if(document.activeElement!==input) tapped=false; });
+const tapBox=()=>{ input.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})); input.focus(); };
+const resting=()=>!input.value && !(document.activeElement===input && (handsOn || tapped));
 const checkCompactBox=()=>{
   const rect=n=>n.getBoundingClientRect(), frame=rect(input.closest(".entry")), typed=!!input.value.trim();
   const seat=$("who"), button=$(room.busy && !typed ? "stop" : "send");
@@ -224,7 +224,7 @@ const checkCompactBox=()=>{
 const checkCompactEntry=checkCompactBox;
 // Check end positions first. The transition has its own checks below.
 const watch=matchMedia;
-const settled=()=>until(()=>!["sliding","rising","sinking","parting","moving"].some(c=>doc.closest(".room").matches("."+c+",:has(.entry."+c+")")) && ![$("composer"),input.closest(".entry")].some(n=>n.getAnimations().length),"swipe did not settle");
+const settled=()=>until(()=>!["sliding","sinking","parting","moving"].some(c=>doc.closest(".room").matches("."+c+",:has(.entry."+c+")")) && ![$("composer"),input.closest(".entry"),$("book-card"),$("chat-rise")].some(n=>n.getAnimations().length),"swipe did not settle");
 const swipeOn=async (pane,dx,dy=2)=>{
   const x=innerWidth/2;
   const touch=(type,clientX,clientY)=>{
@@ -243,24 +243,20 @@ const sideMark=(node,width)=>{
     style.boxShadow.includes(width+"px 0px 0px 0px"),"expected only a left marker on "+node.className);
 };
 const modelPanel=$("model-panel");
-// On a wide window or a portrait monitor the text stays next to the chat, and so does its review bar.
+// On a wide window the text stays next to the chat, and so does its review bar.
 const checkSplit=()=>{
   const box=n=>n.getBoundingClientRect(), text=box(doc), chat=box($("scroll")), entry=box(input.closest(".entry")), bar=box($("book-actions"));
   const middle=button=>{ const b=box(button); return button.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)); };
-  const middleOf=id=>{ const b=box($(id)); return b.left+b.width/2; }, plans=$("plans"), hidden=plans.hidden; plans.hidden=false;
+  const plans=$("plans"), hidden=plans.hidden; plans.hidden=false;
   { // The outer buttons of the chat share the edges of the message box, and the drafts are as far from the edge of their pane.
     const off=[box($(narrow.matches ? "menu" : "chat-hide")).left-entry.left, // A slim window has the button of the sidebar first.
-      box(plans).right-entry.right,stacked ? box($("book-menu")).right-entry.right : text.right-box($("book-menu")).right-chat.right+entry.right];
+      box(plans).right-entry.right,text.right-box($("book-menu")).right-chat.right+entry.right];
     check(off.every(x=>Math.abs(x)<=.6),"the buttons at the top are out of line with the message box "+off);
     check(!offCentre("title","menu","plans","chat-hide") && !offCentre("book-index","book-more"),"a name is off the middle "+[offCentre("title","menu","plans","chat-hide"),offCentre("book-index","book-more")]);
   }
-  if(stacked){ // The names of text and chat lie above each other, and so do the drafts and the plans.
-    const off=[middleOf("title")-middleOf("book-index"),middleOf("plans")-middleOf("book-menu")];
-    check(off.every(x=>Math.abs(x)<=.5),"the buttons of text and chat are not in line "+off);
-  }
   plans.hidden=hidden;
   check(input.offsetWidth && entry.left>=chat.left && entry.right<=chat.right && entry.top>=chat.bottom-1,"message box left the chat "+[entry.left,entry.right,chat.left,chat.right]);
-  check(innerHeight>innerWidth || aligned(text.bottom,innerHeight) && text.left>=entry.right && box($("book-shade")).right<=text.left+1,"the text lost its full height "+[text.bottom,box($("book-shade")).right,text.left]);
+  check(aligned(text.bottom,innerHeight) && text.left>=entry.right && box($("book-shade")).right<=text.left+1,"the text lost its full height "+[text.bottom,box($("book-shade")).right,text.left]);
   check(reviewShown() && bar.left>=text.left && bar.right<=text.right && bar.top>=text.top && bar.bottom<=text.bottom &&
     Math.abs(bar.left+bar.right-text.left-text.right)<3 && readerFits() &&
     [...$("book-actions").querySelectorAll("button")].every(b=>b.scrollWidth<=b.clientWidth+1 && middle(b)),
@@ -269,8 +265,8 @@ const checkSplit=()=>{
 // The line between the panes can be dragged, remembers its place and resets on a double click.
 const paragraphInView=()=>{ const r=doc.getBoundingClientRect(); return [...doc.querySelectorAll(".book-para")].find(p=>p.getBoundingClientRect().top>r.top+80); };
 const checkDivider=async()=>{
-  const line=$("book-split"), upright=innerHeight>innerWidth, name=upright ? "split-tall" : "split-wide";
-  const size=()=>{ const r=$(upright ? "book-card" : "scroll").getBoundingClientRect(); return upright ? r.height : r.width; };
+  const line=$("book-split"), name="split-wide";
+  const size=()=>$("scroll").getBoundingClientRect().width;
   const usual=size(), b=line.getBoundingClientRect(), x=b.left+b.width/2, y=b.top+b.height/2;
   check(line.contains(document.elementFromPoint(x,y)),"divider covered");
   line.setPointerCapture=()=>{};
@@ -283,17 +279,12 @@ const checkDivider=async()=>{
   // The text in view keeps its place while the line moves, also far down, and the rest is not laid out until the end.
   { const from=doc.scrollTop; doc.scrollTop=.6*doc.scrollHeight; const p=paragraphInView(), top=()=>Math.round(p.getBoundingClientRect().top), was=top(); book.sync();
     line.dispatchEvent(new PointerEvent("pointerdown",{clientX:x,clientY:y,button:0,bubbles:true,cancelable:true})); line.dispatchEvent(new PointerEvent("pointermove",{clientX:x+30,clientY:y-30,bubbles:true}));
-    await tick(); await tick(); const during=top(), skims=line.closest(".room").matches(upright ? ".moving:not(.skim)" : ".moving.skim"); // The width only changes side by side.
+    await tick(); await tick(); const during=top(), skims=line.closest(".room").matches(".moving.skim");
     line.dispatchEvent(new PointerEvent("lostpointercapture",{bubbles:true})); check(skims && Math.abs(during-was)<30 && Math.abs(top()-was)<30,"the text jumped while the line moved "+[skims,was,during,top()]); line.ondblclick(); doc.scrollTop=from; await tick(); }
   drag(60,-60);
   check(Math.abs(size()-usual-60)<8 && +localStorage.getItem(name)>0,"divider did not follow "+[usual,size()]);
   checkSplit();
   drag(3000,-3000); checkSplit();
-  if(upright){ // Pulled a little below its smallest height, the card springs back. Pulled further, it folds and keeps its height.
-    line.ondblclick(); const low=Math.max(300,.2*innerHeight); drag(0,usual-low+50); checkSplit(); check(aligned(size(),low),"smallest card "+size());
-    line.ondblclick(); drag(0,usual-low+120); check(!size() && !beside() && barsInPlace() && !localStorage.getItem(name),"the card did not fold "+size());
-    $("chat-show").click(); check(beside() && Math.abs(size()-usual)<1,"the card lost its height "+size()); return;
-  }
   drag(-3000,3000); checkSplit();
   line.ondblclick();
   check(Math.abs(size()-usual)<1 && !localStorage.getItem(name),"divider did not reset "+[usual,size()]);
@@ -358,8 +349,7 @@ const checkStaying=async()=>{
     // The button that hides the chat stays on screen and brings it back.
     const fold=$("chat-hide").getBoundingClientRect().left; $("chat-hide").click(); await settled();
     check(narrow.matches || aligned($("chat-show").getBoundingClientRect().left,fold),"the button that opens the chat is not where the one was that folds it");
-    if(stacked) check(barsInPlace() && readerFits(),"the folded chat");
-    else { const b=$("chat-show").getBoundingClientRect();
+    { const b=$("chat-show").getBoundingClientRect();
       check(!$("scroll").offsetHeight && input.offsetWidth && b.width===knob && b.right<=$("book-index").getBoundingClientRect().left && !$("chat-hide").offsetWidth && readerFits() &&
         $("chat-show").contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)),"no way back to the hidden chat"); }
     $("chat-show").click(); await settled(); stays("hiding and showing"); check($("chat-hide").title==="Hide chat" && !$("chat-show").offsetWidth,"toggle label");

@@ -89,8 +89,8 @@ for (const type of ["pointerdown","click","keydown"]) document.addEventListener(
 
 function placeFloats() {
   const room = document.querySelector(".room"), box = $("journal"), note = $("toast");
-  const split = room.classList.contains("apart"), apart = split && !room.classList.contains("chat-low");
-  const placed = split || !narrow.matches, spot = !note.hidden && noticeSpot();
+  const apart = room.classList.contains("apart");
+  const placed = apart || !narrow.matches, spot = !note.hidden && noticeSpot();
   const set = (node, name, value) => node.style.setProperty(name,Math.round(value) + "px");
   const noticeAt = (left, right, foot) => {
     set(note,"--at",(left+right)/2);
@@ -109,7 +109,7 @@ function placeFloats() {
     top = bar.getBoundingClientRect().top;
     bottom = usingText ? book.foot() : $("composer").getBoundingClientRect().bottom;
     foot = usingText ? Math.max(26,$("book-actions").offsetHeight + 26) : $("composer").offsetHeight + 8;
-  } else if (book.active()) foot = 12 + bottom - Math.min(...[$("book-actions"),$("composer")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
+  } else if (book.active()) foot = 12 + bottom - Math.min(...[room.matches(".peek") ? $("composer") : $("chat-rise"),$("book-actions"),$("composer")].filter(n => n.offsetHeight).map(n => n.getBoundingClientRect().top));
   else foot = $("composer").offsetHeight + 24;
   for (const [name,value] of [["--side-left",left],["--side-top",top],["--side-width",right-left],["--side-height",bottom-top]]) {
     set(box,name,value);
@@ -615,7 +615,7 @@ const roomParts = {left: ".top, .starts, #book-tools, #chat-show, #book, #book-p
   middle: ".heading, #book-index, #empty, #book-actions, #book-split", right: ".ends"};
 let sideMove = [];
 function moveRoom(open) {
-  const app = $("app"), nodes = [chatRoom,...chatRoom.querySelectorAll(Object.values(roomParts).join())].filter(node => node.getClientRects().length);
+  const app = $("app"), nodes = [chatRoom,...chatRoom.querySelectorAll(Object.values(roomParts).join())].filter(node => node.getClientRects().length && node.getBoundingClientRect().right > 0); // Not the text that waits beside the screen.
   const ends = nodes.map(node => node.matches(roomParts.middle) ? .5 : node.matches(roomParts.right) ? 1 : 0);
   const places = () => nodes.map((node, i) => { const box = node.getBoundingClientRect(); return box.left + ends[i]*box.width; });
   const entry = $("text").closest(".entry"), before = places(), wide = entry.offsetWidth;
@@ -817,6 +817,7 @@ function receive(event, landing = false, how) {
     drawComposer();
     if (flipped) {
       if (book.active()) book.comments.draw();
+      renewUses();
       document.querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
       refresh().catch(() => {});
       renewPlans();
@@ -978,6 +979,7 @@ async function chooseSeats(pair) {
 function showEmpty(on) {
   $("empty").hidden = !on;
   $("scroll").classList.toggle("bare",on); // Then it stands in the middle of the screen.
+  $("chat-rise").hidden = on; // There is no message to look at yet.
   return on;
 }
 function drawEmpty() {
@@ -1036,6 +1038,7 @@ function drawSetup() {
     }
     return row;
   }));
+  rows.classList.toggle("ready",!rows.querySelector("button")); // Nothing left to do. The style sheet must not look for the buttons itself: Safari would restyle the page on every tap.
 }
 
 // Then a folder: one that the two already know on this computer, or a path of one's own.
@@ -1251,22 +1254,51 @@ function summaryBody(m) {
 }
 
 const consensusName = m => "Consensus" + (m.matter?.n > 1 ? " " + m.matter.n : "");
-const usedInText = m => room.messages.some(x => x.uses === m.id) && "used in the text";
+const usedInText = m => book.use(m.id)?.used && "used in the text";
 
-// In a debate the consensus is the last round and has a name like the others. The question already stands above the frame.
+/* An answer or a consensus is put to use with its own button, and the button keeps what became of it: being written, a change
+   to look at, or used. What was discarded can be used again. */
+const asking = () => room.busy ? room.messages.findLast(m => m.who === "user" && !m.aside) : null; // The request that runs now.
+const waiting = label => Object.assign(action(label,null,"running"),{disabled:true});
+function useButton(m, label) {
+  const runs = asking()?.uses === m.id, change = !runs && book.use(m.id);
+  const button = runs ? waiting("Writing…") : change ? book.useLink(change) : book.active() ? action(label, () => setQuote(m.id,true),"use-feedback",true) : null;
+  if (button) button.dataset.use = m.id;
+  return button;
+}
+function consensusActs(m) {
+  const stale = room.summary_card?.message === m.id && room.summary_card.stale, turn = asking(), use = useButton(m,"Use consensus"), used = use?.matches(".accepted");
+  // While the text is open, what was agreed can go straight into it. A plan is for work elsewhere.
+  return decisions(stale && use?.matches(".use-feedback") ? null : use,
+    turn?.summary_of === m.id ? waiting("Drafting plan…") : turn?.refresh_summary === m.id ? waiting("Updating…") :
+      stale ? action("Update consensus", e => act(e,"update-summary",{message:m.id}),"",true) : action("Draft plan", e => act(e,"respond",{message:m.id}),"",true),
+    more(...(used && !stale && book.active() ? [action("Use again", () => setQuote(m.id,true),"",true)] : []),
+      action("Close", e => act(e,"close",{message:m.id}),"",true)));
+}
+// At the start and end of a turn, and with every decision on a change.
+function renewUses() {
+  const ids = new Set(room.messages.flatMap(m => m.who === "user" ? [m.uses,m.summary_of,m.refresh_summary] : []));
+  for (const id of ids) {
+    const card = id && $("message-" + id), m = card && room.messages.find(x => x.id === id);
+    if (!m) continue;
+    const old = card.querySelector(".summary-card > .acts, .foot > [data-use]");
+    if (!old) { if (card.querySelector(".settled.summary-card") && !card.isEqualNode(messageNode(m))) refreshDecision(id); continue; }
+    const next = old.matches(".acts") ? consensusActs(m) : useButton(m,"Use feedback");
+    if (!next) old.remove();
+    else if (!old.isEqualNode(next)) old.replaceWith(next); // An open menu or the focus stays otherwise.
+  }
+}
+
+// In a debate the consensus is the last round. The question already stands above the frame. The text usually begins with its
+// own heading, and only without one it needs a name like the other rounds.
 const roundTitle = (...facts) => el("p", { class: "round-title" }, ...joined(facts));
+const headed = text => /^\s*#{1,6}\s/.test(text);
 
 function summaryCard(m) {
-  const stale = room.summary_card?.message === m.id && room.summary_card.stale;
-  const facts = [consensusName(m), usedInText(m)];
   return el("section", { class: "card summary-card", "aria-label": "Consensus" },
-    debates.has(m.id) ? roundTitle(...facts) : cardHead("summary",nameOf(m),facts),
+    !debates.has(m.id) ? cardHead("summary",nameOf(m),[consensusName(m)]) : headed(m.text) ? null : roundTitle(consensusName(m)),
     el("div", { class: "bubble", "data-id": m.id }, summaryBody(m)),
-    decisions(...(stale ? [action("Update consensus", e => act(e,"update-summary",{message:m.id}),"",true)] : [
-      // While the text is open, what was agreed can go straight into it. A plan is for work elsewhere.
-      book.active() ? action("Use consensus", () => setQuote(m.id,true),"",true) : null,
-      action("Draft plan", e => act(e,"respond",{message:m.id}),"",true)]),
-    more(action("Close", e => act(e,"close",{message:m.id}),"",true))));
+    consensusActs(m));
 }
 
 function reportCard(m) {
@@ -1433,7 +1465,7 @@ const superseded = id => Object.values(room.plans).some(p => p.previous === id);
 const planLabel = p => p.title + " · " + version(p);
 const rec = (caption, text) => el("details", { class:"reference" }, el("summary", {}, caption), markdown(text));
 const reviewNote = m => el("details", { class: "reference review-note" },
-  el("summary", { title: "Review" }, face(m.who), speakerName(m)), markdown(m.text || "Review stopped."));
+  el("summary", { title: "Review" }, face(m.who), speakerName(m)), said(m.text || "Review stopped."));
 const projectReports = new Map();
 
 // A page that starts with typing comes down from the top on a phone. There its field stays clear of the keyboard.
@@ -1954,7 +1986,11 @@ function placeCard(card, m, before = null, log = $("log")) {
   const whole = debateNode(id,log) || log.insertBefore(newDebate(id),before);
   if (before?.parentElement !== whole) before = null;
   if (!inDebate(m)) {
-    if (live) card.querySelector(".meta").replaceWith(roundTitle("Consensus"));
+    if (live) { // Its name stands there from the start, until the text brings a heading.
+      const name = liveNodes[m.who].name = roundTitle("Consensus");
+      name.hidden = headed(m.text);
+      card.querySelector(".meta").replaceWith(name);
+    }
     return whole.insertBefore(card,before);
   }
   const key = roundKey(m), seat = ":scope > .msg." + m.who;
@@ -1972,6 +2008,15 @@ function placeCard(card, m, before = null, log = $("log")) {
   round.append(card);
 }
 
+// A critique without an objection ends with a mark for the server. The reader gets words.
+const AGREED = "[No substantive objection]";
+function said(text) {
+  const all = text.trimEnd();
+  if (!all.endsWith(AGREED)) return markdown(text);
+  const body = markdown(all.slice(0,-AGREED.length));
+  body.append(el("p", { class: "agreed" }, icon("check"), AGREED.slice(1,-1)));
+  return body;
+}
 const ADVICE = ["answer","paired_answer","independent","critique","guidance","rewrite"];
 function turnCard(message) {
   const state = { stopped: "stopped, incomplete", error: "could not answer" }[message.status];
@@ -1981,7 +2026,7 @@ function turnCard(message) {
   const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
   const failed = message.status === "error";
   const card = bubble(message.who, message.book || message.writing || debates.has(message.id) ? null : label,
-    [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : markdown(text)) : null,
+    [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : said(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
     [text && !failed ? copyButton(text) : null, failed ? null : replyButton(message),
@@ -1999,8 +2044,8 @@ function turnCard(message) {
     settled = !!list || !!change || !shown;
   }
   // While the text is open, any answer can be put into it.
-  if (book.active() && !settled && text && message.status === "ok" && !message.answers?.[0]?.id && ADVICE.includes(message.stage))
-    foot.append(action("Use feedback", () => setQuote(message.id,true),"use-feedback",true));
+  const use = !settled && text && message.status === "ok" && !message.answers?.[0]?.id && ADVICE.includes(message.stage) && useButton(message,"Use feedback");
+  if (use) foot.append(use);
   return card;
 }
 
@@ -2022,7 +2067,8 @@ function fillLive(agent, state) {
   if (nodes.text !== state.text) {
     nodes.text = state.text;
     const text = state.text.split(/^[ \t]*```(?:roundtable-decision|edits)/m, 1)[0];
-    nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "sr" }, "Typing"));
+    nodes.body.replaceChildren(text ? said(text) : el("span", { class: "sr" }, "Typing"));
+    if (nodes.name) nodes.name.hidden = headed(text);
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
   nodes.list.append(...state.steps.slice(nodes.list.childElementCount).map(stepLine));
@@ -2154,6 +2200,7 @@ function refreshDecision(id) {
   const m = room.messages.find(m => m.id === id);
   const node = messageNode(m);
   keepOpen(old, node);
+  node.classList.toggle("second",old.matches(".second")); // Its column in a round of a debate.
   old.replaceWith(node);
   if (m.question || m.stage === "summary" || m.report_for) foldLong(node);
   follow();
@@ -2164,7 +2211,7 @@ function appendMessage(message) {
   if (message.review_of) refreshDecision(message.review_of);
   if (message.plan) refreshDecision(room.plans[message.plan].message);
   if (message.report_for) refreshDecision(room.plans[message.report_for]?.message);
-  if (message.uses) refreshDecision(message.uses);
+  if (message.uses || message.summary_of || message.refresh_summary || message.proposals || message.proposal || message.undoes) renewUses();
   if (message.who === "user" && !message.decision && !message.report_for) // The talk goes on after an approval.
     for (const card of $("log").querySelectorAll(".approved-card.card")) refreshDecision(card.closest(".msg").id.slice(8));
   const handled = message.reply_to || message.closed_for;
@@ -2503,12 +2550,22 @@ let everyone = KINDS;
 const lead = () => everyone.includes("gpt") ? "gpt" : everyone[0];
 let asked = lead();
 function sit(seats) {
-  const authors = document.querySelector("[data-for=plan]");
-  if (seats.join() === everyone.join() && authors.children.length) return;
+  if (seats.join() === everyone.join() && optionBox("plan").childElementCount) return;
   everyone = seats;
-  authors.replaceChildren(...seats.map((who, i) => el("label", { class: "who " + who },
-    el("input", { type: "radio", name: "author", value: who, checked: !i }), el("span", {}, NAMES[who] + " drafts, " + NAMES[seats[1 - i]] + " critiques"))));
+  offer("plan",seats.map((who, i) => [who,NAMES[who] + " drafts, " + NAMES[seats[1 - i]] + " critiques",el("span", { class: "face", "aria-hidden": "true" }, ...seatFace(who)),NAMES[who]]),seats[0]);
 }
+// What belongs to /debate and /plan stands in capsules above the message box: all choices side by side, one tap each.
+const optionBox = mode => document.querySelector(".opt[data-for=" + mode + "] > [role=radiogroup]");
+const option = mode => optionBox(mode).querySelector("[aria-checked=true]").dataset.value;
+function setOption(mode, value) {
+  for (const each of optionBox(mode).children) each.setAttribute("aria-checked",String(each.dataset.value === String(value)));
+}
+function offer(mode, choices, first) {
+  optionBox(mode).replaceChildren(...choices.map(([value,title,...words]) => el("button", { type: "button", role: "radio", class: mode === "plan" ? value : "",
+    "data-value": value, title, "aria-label": title, onclick: () => setOption(mode,value) }, ...words)));
+  setOption(mode,first);
+}
+offer("debate",[1,2,3].map(n => [n,n + (n > 1 ? " rounds" : " round") + " of critique",String(n)]),2);
 // A first read takes a part of the text alone, and a wish of the author if there is one. Its capsule stands above the message box.
 let firstRead = false;
 const book = makeReader();
@@ -2640,7 +2697,7 @@ document.addEventListener("pointerdown",event => {
 });
 document.addEventListener("keydown",event => {
   if (event.key === "Escape") return fold(), showCard(null);
-  const row = document.activeElement?.closest("#who-strip button, #model-card button");
+  const row = document.activeElement?.closest("#who-strip button, #model-card button, .opt button");
   const key = {ArrowLeft:"ArrowUp",ArrowRight:"ArrowDown"}[event.key] || event.key; // The efforts stand side by side.
   if (!row || !["ArrowUp","ArrowDown"].includes(key)) return;
   event.preventDefault();
@@ -2677,8 +2734,8 @@ function choiceKey(event) {
   return true;
 }
 // Keep the phone keyboard as it is while switching.
-document.querySelector(".entry").addEventListener("mousedown",event => {
-  if (event.target.closest("#who-strip, #who, #model-card, #model-names")) event.preventDefault();
+$("composer").addEventListener("mousedown",event => {
+  if (event.target.closest("#who-strip, #who, #model-card, #model-names, .opt")) event.preventDefault();
 });
 
 function setFirstRead(on) {
@@ -2737,7 +2794,7 @@ function drawComposer() {
   const busy = !!room?.busy;
   document.querySelectorAll(".opt").forEach((node) => { node.hidden = busy || node.dataset.for !== currentMode; });
   $("options").hidden = busy || currentMode === "ask";
-  $("clear-mode").firstElementChild.textContent = "/" + currentMode;
+  $("clear-mode").previousElementSibling.textContent = "/" + currentMode;
   $("book-context").classList.toggle("off",busy || firstRead || currentMode !== "ask" || !!using());
   drawButtons();
 }
@@ -2817,7 +2874,7 @@ function activateCommand(command) {
   firstRead = false;
   currentMode = ["plan","debate"].includes(command) ? command : "ask";
   // Whoever is chosen drafts the plan.
-  if (command === "plan" && asked !== BOTH) document.querySelector("input[name=author][value=" + asked + "]").checked = true;
+  if (command === "plan" && asked !== BOTH) setOption("plan",asked);
   if (book.active()) book.comments.draw();
   drawComposer();
   grow();
@@ -2917,8 +2974,8 @@ async function send(event) {
   const mode = room.busy ? "ask" : currentMode, kept = quotes.get(id), use = mode === "ask" && using();
   // Feedback that has to wait stays where it is.
   const goes = kept && (use || !kept.use), done = () => { if (goes) quotes.delete(id); };
-  const message = { text, mode, quote:kept && !kept.use ? kept.id : undefined, feedback:use || undefined, rounds:Number($("rounds").value), targets:mode === "debate" ? everyone :
-    mode === "plan" ? [document.querySelector("input[name=author]:checked").value] : recipients() };
+  const message = { text, mode, quote:kept && !kept.use ? kept.id : undefined, feedback:use || undefined, rounds:Number(option("debate")), targets:mode === "debate" ? everyone :
+    mode === "plan" ? [option("plan")] : recipients() };
   $("send-error").textContent = "";
   $("send").disabled = true;
   sending.add(id);
@@ -3107,9 +3164,10 @@ $("text").addEventListener("click", () => drawCommands());
 $("text").addEventListener("blur", hideCommands);
 $("text").addEventListener("keydown", (event) => {
   if (commandKey(event) || choiceKey(event)) return;
-  if (event.key === "Escape" && !event.isComposing) { // The manuscript stays open.
+  if (event.key === "Escape" && !event.isComposing && (currentMode !== "ask" || attachedQuote())) { // The manuscript stays open.
+    event.preventDefault(); // Done with this. The next one folds the card with the latest messages.
     if (currentMode !== "ask") activateCommand("chat");
-    else if (attachedQuote()) setQuote(null);
+    else setQuote(null);
   }
   // Let the IME handle Enter during composition.
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) send(event);
@@ -3149,7 +3207,7 @@ document.addEventListener("keydown", (event) => {
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");
   stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (room && undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight && !chatRoom.matches(".text-only,.chat-low")) drawEarlier();
+  if (room && undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight && !chatRoom.matches(".text-only:not(.peek)")) drawEarlier();
 });
 // A late font swap can change line wrapping. Leave readers of older messages in place.
 document.fonts?.addEventListener("loadingdone", () => {
