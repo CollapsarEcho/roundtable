@@ -277,7 +277,7 @@ check(!book.active() && $("log").textContent.includes("Is this readable?"),"the 
   await until(()=>!room.busy && room.messages.length>=count+3,"no two answers");
   const pair=room.messages.slice(-2).map(m=>$("message-"+m.id));
   check(room.messages.slice(-2).map(m=>m.who).sort().join()===["gpt",PARTNER].sort().join() && pair.every(n=>[...n.querySelectorAll("button")].some(b=>b.textContent==="Use feedback") && !n.querySelector(".view-changes")),"both should only discuss the text");
-  check(pair.every(n=>[...n.querySelectorAll(".foot button")].filter(b=>b.offsetWidth).every(b=>b.offsetHeight>=(plain.matches ? 36 : 26) && b.getBoundingClientRect().right<=innerWidth)) && readerFits(),"closing row of an answer");
+  check(pair.every(n=>[...n.querySelectorAll(".foot button")].filter(b=>b.offsetWidth).every(b=>b.offsetHeight>=(tablet ? 40 : narrow.matches || handsOn ? 36 : 32) && b.getBoundingClientRect().right<=innerWidth)) && readerFits(),"closing row of an answer");
   activateCommand("plan"); await tick();
   check(book.active() && $("options").offsetWidth && input.placeholder==="What should the plan cover?" && $("who").hidden && !$("send").hidden && readerFits() &&
     [...document.querySelectorAll("input[name=author]")].every(n=>n.checkVisibility()),"a plan next to the text");

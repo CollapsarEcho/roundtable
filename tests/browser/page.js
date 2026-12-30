@@ -155,15 +155,8 @@ check($("chat-menu").hidden,"chat menu stayed open");
 check(document.activeElement===$("rename") && $("rename").value===room.title,"title editing");
 $("rename").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
 check($("rename").hidden && $("title").offsetWidth,"restore chat title");
-const mark = $("log").querySelector(".msg.me .face img");
-if(mark){
-  await mark.decode();
-  check(mark.src===$("profile").querySelector(".face img").src &&
-    (plain.matches ? !mark.offsetWidth : mark.width===mark.parentNode.clientWidth && mark.height===mark.width), "avatar size or source");
-  $("profile").click();
-  check(mark.src===$("initial").querySelector("img").src,"profile preview");
-  $("profile-cancel").click();
-}else check($("profile").querySelector(".face").textContent,"initial missing");
+check(!$("log").querySelector(".msg.me .face, .msg.me .meta"),"a portrait or a name at the user's own words");
+check($("profile").querySelector(".face").textContent || $("profile").querySelector(".face img"),"initial missing");
 {
   const originalName=NAMES.user, originalIcon=userIcon;
   const saveProfile=async()=>{
@@ -187,15 +180,14 @@ if(mark){
   await until(()=>pendingPhoto?.startsWith("data:image/png"),"photo selection");
   await saveProfile();
   await refresh();
-  const icon=$("log").querySelector(".msg.me .face img");
+  const icon=$("profile").querySelector(".face img");
   await icon.decode();
-  check(icon.naturalWidth===160 && icon.naturalHeight===160 &&
-    icon.src===$("profile").querySelector(".face img").src && NAMES.user==="Alex","photo not persisted");
+  check(icon.naturalWidth===160 && icon.naturalHeight===160 && NAMES.user==="Alex","photo not persisted");
   $("profile").click();
   $("photo-remove").click();
   $("nickname").value=originalName;
   await saveProfile();
-  check(!userIcon && $("log").querySelector(".msg.me .face").textContent===initial(originalName),"photo removal");
+  check(!userIcon && $("profile").querySelector(".face").textContent===initial(originalName),"photo removal");
 }
 if(reduced) check(getComputedStyle(document.querySelector(".side")).transitionDuration==="0s","reduced motion ignored");
 $("text").value="draft for alpha";
@@ -338,7 +330,7 @@ $("message-long").querySelector(".steps").open=true;
 }
 receive({type:"busy",busy:"Working"});
 check(draft.querySelector(".approve").disabled,"busy restrictions");
-const shownButtons=()=>[...$("composer").querySelectorAll(".buttons button")].filter(b=>b.offsetWidth);
+const shownButtons=()=>[...$("composer").querySelectorAll(".buttons > button")].filter(b=>b.offsetWidth); // Names of models are checked further below.
 const typeChat=text=>{ $("text").value=text; $("text").dispatchEvent(new Event("input")); };
 const chatButton=(node,label)=>{
   const found=shownButtons(), stop=label==="Interject" ? found.splice(1,1)[0] : null; // Stopping stays possible next to the arrow.
@@ -355,22 +347,17 @@ chatButton($("send"),"Interject");
 typeChat("");
 chatButton($("stop"),"Stop");
 const agent={text:"",steps:[],stage:"answer",started:Date.now()/1000,model:"g-test",effort:"xhigh"};
-// A phone answer takes the full width.
 receive({type:"live",all:{gpt:agent,[PARTNER]:{...agent,text:wideText,steps:["Reading"]}}});
 const stream=liveNodes[PARTNER];
-check(aligned(stream.body.getBoundingClientRect().right,$("log").getBoundingClientRect().right-inset) &&
-      aligned(stream.body.getBoundingClientRect().left,$("log").getBoundingClientRect().left+inset),"stream misaligned");
+check(aligned(stream.body.getBoundingClientRect().right,$("log").getBoundingClientRect().right) &&
+      aligned(stream.body.getBoundingClientRect().left,$("log").getBoundingClientRect().left),"stream misaligned");
 { // The time and the current step stand below a running answer.
   const foot=stream.now.parentElement, time=stream.time.getBoundingClientRect(), step=stream.now.getBoundingClientRect();
-  check(aligned(time.left,stream.body.getBoundingClientRect().left) && time.width && time.right<step.left && aligned(time.top,step.top) &&
+  const logo=foot.closest(".msg").querySelector(":scope > .face").getBoundingClientRect();
+  check(time.left>logo.right && time.left-logo.right<12 && Math.abs(logo.top+logo.height/2-time.top-time.height/2)<2 && time.width && time.right<step.left && aligned(time.top,step.top) &&
     time.top>=stream.body.getBoundingClientRect().bottom-6 && !foot.querySelector(".face,button"),"closing row of a running answer");
 }
-if(plain.matches){
-  const foot=stream.now.parentElement;
-  check(!liveNodes.gpt.body.querySelector(".typing").offsetWidth,"dots on a phone");
-  check((getComputedStyle(foot.closest(".msg").querySelector(":scope > .face")).animationName==="working")===!reduced,
-    "the logo above should breathe while an answer runs");
-}
+check(getComputedStyle(stream.now.closest(".msg").querySelector(":scope > .face")).animationName==="working"===!reduced,"the logo below should breathe while an answer runs");
 check(byline($("log").querySelector('[data-live="gpt"]'))==="Astra 6.3 · xhigh","stream byline");
 receive({type:"live",agent:PARTNER,model:"new-model"});
 check(byline($("log").querySelector('[data-live="'+PARTNER+'"]'))==="new-model · xhigh","reported model change");
@@ -503,89 +490,93 @@ for(const who of ["user","gpt",PARTNER]){
   const mine=who==="user";
   const row=messageNode({id:"edges-"+who,who,text:wideText,ts:plan.ts,stage:"answer",status:"ok"});
   $("log").append(row);
-  const avatar=row.querySelector(".face").getBoundingClientRect();
+  const avatar=row.querySelector(".face")?.getBoundingClientRect();
   const bubble=row.querySelector(".bubble"), full=bubble.getBoundingClientRect(), foot=row.querySelector(".foot");
   // Below an answer stand copy, reply and the time. The user's own words have none of them.
   if(mine) check(!foot.offsetHeight && !row.querySelector(".reply,.copy,.chat-time"),"buttons at the user's own words");
   else{
     const parts=[...foot.children], at=parts.map(n=>n.getBoundingClientRect()), glyph=parts[0].querySelector("svg").getBoundingClientRect();
     check(parts.map(n=>n.className).join()==="copy,reply,chat-time" && at.every((b,i)=>b.width && b.top>=full.bottom-6 && aligned(b.top,at[0].top) && (!i || b.left>=at[i-1].right-0.1)) &&
-      aligned(glyph.left,full.left) && !row.querySelector(".meta .reply,.meta .chat-time") && foot.scrollWidth<=foot.clientWidth+1,"closing row "+who+" "+JSON.stringify(at));
+      glyph.left-avatar.right>8 && glyph.left-avatar.right<20 && !row.querySelector(".meta .reply,.meta .chat-time") && foot.scrollWidth<=foot.clientWidth+1,"closing row "+who+" "+JSON.stringify(at));
   }
-  if(plain.matches){
-    // On a phone or a tablet the user keeps a bubble. An answer starts with its logo and model at the left.
-    if(mine) check(!avatar.width && !row.querySelector(".meta").offsetWidth && aligned(full.right,column.right) &&
-      full.width<=column.width*.86+1 && full.width>column.width*.8,"user bubble on a phone");
-    else{
-      const name=row.querySelector(".speaker").getBoundingClientRect();
-      check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
-        getComputedStyle(bubble).backgroundColor==="rgba(0, 0, 0, 0)","answer width on a phone "+who);
-      check(aligned(avatar.left,column.left) && avatar.width===(tablet ? 24 : 20) && name.left>avatar.right && name.left-avatar.right<10 && name.bottom<=full.top &&
-        Math.abs(avatar.top+avatar.height/2-name.top-name.height/2)<2 && ["::before","::after"].every(end=>getComputedStyle(row,end).content==="none"),"logo and model on a phone "+who);
-      check(!foot.querySelector(".face") && !foot.textContent.includes(row.querySelector(".speaker").textContent),"a logo in the closing row "+who);
-      row.scrollIntoView({block:"center"});
-      const at=row.querySelector(".speaker").getBoundingClientRect();
-      check(document.elementFromPoint((at.left+at.right)/2,at.top+at.height/2)?.closest("button.face"),"the model name does not open its settings");
-    }
-    row.remove();
-    continue;
+  // The user keeps a bubble. The closing row of an answer starts with the logo, and a tap on it names the model.
+  if(mine) {
+    check(!avatar && !row.querySelector(".meta") && aligned(full.right,column.right) && full.width<=column.width*.86+1 && full.width>column.width*.8 &&
+      getComputedStyle(bubble).paddingInlineStart===(narrow.matches ? "15px" : handsOn ? "20px" : "16px"),"the user's bubble");
+    bubble.querySelector(".body").textContent="Hi"; const short=bubble.getBoundingClientRect();
+    check(short.width<full.width/2 && aligned(short.right,full.right),"short message of the user");
   }
-  check(mine ? aligned(avatar.right,column.right) : aligned(avatar.left,column.left),"avatar edge "+who);
-  check(aligned(full.left,column.left+inset) && aligned(full.right,column.right-inset),"bubble edges "+who);
-  const padding=narrow.matches ? "15px" : handsOn ? "20px" : "16px";
+  else{
+    check(aligned(full.left,column.left) && aligned(full.right,column.right) && getComputedStyle(bubble).padding==="0px" &&
+      getComputedStyle(bubble).backgroundColor==="rgba(0, 0, 0, 0)","answer width "+who);
+    const copy=foot.querySelector(".copy").getBoundingClientRect(), stamp=foot.querySelector(".chat-time"), name=()=>foot.querySelector(".speaker");
+    check(aligned(avatar.left,column.left) && avatar.width===logoSize && Math.abs(avatar.top+avatar.height/2-copy.top-copy.height/2)<2 && avatar.top>=full.bottom-6 && !row.querySelector(".meta").offsetHeight &&
+      aligned(row.getBoundingClientRect().top,full.top) && ["::before","::after"].every(end=>getComputedStyle(row,end).content==="none"),"the logo does not open the closing row "+who);
+    row.scrollIntoView({block:"center"});
+    const at=row.querySelector(".face svg").getBoundingClientRect(), press=(x,y)=>document.elementFromPoint(at.left+at.width/2+x,at.top+at.height/2+y)?.closest(".face,.copy");
+    check([[0,0],[0,-18],[0,18],[12,0]].every(p=>press(...p)?.matches(".face")) && press(at.width/2+17,0).matches(".copy"),"the logo is hard to tap "+who);
+    row.querySelector(".face").click(); check(name().offsetWidth && name().textContent===row.querySelector(".meta .speaker").textContent && !stamp.offsetWidth && foot.scrollWidth<=foot.clientWidth+1 && $("model-panel").hidden,"the logo does not name the model "+who);
+    row.querySelector(".face").click(); check(!name() && stamp.offsetWidth,"the name does not go away again");
+  }
   if(!handsOn && !narrow.matches) check(getComputedStyle(document.querySelector(".msg .body")).fontSize==="14px","chat text on a computer");
-  check(getComputedStyle(bubble).paddingInlineStart===padding && getComputedStyle(bubble).paddingInlineEnd===padding,"padding "+who);
-  bubble.querySelector(".body").textContent="Hi";
-  const short=bubble.getBoundingClientRect();
-  const edge=mine ? "right" : "left";
-  check(short.width<full.width/2 && aligned(short[edge],full[edge]),"short message "+who);
   row.remove();
 }
-// A debate round pairs both speakers, whichever finishes first.
-{
-  const turn=(id,who,stage,group,label)=>({id,who,stage,group,label,status:"ok",ts:plan.ts,text:wideText});
-  const pairs=[turn("r1","gpt","independent","g1"),turn("r2",PARTNER,"independent","g1"),
-    turn("r3",PARTNER,"critique","g2","Critique, round 1"),turn("r4","gpt","critique","g2","Critique, round 1"),
-    turn("r5","gpt","critique","g3","Critique, round 2")];
-  const earlierRounds=$("log").querySelectorAll(".round").length;
-  pairs.forEach(message);
+{ // A whole debate stands in one frame, half in the colour of each side. Its rounds pair both speakers, whichever finishes first.
+  const said=(id,who,stage,group,label)=>({id,who,stage,group,label,status:"ok",ts:plan.ts,text:stage==="summary" ? "### Consensus\nUse vectors.\n\n### Next step\nAdd a test." : wideText});
+  const own=(id,more)=>({id,who:"user",text:"One more point",ts:plan.ts,...more}), box=n=>n.getBoundingClientRect();
+  const wholes=()=>[...$("log").querySelectorAll(":scope > .debate")], whole=()=>wholes().at(-1), had=wholes().length, before=[...room.messages];
+  const ids=()=>[...whole().querySelectorAll(".msg, .note")].map(n=>n.id.replace("message-","") || "live-"+n.dataset.live).join(), wide=column.width>=600;
+  room.busy="Debate"; message(own("r0")); message(said("r1","gpt","independent","g1"));
+  check(wholes().length===had+1 && ids()==="r1","a debate has no frame from its first view on "+ids());
+  for(const m of [said("r2",PARTNER,"independent","g1"),said("r3",PARTNER,"critique","g2","Critique, round 1"),said("r4","gpt","critique","g2","Critique, round 1"),said("r5","gpt","critique","g3","Critique, round 2")]) message(m);
   const checkRounds=()=>{
-    const rounds=[...$("log").querySelectorAll(".round")].slice(-3);
-    check(rounds.map(n=>n.firstChild.textContent).join("|")==="Independent views|Critique|Critique, round 2","round titles "+rounds.map(n=>n.firstChild.textContent).join("|"));
-    check(!$("log").querySelector(".round .meta")?.textContent.includes("Critique"),"round repeated in the byline");
+    const rounds=[...whole().querySelectorAll(":scope > .round")], frame=box(whole()), sides=[...whole().querySelectorAll(":scope > .side-line")], [left,right]=sides.map(box);
+    check(rounds.map(n=>n.firstChild.textContent).join("|")==="Independent views|Critique|Critique, round 2" && $("log").querySelectorAll(":scope > .round").length===0,"round titles "+rounds.map(n=>n.firstChild.textContent).join("|"));
+    check(whole().previousElementSibling.id==="message-r0" && aligned(frame.left,column.left-8) && aligned(frame.right,column.right+8) && aligned(left.left,frame.left) && aligned(right.right,frame.right) &&
+      aligned(left.right,right.left) && aligned(left.bottom,frame.bottom) && getComputedStyle(sides[0]).borderLeftColor!==getComputedStyle(sides[1]).borderRightColor && $("scroll").scrollWidth<=$("scroll").clientWidth,"the frame around a debate "+JSON.stringify([frame,left,right]));
+    const title=whole().querySelector(".debate-title"), logos=[...title.querySelectorAll(".face")], at=box(title);
+    check(title.textContent==="Debate" && logos.map(n=>n.className).join()==="face "+PARTNER+",face gpt" && logos.every((n,i)=>getComputedStyle(n).color===getComputedStyle(sides[i])[i ? "borderRightColor" : "borderLeftColor"] && box(n).width===20) &&
+      Math.abs(at.left+at.right-frame.left-frame.right)<1 && Math.abs(at.top+at.height/2-left.top-.75)<1,"the head of a debate "+JSON.stringify([title.textContent,at,left]));
+    check(![...whole().querySelectorAll(".round .meta")].some(n=>n.offsetWidth),"round repeated in the byline");
     for(const round of rounds.slice(0,2)){
-      const [a,b]=[PARTNER,"gpt"].map(who=>{
-        const node=round.querySelector(":scope > .msg."+who), box=n=>n.getBoundingClientRect();
-        return {face:box(node.querySelector(".face")),bubble:box(node.querySelector(".bubble")),meta:box(node.querySelector(".meta"))};
-      });
-      if(innerWidth<=600) check(aligned(a.bubble.left,b.bubble.left) && aligned(a.bubble.width,column.width) && (a.meta.top>=b.bubble.bottom || b.meta.top>=a.bubble.bottom),"phone round not stacked");
-      else if(plain.matches) check(aligned(a.face.top,b.face.top) && aligned(a.bubble.top,b.bubble.top) && a.face.bottom<=a.bubble.top && b.face.bottom<=b.bubble.top &&
-        aligned(a.bubble.left,column.left) && aligned(b.bubble.right,column.right) && a.bubble.right<b.bubble.left && aligned(a.bubble.width,b.bubble.width) &&
-        [a,b].every(n=>aligned(n.face.left,n.bubble.left) && n.meta.left>n.face.right && n.meta.left-n.face.right<10),"tablet round not side by side");
-      else check(aligned(a.face.top,b.face.top) && aligned(a.face.left,column.left) && aligned(b.face.right,column.right) &&
-        a.face.right<a.bubble.left && a.bubble.right<b.bubble.left && b.bubble.right<b.face.left &&
-        aligned(a.bubble.width,b.bubble.width) && a.bubble.width>=250 && aligned(b.meta.right,b.bubble.right),"round not facing each other");
+      const [a,b]=[PARTNER,"gpt"].map(who=>{ const node=round.querySelector(":scope > .msg."+who); return {face:box(node.querySelector(".face")),bubble:box(node.querySelector(".bubble"))}; });
+      check([a,b].every(n=>aligned(n.face.left,n.bubble.left) && n.face.top>=n.bubble.bottom-6 && n.bubble.left>frame.left+10 && n.bubble.right<frame.right-10) && aligned(a.bubble.width,b.bubble.width) &&
+        (wide ? aligned(a.bubble.top,b.bubble.top) && a.bubble.right<b.bubble.left : aligned(a.bubble.left,b.bubble.left) && (a.bubble.top>=b.face.bottom || b.bubble.top>=a.face.bottom)),"the two views of a round "+JSON.stringify([a,b]));
     }
   };
   checkRounds(); drawLog(); checkRounds();
   receive({type:"live",all:{[PARTNER]:{...agent,group:"g3",stage:"critique",label:"Critique, round 2"}}});
   const last=[...$("log").querySelectorAll(".round")].at(-1);
-  check(last.querySelectorAll(".msg").length===2 && last.querySelector("[data-live]"),"late speaker outside its round");
-  receive({type:"message",message:{id:"aside",who:"user",aside:true,text:"One more point",ts:plan.ts}});
-  check($("log").lastElementChild.id==="message-aside","interjection order");
-  message(turn("r6",PARTNER,"critique","g3","Critique, round 2"));
+  check(last.querySelectorAll(".msg").length===2 && last.querySelector("[data-live]") && wholes().length===had+1,"late speaker outside its round");
+  message(own("r6",{aside:true})); check(whole().lastElementChild.id==="message-r6","interjection order");
+  message(said("r7",PARTNER,"critique","g3","Critique, round 2"));
   check(!last.querySelector("[data-live]") && last.querySelectorAll(".msg").length===2,"finished reply overlaps its live card");
-  receive({type:"live",all:{}});
+  receive({type:"live",all:{[PARTNER]:{...agent,stage:"summary",text:"Both agree"}}});
+  check(whole().lastElementChild.dataset.live===PARTNER,"the consensus is written outside the debate");
+  message(said("r8",PARTNER,"summary")); receive({type:"live",all:{}}); room.busy=null;
+  const card=whole().querySelector(".summary-card"), order="r1,r2,r3,r4,r5,r7,r6,r8";
+  check(ids()===order && getComputedStyle(card).borderTopColor==="rgba(0, 0, 0, 0)" && aligned(box(card).left,box(whole().querySelector(".round")).left),"the consensus stands in a frame of its own "+ids());
+  // The chat goes on below the frame. A reload shows the same.
+  message(own("r9")); message(said("r10","gpt","answer")); const after=()=>[...$("log").children].slice(-2).map(n=>n.id).join();
+  check(after()==="message-r9,message-r10" && ids()===order && box(whole()).bottom<box($("message-r9")).top,"later messages stand in the debate");
+  drawLog(); check(after()==="message-r9,message-r10" && ids()===order && wholes().length===had+1,"a reload changed the debate "+ids());
+  { // Loading ends between two messages, never within a debate.
+    const long=[1,2,3,4,5].map(i=>({...said("m"+i,"gpt","answer"),text:"x".repeat(4000)})), part=takePart([...room.messages,...long]).map(m=>m.id);
+    check(part.join()==="r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,m1,m2,m3,m4,m5","a debate was loaded in part "+part);
+  }
   const review={gpt:{...agent,group:"g4",stage:"critique",label:"Critique, round 1"}};
-  receive({type:"live",all:review});
-  check($("log").lastElementChild.dataset.live==="gpt" && $("log").querySelectorAll(".round").length===earlierRounds+3,"plan review shown as a debate");
-  receive({type:"live",all:{}});
-  room.messages=room.messages.filter(m=>!/^(r[1-6]|aside)$/.test(m.id)); drawLog();
+  receive({type:"live",all:review}); check($("log").lastElementChild.dataset.live==="gpt" && wholes().length===had+1,"plan review shown as a debate"); receive({type:"live",all:{}});
+  // Stopped after the first round: the frame stays and holds the note. Two old answers with nothing after them never had a debate.
+  room.messages=[...before,own("r0"),said("r1","gpt","independent","g1"),said("r2",PARTNER,"independent","g1")]; drawLog();
+  check(wholes().length===had && !$("message-r1").closest(".round") && $("message-r1").nextElementSibling.id==="message-r2","two old answers shown as a debate");
+  room.busy="Debate"; drawLog(); room.busy=null; message({id:"r3",who:"system",text:"Stopped",ts:plan.ts}); check(ids()==="r1,r2,r3","a stopped debate "+ids());
+  drawLog(); check(wholes().length===had+1 && ids()==="r1,r2,r3","a stopped debate after a reload");
+  room.messages=before; drawLog();
 }
 for(const item of $("log").querySelectorAll(".card, .record, .settled, .note")){ // Cards stand in the column of the answers.
-  const box=item.getBoundingClientRect(), side=item.matches(".note") || plain.matches ? 0 : inset;
+  const box=item.getBoundingClientRect();
   if(item.offsetWidth) check(aligned(box.left+box.right,column.left+column.right),"off center "+item.className);
-  if(item.offsetWidth) check(aligned(box.width,column.width-2*side),"wrong width "+item.className+" "+[box.width,column.width,side]);
+  if(item.offsetWidth) check(aligned(box.width,column.width),"wrong width "+item.className+" "+[box.width,column.width]);
 }
 for(const item of document.querySelectorAll("#title, #text, #send, .threads b, .body, .meta, .card-what strong, .note, .acts button"))
   check(family(item)===textFont,"inconsistent font on "+(item.id||item.className||item.tagName));
@@ -668,9 +659,48 @@ for(const n of [50,74,200,300]){
   check(asked==="gpt-b" && $("send").dataset.agent==="gpt-b","the second one was not chosen");
   check(!agentRows[0].row.checkVisibility() || overview.seats.some(who=>kindOf(who)===PARTNER),"a provider without a seat is still listed");
   const cards=["gpt-a","gpt-b"].map(who=>turnCard({id:"twin-"+who,who,model:"g-test",effort:"medium",text:"View",stage:"independent",group:"twins",status:"ok",ts:1700000000}));
-  $("log").hidden=false; for(const [i,who] of ["gpt-a","gpt-b"].entries()) placeCard(cards[i],{id:"twin-"+who,who,stage:"independent",group:"twins"});
+  room.messages=["gpt-a","gpt-b"].map(who=>({id:"twin-"+who,who,stage:"independent",group:"twins"})); room.busy="Debate"; findDebates();
+  $("log").hidden=false; for(const [i,who] of ["gpt-a","gpt-b"].entries()) placeCard(cards[i],room.messages[i]);
+  const whole=$("log").lastElementChild, lines2=[...whole.querySelectorAll(".side-line")].map((n,i)=>getComputedStyle(n)[i ? "borderRightColor" : "borderLeftColor"]);
+  check(whole.matches(".debate") && [...whole.querySelectorAll(".debate-title .letter")].map(n=>n.textContent).join()==="A,B" && lines2[0]!==lines2[1],"a debate of two of a kind "+lines2);
   check(!cards[0].matches(".second") && cards[1].matches(".second") && cards[0].parentElement===cards[1].parentElement && cards[1].querySelector(".speaker").textContent.startsWith("B · "),"a round of two of a kind");
-  const badge=cards[1].querySelector(".letter"), logo=badge.parentElement.getBoundingClientRect(), spot=badge.getBoundingClientRect();
-  check(plain.matches ? !badge.checkVisibility() : Math.abs(spot.right-logo.right)<4 && Math.abs(spot.bottom-logo.bottom)<4,"the letter is away from its logo");
-  cards[0].parentElement.remove(); ({room,api}=was); overview.seats=agents; sit(room.seats); asked=was.asked; drawRoom(); drawAgents();
+  const badge=cards[1].querySelector(".letter"), logo=badge.parentElement.querySelector("svg").getBoundingClientRect(), spot=badge.getBoundingClientRect();
+  check(badge.checkVisibility() && Math.abs(spot.right-logo.right)<5 && Math.abs(spot.bottom-logo.bottom)<5,"the letter is away from its logo");
+  whole.remove(); ({room,api}=was); overview.seats=agents; sit(room.seats); asked=was.asked; drawRoom(); drawAgents();
+}
+{ // The message box names the model beside the logo while it has two rows. The name unfolds into the models and their efforts.
+  const was={api,options:overview.options,asked}, type=text=>{ input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); }, rect=n=>n.getBoundingClientRect(), sent=[];
+  const names=()=>[...$("model-names").children], strip=()=>$("model-strip"), still=()=>until(()=>!input.closest(".entry").matches(".moving") && !document.getAnimations().some(a=>["unfold","appear"].includes(a.animationName)),"the message box keeps moving");
+  const rows=column=>[...strip().children[column].children], on=()=>[0,1].map(i=>rows(i).filter(n=>n.getAttribute("aria-checked")==="true").map(n=>n.textContent).join()).join("|"), all=["low","medium","high","xhigh","max"];
+  overview.options={gpt:{model:"gpt-6.3-astra",effort:"xhigh",models:["6.3-Astra","6.2-Sol","6-Luna","6-Sol","5.6-Luna","5.6-Sol"].map(n=>({id:"gpt-"+n.toLowerCase(),name:"GPT-"+n,efforts:n==="6-Luna" ? ["low","medium"] : all}))},
+    [PARTNER]:{model:"",effort:"",models:[{id:"f",name:"Big 5 (needs usage credits)",efforts:all},{id:"o",name:"Mid 5",efforts:all}]}};
+  api=async(path,body)=>{ sent.push(body); room.choices={...room.choices,[body.agent]:{model:body.model,effort:body.effort}}; receive({type:"choices",choices:room.choices}); return {}; };
+  $("toast").hidden=true; // Left over from an earlier check.
+  const kept=room.choices; room.busy=null; room.choices={}; $("log").hidden=false; type(""); input.blur(); ask("gpt"); await still();
+  if(resting()) check(!$("model-names").offsetWidth,"a model name in the single row");
+  type("Some words"); await still();
+  {
+    const entry=rect(input.closest(".entry")), here=()=>rect(names()[0]), mid=r=>r.top+r.height/2;
+    check(names().length===1 && names()[0].textContent==="Astra 6.3 · xhigh" && here().height===32 && here().left>rect($("who")).right && here().left-rect($("who")).right<10 && here().right<rect($("send")).left-8 &&
+      Math.abs(mid(here())-mid(rect($("who"))))<1 && here().top>=rect(input).bottom,"the model name beside the logo "+JSON.stringify([names().map(n=>n.textContent),here(),rect($("who"))]));
+    check([-20,20].every(y=>document.elementFromPoint(here().left+20,mid(here())+y)?.closest("#model-names button")),"the model name is hard to tap");
+    names()[0].click(); await still(); let box=rect(strip());
+    check(on()==="Astra 6.3|xhigh" && rows(0).map(n=>n.textContent).join()==="Astra 6.3,Sol 6.2,Luna 6,Sol 6,Luna 5.6,Sol 5.6" && rows(1).map(n=>n.textContent).join()===all.join() && names()[0].ariaExpanded!=="false","models and efforts "+on());
+    check(box.left>=entry.left-1 && box.right<=entry.right+1 && box.top>=0 && aligned(box.bottom,entry.bottom) && [0,1].every(i=>rows(i).every(n=>n.offsetHeight>=38 && n.scrollWidth<=n.clientWidth+1)) &&
+      rows(1).every(n=>n.contains(document.elementFromPoint(rect(n).left+20,mid(rect(n))))),"the list is out of place "+JSON.stringify([box,entry,...[0,1].map(i=>rows(i).map(n=>[n.offsetHeight,n.scrollWidth,n.clientWidth,document.elementFromPoint(rect(n).left+20,mid(rect(n)))?.textContent.slice(0,12)]))]));
+    rows(1)[2].click(); check(!strip() && JSON.stringify(sent.at(-1))==='{"agent":"gpt","model":"","effort":"high"}' && names()[0].textContent==="Astra 6.3 · high" && input.value==="Some words","another effort "+JSON.stringify(sent));
+    names()[0].click(); rows(0)[2].click(); check(JSON.stringify(sent.at(-1))==='{"agent":"gpt","model":"gpt-6-luna","effort":""}' && names()[0].textContent==="Luna 6","a model that lacks the effort "+JSON.stringify(sent.at(-1)));
+    names()[0].click(); check(on()==="Luna 6|Default" && rows(1).length===3,"an effort nobody chose "+on()); rows(0)[0].click(); check(sent.at(-1).model==="" && names()[0].textContent==="Astra 6.3 · xhigh","back to the usual model");
+    names()[0].click(); $("who").click(); check(!strip() && $("who-strip"),"two lists at once"); names()[0].click(); check(strip() && !$("who-strip"),"two lists at once, the other way");
+    $("title").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})); check(!strip(),"a tap outside leaves the list open");
+    ask("both"); check(names().map(n=>n.textContent).join()===NAMES[PARTNER]+",Astra 6.3" && rect(names()[1]).right<rect($("send")).left-8 && rect(names()[0]).right<rect(names()[1]).left && names().every(n=>n.firstChild.scrollWidth<=n.firstChild.clientWidth+1),"both names "+names().map(n=>[n.textContent,rect(n).left,rect(n).right,n.firstChild.scrollWidth,n.firstChild.clientWidth]));
+    names()[0].click(); await still(); box=rect(strip()); check(on()==="Default|Default" && rows(0)[1].querySelector("small").textContent==="needs usage credits" && box.right<=entry.right+1,"models without a known default "+on());
+    names()[1].click(); await still(); box=rect(strip()); check(strip().dataset.seat==="gpt" && box.right<=entry.right+1 && box.left>=entry.left-1,"the second list leaves the message box");
+    { // With a keyboard there is less room. The list ends below the top and scrolls, the chosen model in view.
+      overview.options.gpt.models=Array.from({length:30},(_,i)=>({id:i ? "m"+i : "gpt-6.3-astra",name:"GPT-6."+i+"-Sol",efforts:all}));
+      names()[1].click(); names()[1].click(); await still(); const long=rect(strip()), first=rect(rows(0)[0]);
+      check(long.top>=rect(document.querySelector(".top")).bottom && (long.top<=rect(document.querySelector(".top")).bottom+20 || strip().firstChild.scrollHeight<=strip().firstChild.clientHeight) && first.top>=long.top && first.bottom<=long.bottom && (innerHeight>1500 || strip().firstChild.scrollHeight>strip().firstChild.clientHeight),"a long list leaves the screen "+JSON.stringify([long,first])); }
+    type(""); input.blur(); await still(); if(!resting()) $("title").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true})); check(!strip() && !!$("model-names").offsetWidth===!resting(),"the list stayed over a single row");
+  }
+  type(""); api=was.api; overview.options=was.options; room.choices=kept; ask(was.asked); input.blur(); await still();
 }

@@ -465,16 +465,18 @@ dialog[open] ~ #shade { display: block; }
 .seats .face svg { width: 100%; height: 100%; }
 .seats .speaker { font-size: inherit; }
 
-/* Chat */
-.log { container: log / inline-size; max-width: var(--column); margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+/* Chat. An answer takes the full width, its logo opens the row below it. Only the user's words stand in a bubble. */
+.log { container: log / inline-size; max-width: var(--column); margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .log:empty { display: none; }
-/* Reserve both avatar columns even when only one speaker is present. */
-.msg { --avatar: 38px; display: grid; grid-template-columns: var(--avatar) minmax(0, 1fr) var(--avatar);
-  gap: 12px; align-items: start; min-width: 0; }
-.msg .face { width: var(--avatar); height: var(--avatar); grid-area: 1 / 1; }
+.msg { --logo: 20px; --tap: 34px; --tall: 36px; --sign: 18px; --foot-gap: -5px 0 -4px; position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 7px; justify-items: start; min-width: 0; }
+.msg .stack { display: contents; }
+.msg .stack > * { grid-column: 1 / -1; }
+.msg > .face { order: 1; align-self: start; width: var(--logo); height: var(--tall); margin: var(--foot-gap); background: none; border-radius: 0; position: relative; }
+.msg > .face ~ .stack > .foot { grid-column: 2; order: 1; }
+.log .msg:not(.me) + .msg:not(.me) { margin-top: 8px; } /* A closing row belongs to the text above it. */
+.msg > .face svg { width: var(--logo); height: var(--logo); }
+.msg > button.face::after { content: ""; position: absolute; inset: -4px -7px -4px -12px; }
 button.face { padding: 0; border: 0; position: relative; }
-.msg button.face::after { content: ""; position: absolute; inset: calc((var(--avatar) - 44px) / 2); }
-button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
 .chat-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .__partner__, .__partner__-a, [data-by=__partner__], [data-by=__partner__-a] { --who: var(--__partner__); --mark: var(--partner-mark); }
 .gpt, .gpt-a, [data-by=gpt], [data-by=gpt-a] { --who: var(--gpt); --mark: var(--gpt-mark); }
@@ -486,56 +488,52 @@ button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
   background: color-mix(in srgb, var(--mark) 12%, var(--card)); color: var(--mark); font-weight: 600; }
 .face svg { width: 66%; height: 66%; }
 .letter { display: none; }
-:where(.msg > .face, #who, #who-strip .face) > .letter {
+:where(.msg > .face, .debate-title .face, #who, #who-strip .face) > .letter {
   display: block; position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%;
   background: var(--mark); color: var(--card); font: 700 10px/16px var(--ui); text-align: center; box-shadow: 0 0 0 2px var(--paper);
 }
 #composer #who-strip .face { position: relative; }
+:is(.msg > .face, .debate-title .face) > .letter { right: -4px; bottom: calc((var(--tall) - var(--logo))/2 - 3px); width: 12px; height: 12px; font: 700 8px/12px var(--ui); box-shadow: 0 0 0 1.5px var(--paper); }
 #who-strip .letter { right: -1px; bottom: -1px; }
 .face.user { background: linear-gradient(145deg, #9161ee, #6334bd); color: white; font-size: var(--l); }
 .face.user img { width: 100%; height: 100%; min-width: 0; min-height: 0; border-radius: inherit; }
 .agent .face { width: calc(var(--pic) + 1px); height: calc(var(--pic) + 1px); background: none; }
 @media (max-width: 860px), (hover: none) and (pointer: coarse) { .agent .face { width: calc(var(--pic) - 1px); height: calc(var(--pic) - 1px); } }
 .agent .face svg { width: 100%; height: 100%; }
-.msg .stack { grid-area: 1 / 2; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; min-width: 0; }
-.meta { font-size: var(--xs); color: var(--soft); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px;
-  min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.speaker, .me .meta b { color: var(--who); font-size: var(--m); }
+/* What an answer is, if anything, stands above it. The model is named on demand. */
+.meta { color: var(--soft); font-size: var(--xs); line-height: 1.6; min-width: 0; overflow-wrap: anywhere; }
+.meta:not(:has(> :nth-child(2))), .meta > .speaker, .signed .foot > .chat-time { display: none; }
+.foot > .speaker { display: block; margin-left: 6px; font-size: var(--s); line-height: var(--tall); }
+.foot > .speaker small { font-size: inherit; }
+.speaker { color: var(--who); font-size: var(--m); }
 .speaker small { font-size: var(--s); font-weight: 500; white-space: nowrap; }
-.msg :where(.stack) > .bubble { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-s) var(--r-l) var(--r-l) var(--r-l); padding: 13px 20px 14px; min-width: 0; max-width: 100%; }
-.msg:not(.me) :where(.stack) > .bubble {
-  background: color-mix(in srgb, var(--mark) var(--bubble-tint), var(--card));
-  border-color: color-mix(in srgb, var(--mark) 18%, var(--card));
-  --code: color-mix(in srgb, var(--ink) 6%, transparent);
-}
+.msg .bubble { min-width: 0; max-width: 100%; justify-self: stretch; --code: color-mix(in srgb, var(--ink) 6%, transparent); }
 .bubble.folded .body:not(.summary-rows) { max-height: 30vh; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
 .bubble > .fold { display: block; margin: 12px auto 0; background: var(--card); color: var(--ink); font-size: var(--s); box-shadow: var(--lift); }
-.msg.me .face { grid-column: 3; }
-.msg.me .stack { justify-items: end; }
-.msg.me .meta { justify-content: flex-end; }
-.msg.me .bubble {
-  background: var(--user-bubble); color: var(--ink); border-color: transparent;
-  border-radius: var(--r-l); padding-block: 10px 11px;
-  --code: color-mix(in srgb, var(--ink) 8%, transparent);
-}
+.msg.me { grid-template-columns: minmax(0, 1fr); gap: 0; justify-items: end; }
+.msg.me :is(.bubble, .quoted) { max-width: 86%; }
+.msg.me .quoted { margin-bottom: 7px; }
+.msg.me .bubble { justify-self: end; background: var(--user-bubble); border-radius: var(--r-l); padding: 10px 20px 11px; --code: color-mix(in srgb, var(--ink) 8%, transparent); }
 .msg .body { font-size: var(--m); line-height: 1.55; }
 .msg.error .body { color: var(--bad); white-space: pre-wrap; }
-/* One debate round. On a wide column the two views face each other. */
-.round { display: grid; grid-template-columns: minmax(0, 1fr); gap: inherit; min-width: 0; }
-.log > .round { gap: 16px; }
-.round-title { display: flex; align-items: center; gap: 12px; color: var(--soft); font-size: var(--s); }
-.round-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+/* A debate stands in a frame, half in the colour of each side, from its first round to the consensus. Inside it is the ordinary chat.
+   In a wide column the two views of a round stand side by side. */
+.debate { --in: 20px; --turn: 22px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 2px -8px; padding: 0 var(--in) 12px; }
+.debate > .side-line { position: absolute; top: 13px; bottom: 0; left: 0; width: 50%; border: 1.5px solid var(--mark); border-right: 0; border-radius: var(--turn) 0 0 var(--turn); pointer-events: none; }
+.debate > .side-line + .side-line { left: 50%; border-right: 1.5px solid var(--mark); border-left: 0; border-radius: 0 var(--turn) var(--turn) 0; }
+.debate-title { --logo: 20px; --tall: 20px; position: relative; justify-self: center; display: flex; align-items: center; gap: 9px; height: 28px; margin: 0 0 -6px; padding: 0 12px; background: var(--paper); font-size: var(--m); font-weight: 600; }
+.debate-title .face { position: relative; width: var(--logo); height: var(--logo); background: none; }
+.debate-title .face svg { width: 100%; height: 100%; }
+.debate .summary-card { padding-inline: 0; border-color: transparent; background: none; } /* The frame around the debate is enough. */
+.round { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.round-title { margin: 0; color: var(--soft); font-size: var(--s); }
+@container log (max-width: 599.9px) { .debate { --in: 14px; } }
 @container log (min-width: 600px) {
-  .round { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .round { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; align-items: start; }
   .round-title { grid-column: 1 / -1; }
-  .round .msg { grid-area: 2 / 1; grid-template-columns: var(--avatar) minmax(0, 1fr); }
-  .round .bubble { width: 100%; padding-inline: 16px; }
-  .round .msg.second { grid-column: 2; grid-template-columns: minmax(0, 1fr) var(--avatar); }
-  .round .second .face { grid-column: 2; }
-  .round .second button.face::after { right: 0; left: calc(var(--avatar) - 44px); }
-  .round .second .stack { grid-column: 1; }
-  .round .second .meta { justify-self: end; flex-direction: row-reverse; }
-  .round .second .bubble { border-radius: var(--r-l) var(--r-s) var(--r-l) var(--r-l); }
+  .round .msg { grid-area: 2 / 1; }
+  .round .msg.second { grid-column: 2; }
+  .log .round .msg:not(.me) + .msg:not(.me) { margin-top: 0; }
 }
 .note { color: var(--soft); font-size: var(--s); text-align: center; min-width: 0; overflow-wrap: anywhere; }
 .note.bad { color: var(--bad); }
@@ -554,18 +552,13 @@ button.face:hover { box-shadow: inset 0 0 0 1px var(--who); }
 .quote strong:not(:last-child) { max-width: 60%; }
 .quote strong, .quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .now { color: var(--soft); font-size: var(--s); overflow-wrap: anywhere; }
-.typing { display: inline-flex; gap: 5px; padding: 8px 0; vertical-align: middle; }
-.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--who); animation: dot 1.2s infinite; }
-.typing i:nth-child(2) { animation-delay: .16s; }
-.typing i:nth-child(3) { animation-delay: .32s; }
-@keyframes dot { 0%, 60%, 100% { opacity: .3; } 30% { opacity: 1; } }
 details.steps { font-size: var(--s); color: var(--soft); }
 details.steps summary { cursor: pointer; width: fit-content; }
 details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere; }
 /* An answer closes with one row: its steps, copy, reply and the time at the left, the way into the text at the right. */
 .foot {
-  --tap: 28px; --tall: 26px; --sign: 18px; --indent: calc((var(--tap) - var(--sign))/2);
-  display: flex; flex-wrap: wrap; align-items: flex-start; width: 100%; min-width: 0; margin-bottom: -4px;
+  --indent: calc((var(--tap) - var(--sign))/2);
+  display: flex; flex-wrap: wrap; align-items: flex-start; width: 100%; min-width: 0; margin: var(--foot-gap);
   color: var(--soft); font-size: var(--xs); font-variant-numeric: tabular-nums; container-type: inline-size;
 }
 .foot > *, .foot .steps summary { display: flex; align-items: center; min-height: var(--tall); margin-block: 0; line-height: 1.4; font-size: inherit; }
@@ -578,13 +571,13 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 .foot :is(.steps summary, .copy, .reply):hover { color: var(--ink); background: var(--code); }
 .foot .icon.small { width: var(--sign); height: var(--sign); }
 .foot .steps[open] summary .icon { transform: rotate(90deg); }
-.foot > :is(.steps, .copy, .reply):first-child { margin-left: calc(-1*var(--indent)); }
+.foot :is(.steps summary, .copy, .reply)::after { content: ""; position: absolute; inset: -4px 0; }
 /* The open list runs below the whole row without moving the rest of it. */
 .foot .steps ol { width: 100cqw; margin: 3px calc(-1*100cqw) 6px var(--indent); }
 .foot > .chat-time:not(:first-child) { margin-left: 6px; }
 .foot > .bad { margin-left: 9px; color: var(--bad); }
 .foot > :is(.view-changes, .use-feedback) {
-  gap: 5px; margin-left: auto; padding: 0 2px 0 0; border: 0; background: none; color: var(--who); font-size: var(--s); font-weight: 400; white-space: nowrap;
+  gap: 5px; min-height: 44px; margin: calc((var(--tall) - 44px)/2) 0 calc((var(--tall) - 44px)/2) auto; padding: 0 2px 0 0; border: 0; background: none; color: var(--who); font-size: var(--s); font-weight: 400; white-space: nowrap;
 }
 .foot > :is(.view-changes, .use-feedback)::after {
   content: ""; width: 7px; height: 7px; flex: none; border: solid currentColor;
@@ -600,8 +593,10 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 [data-live] .foot { flex-wrap: nowrap; gap: 0 10px; }
 [data-live] .foot > .elapsed { flex: none; }
 .foot > .now { min-width: 0; }
-.foot > .now:empty, .foot:empty, .foot:has(> .about:only-child) { display: none; }
-.msg.me .foot { justify-content: flex-end; }
+.foot > .now:empty, .foot:empty { display: none; }
+@media (prefers-reduced-motion: no-preference) { [data-live] > .face { animation: working 1.8s ease-in-out infinite; } }
+@keyframes working { 50% { opacity: .3; } }
+.msg.me .foot { justify-content: flex-end; margin: 0; }
 .msg.me .foot > .view-changes { margin-left: 0; }
 
 .body { overflow-wrap: anywhere; }
@@ -892,13 +887,10 @@ label.who { accent-color: var(--who); }
   .side-closed #side-shade { opacity: 0; visibility: hidden; }
   .side-closed .side { transform: translateX(-102%); visibility: hidden; }
   .scroll { padding: 12px 14px 22px; --over: calc(var(--sky, 0px) + var(--bar-height) + 12px); --beneath: 22px; }
-  .log { gap: 16px; }
   textarea.raw-passage { font-size: var(--m); }
-  .msg { --avatar: 30px; gap: 9px; }
     .body h3 { font-size: var(--m); }
   .body h4 { font-size: var(--m); }
-  .msg .face { font-size: var(--m); }
-  .msg :where(.stack) > .bubble { padding: 11px 15px 12px; }
+  .msg.me .bubble { padding: 11px 15px 12px; }
   .composer { width: calc(100% - 32px); gap: 5px; margin-bottom: max(8px, env(safe-area-inset-bottom)); }
   .options { gap: 4px 6px; min-height: 32px; font-size: var(--s); }
   .opt { flex: 1; align-items: center; min-width: 0; }
@@ -931,41 +923,6 @@ label.who { accent-color: var(--who); }
   /* The cursor is enough to show where the keyboard writes. */
   .room .composer .entry:focus-within { border-color: var(--line); }
 }
-/* On phones and tablets an answer takes the full width between its logo and model at the top left and a closing row.
-   Only the user's words stay in a bubble. */
-@media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) {
-  .log { gap: 14px; }
-  .log .msg:not(.me) { position: relative; gap: 6px 7px; justify-items: start; grid-template-columns: auto minmax(0, 1fr); }
-  .msg .stack { display: contents; }
-  .msg:not(.me) .stack > * { grid-column: 1 / -1; }
-  .msg > .face { grid-area: 1 / 1; align-self: center; width: 20px; height: 20px; background: none; position: static; }
-  .msg > .face > .letter { display: none; } /* The line beside the logo names it. */
-  .msg > .face svg { width: 100%; height: 100%; }
-  .msg > button.face:hover { box-shadow: none; }
-  .msg > button.face::after { inset: -12px auto auto -8px; width: 200px; height: 44px; } /* The logo and the model name. */
-  .msg:not(.me) .stack > .meta { grid-area: 1 / 2; align-self: center; line-height: 24px; }
-  .msg .speaker { font-size: 14px; }
-  .log .msg:not(.me) :where(.stack) > .bubble { justify-self: stretch; border: 0; padding: 0; background: none; --code: color-mix(in srgb, var(--ink) 6%, transparent); }
-  .msg:not(.me) .typing { display: none; } /* The logo at the top breathes instead. */
-  .log .msg.me { grid-template-columns: minmax(0, 1fr); gap: 0; justify-items: end; }
-  .msg.me > .face, .msg.me .meta { display: none; }
-  .msg.me :is(.bubble, .quoted) { max-width: 86%; }
-  .msg.me .quoted { margin-bottom: 7px; }
-  .msg .foot { --tap: 40px; --tall: 36px; margin: -5px 0 -4px; }
-  .msg.me .foot { margin: 0; }
-  .foot:has(> .about:only-child) { display: flex; }
-  .foot > :is(.view-changes, .use-feedback) { min-height: 44px; margin-block: calc((var(--tall) - 44px)/2); }
-  .foot :is(.steps summary, .copy, .reply)::after { content: ""; position: absolute; inset: -4px 0; width: auto; height: auto; transform: none; }
-  .round-title::after { content: none; }
-  /* Two views of a round that face each other are built alike. */
-  .round .second > .face { grid-column: 1; }
-  .round .second > button.face::after { right: auto; left: -8px; }
-  .round .second .stack > .meta { grid-column: 2; justify-self: start; flex-direction: row; }
-}
-@media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) {
-  @media (prefers-reduced-motion: no-preference) { [data-live] > .face { animation: working 1.8s ease-in-out infinite; } }
-}
-@keyframes working { 50% { opacity: .3; } }
 /* On phones a dialog is a sheet. It rises from the bottom and closes when pulled down. One that starts with typing
    comes down from the top instead and closes when pushed up. Matches `sheet` in app.js. */
 @media (max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse) and (orientation: portrait), (hover: none) and (pointer: coarse) and (max-width: 1049px) {
@@ -1405,9 +1362,32 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 @media (hover: hover) { #who-strip button:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
 #composer #who-strip [aria-checked=true] { background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
 #who-strip button.marked { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 45%, transparent); } /* Where the keys are. */
+/* The names of the models that answer next, while the message box has two rows. */
+#model-names { display: flex; gap: 6px; min-width: 0; margin: 0 10px 0 6px; }
+.slim #model-names { display: none; }
+#who[hidden] ~ #model-names { margin-left: 0; }
+#model-names button {
+  display: block; flex: 0 1 auto; width: auto; min-width: 0; height: 32px; padding: 0 12px; border-radius: 16px;
+  background: color-mix(in srgb, var(--mark) 12%, var(--card)); }
+#model-names button::after { content: ""; position: absolute; inset: -6px -3px; }
+#model-names .speaker { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--s)/32px var(--ui); }
+#model-names small { font-size: inherit; }
+.buttons > #who:has(~ #model-names > button)::after { right: -3px; }
+/* Its models and efforts, side by side, so that both are in view above a keyboard. The lowest rows are the nearest. */
+#model-strip {
+  position: absolute; z-index: 3; bottom: -8px; display: flex; align-items: flex-end; overflow: hidden; padding: 0 4px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 6px 24px -8px rgb(0 0 0 / .28); }
+#model-strip > div { position: relative; display: grid; gap: 2px; max-height: inherit; padding: 4px 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+#model-strip > div + div { margin-left: 4px; }
+#model-strip button { display: flex; align-items: center; width: 100%; height: auto; min-height: max(38px, var(--disc)); padding: 0 14px; border-radius: 18px; font: 500 var(--m)/1.2 var(--ui); text-align: left; white-space: nowrap; }
+#model-strip small { display: block; color: var(--soft); font-size: var(--xs); font-weight: 400; }
+#model-strip [aria-checked=true] { color: var(--who); font-weight: 600; background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
+@media (hover: hover) { #model-strip button:not([aria-checked=true]):hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
 @media (prefers-reduced-motion: no-preference) {
-  #who-strip { animation: unfold .2s cubic-bezier(.2,.8,.2,1); }
+  #who-strip, #model-strip { animation: unfold .2s cubic-bezier(.2,.8,.2,1); }
+  .entry.moving #model-names { animation: appear .18s .06s both; }
 }
+@keyframes appear { from { opacity: 0; } }
 @keyframes unfold {
   from { clip-path: inset(calc(100% - var(--disc) - 16px) calc(100% - var(--disc) - 16px) 0 0 round 26px); }
   to { clip-path: inset(-28px round 40px); }
@@ -1422,11 +1402,6 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .book-view.parting > :is(.top,.scroll) { grid-area: auto; position: absolute; left: var(--left); top: var(--top); width: var(--width); height: var(--height); overflow: hidden; pointer-events: none; }
 .book-view.parting:not(.discuss) > .top { display: grid; }
 .book-view.parting:not(.discuss) > .scroll { display: block; }
-/* A slim chat next to the text gives its messages the room of a phone. */
-@container log (max-width: 400px) {
-  .apart .msg { --avatar: 30px; gap: 7px; }
-  .apart .msg :where(.stack) > .bubble { padding: 11px 14px; }
-}
 #book-strip { display: none; }
 .entry:focus-within { border-color: var(--user-mark); }
 #book-actions:where(.review-bar) { display: flex; align-items: center; min-width: 0; }
@@ -1570,15 +1545,11 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .book-view.apart .scroll { grid-area: 2 / 1 / 4; padding-inline: 20px; }
 }
 /* A computer is read from close by. The text is smaller than on a phone, in the proportions of the Codex app: open lines,
-   lists without gaps, a heading close to its text. Avatars and bubbles take little of the width. */
+   lists without gaps, a heading close to its text. The column ends where lines would be hard to read. */
 @media (min-width: 861px) and (hover: hover) {
-  :root { --m: 14px; --l: 16px; --disc: 32px; --box: 48px; }
-  .log { gap: 17px; }
-  .msg { gap: 10px; }
-  .msg, .apart .msg { --avatar: var(--disc); }
-  .msg .stack { gap: 4px; }
-  .msg :where(.stack) > .bubble { padding: 9px 16px 10px; }
-  .msg.me .bubble { padding-block: 7px 8px; }
+  :root { --m: 14px; --l: 16px; --disc: 32px; --box: 48px; --column: 740px; }
+  .msg { --logo: 18px; --tap: 30px; --tall: 32px; }
+  .msg.me .bubble { padding: 7px 16px 8px; }
   .msg .body { line-height: 1.6; }
   .body > * + * { margin-top: 9px; }
   .body h3 { font-size: 1.2em; line-height: 1.4; margin-top: 15px; }
@@ -1725,6 +1696,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .card .decide { gap: 4px; }
   .card .decide > button { padding-inline: 7px; font-size: 14px; }
   .card .decide .more { margin: 0 -9px 0 -4px; }
+  .debate .decide .more { margin-right: 0; }
 }
 /* A tablet lies further away and has more room, so buttons and icons grow with it. */
 @media (min-width: 600px) and (min-height: 600px) and (hover: none) and (pointer: coarse) {
@@ -1734,8 +1706,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .icon.small, .side .group-name > .icon:last-child { width: 21px; height: 21px; }
   .app { --pic: 28px; }
   .book-view { --hand: 46px; }
-  .msg > .face { width: 24px; height: 24px; }
-  .msg .foot { --tap: 46px; --tall: 40px; --sign: 21px; }
+  .msg { --logo: 24px; --tap: 40px; --tall: 40px; --sign: 21px; }
   .reply { width: 38px; }
   .book-number::before { font-size: 13px; }
 }

@@ -19,7 +19,7 @@ const checkTimeOnly=node=>{
     !/Revision|Review|First read/.test(meta.textContent),"redundant date or stage "+meta.textContent+foot.textContent);
 };
 checkTimeOnly($("message-"+reviewId));
-check([...$("log").querySelectorAll(".msg.me")].every(n=>!n.querySelector(".chat-time")) && $("log").querySelector(".msg.me b").title,"a time on the author's own message");
+check([...$("log").querySelectorAll(".msg.me")].every(n=>!n.querySelector(".chat-time")),"a time on the author's own message");
 check([...$("message-"+reviewId).querySelectorAll("button")].some(b=>b.textContent==="Use feedback") && !$("message-"+reviewId).querySelector(".view-changes"),"an answer without changes "+$("message-"+reviewId).textContent);
 leaveChat();
 talkTo("gpt");
@@ -60,7 +60,7 @@ check(!input.value && $("send").classList.contains("idle") && $("who").offsetWid
 const sentCard=$("message-"+room.messages.at(-1).id);
 checkTimeOnly(sentCard);
 check(byline(sentCard)==="Sol 6.2 · high","GPT did not use selected settings");
-sentCard.querySelector(".face").click();
+showModels(true,"gpt");
 checkModelPanel("gpt");
 chooseSetting(0,"");
 await until(()=>!room.choices.gpt.model && !room.choices.gpt.effort,"default model kept incompatible effort");
@@ -218,7 +218,7 @@ checkBookOrder();
     check(names==="steps,copy,reply,chat-time,view-changes" && at.every((b,i)=>Math.abs(b.top+b.height/2-at[0].top-at[0].height/2)<1 && (!i || b.left>=at[i-1].right-0.1)) &&
       row.scrollWidth<=row.clientWidth+1 && !row.textContent.includes("1 min"),"closing row wrapped, overlapped or clipped on "+innerWidth+" "+names+JSON.stringify(at));
     summary.scrollIntoView({block:"center"});
-    if(plain.matches) for(const n of parts.slice(0,3)) check(reach(n)>=43 && n.offsetWidth>=40,"too small to tap: "+n.className+" "+[reach(n),n.offsetWidth]);
+    for(const n of parts.slice(0,3)) check(reach(n)>=(handsOn || narrow.matches ? 43 : 39) && n.offsetWidth>=(handsOn || narrow.matches ? 34 : 30),"too small to tap: "+n.className+" "+[reach(n),n.offsetWidth]);
   };
   checkFooter();
   summary.click();
@@ -559,7 +559,7 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   await until(()=>!room.busy && debated(),"no consensus while the text is open");
   const buttons=()=>[...debated().querySelectorAll(".acts button")].filter(b=>b.offsetWidth), names=()=>buttons().map(b=>b.textContent).join(), id=room.summary_card.message;
   debated().querySelector(".acts").scrollIntoView({block:"center"}); await tick();
-  check(names()==="Use consensus,Draft plan," && buttons().every(b=>b.offsetHeight>=(matchMedia("(hover: none)").matches ? 44 : 30) && Math.abs(centerY(b)-centerY(buttons()[0]))<2 && b.scrollWidth<=b.clientWidth+1 && b.getBoundingClientRect().right<=debated().getBoundingClientRect().right-4) && debated().scrollWidth<=debated().clientWidth+1,"ways on from a consensus "+names());
+  check(names()==="Use consensus,Draft plan," && buttons().every(b=>b.offsetHeight>=(matchMedia("(hover: none)").matches ? 44 : 30) && Math.abs(centerY(b)-centerY(buttons()[0]))<2 && b.scrollWidth<=b.clientWidth+1 && b.getBoundingClientRect().right<=debated().closest(".debate").getBoundingClientRect().right-4) && debated().scrollWidth<=debated().clientWidth+1,"ways on from a consensus "+names());
   click(debated(),"Use consensus"); await tick();
   check(chip.textContent.startsWith("Use consensus") && chip.textContent.includes("Use consensusUse vectors") && !chip.classList.contains("off") && book.about()==="feedback" && $("send").dataset.agent!=="both" && !$("send").classList.contains("idle"),"the consensus is not attached "+chip.textContent);
   input.value="[["+word+"|Agreed]]"; input.dispatchEvent(new Event("input")); await submit();

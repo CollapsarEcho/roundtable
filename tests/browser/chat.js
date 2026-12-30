@@ -20,7 +20,10 @@ await wait(ids[0]);
 await until(atBottom,"chat name jumped to an old review");
 dot().click();
 await tick();
-check(!atBottom(),"dot did not navigate to the pending decision");
+{ // On a tall screen the whole chat may be in view.
+  const box=$("log").querySelector(".decision:not(.optional)").getBoundingClientRect(), pane=$("scroll");
+  check(box.top<pane.getBoundingClientRect().bottom && box.bottom>pane.getBoundingClientRect().top && (!atBottom() || pane.scrollHeight-pane.clientHeight<pane.clientHeight/2),"dot did not navigate to the pending decision");
+}
 dot().nextElementSibling.click();
 await tick();
 check(atBottom(),"chat name did not return to latest messages");
@@ -67,7 +70,7 @@ check(!$("message-original-review").querySelector("button") && $("message-origin
   navigator.clipboard.writeText=works; $("toast").hidden=true; row.remove();
 }
 const ready=()=>modal.open && $("journal-actions").textContent.includes("Copy instructions");
-for(const [old,hint] of [["/delegate","top right"],["/model","logo or name"],["/run tests","retired"]]){
+for(const [old,hint] of [["/delegate","top right"],["/model","in the message box"],["/run tests","retired"]]){
   const before=room.messages.length; input.value=old; await submit(); await tick();
   check($("send-error").textContent.includes(hint) && input.value===old && room.messages.length===before,"earlier command "+old);
 }

@@ -70,7 +70,7 @@ const checkComments=async paras=>{
   const seat=$("who"), arrow=$("send"), entry=input.closest(".entry");
   check(notes.textContent==="4 comments" && !notes.classList.contains("off") && !$("book-context").textContent && input.placeholder==="Note for "+NAMES[arrow.dataset.agent]+" (optional)","comments above the message box "+notes.textContent);
   check(seat.offsetWidth && !arrow.hidden && !arrow.disabled && !arrow.classList.contains("idle") && rect(arrow).right<=rect(entry).right && (resting() || rect(input).bottom<=rect(seat).top) && input.scrollWidth<=input.clientWidth+1 &&
-    [...entry.querySelectorAll(".buttons button")].filter(b=>b.offsetWidth).length===2 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"the message box with comments");
+    [...entry.querySelectorAll(".buttons > button")].filter(b=>b.offsetWidth).length===2 && rect(notes).height===36 && rect(notes).bottom+4<=rect(entry).top,"the message box with comments");
   // The model button names who writes, and hands over to the other one, also with words in the box. Both can give feedback.
   await tick(); await tick(); // A notice moves up when the capsules make the message box taller.
   { const was=arrow.dataset.agent, other=everyone.find(who=>who!==was), swap=()=>{ const next=everyone.find(who=>who!==seat.dataset.seat); seat.click(); check($("who-strip").children.length===3,"comments leave three choices"); $("seat-"+next).click(); check(!$("who-strip"),"choices stayed"); };
@@ -79,7 +79,7 @@ const checkComments=async paras=>{
     check(seat.dataset.seat===other && arrow.dataset.agent===other && !arrow.hidden && notes.textContent==="4 comments" && input.placeholder==="Note for "+NAMES[other]+" (optional)","the comments did not go to the other partner");
     input.value=""; grow(); swap(); await settled(); await tick(); check(arrow.dataset.agent===was,"not back with the first partner");
     seat.click(); $("seat-both").click(); await tick();
-    check(arrow.dataset.agent==="both" && seat.classList.contains("both") && input.placeholder==="Feedback from both · note optional" && arrow.title==="Ask for feedback from both" && !notes.classList.contains("off") && (resting() || input.scrollWidth<=input.clientWidth+1 && input.clientHeight<=(plain.matches ? 44 : 40)) && !arrow.classList.contains("idle"),"both and the comments "+JSON.stringify([input.placeholder,arrow.title,input.clientHeight]));
+    check(arrow.dataset.agent==="both" && seat.classList.contains("both") && input.placeholder==="Feedback from both · note optional" && arrow.title==="Ask for feedback from both" && !notes.classList.contains("off") && (resting() || input.scrollWidth<=input.clientWidth+1 && input.clientHeight<=(narrow.matches || handsOn ? 44 : 40)) && !arrow.classList.contains("idle"),"both and the comments "+JSON.stringify([input.placeholder,arrow.title,input.clientHeight]));
     ask(was); }
   check(getComputedStyle(notes).backgroundColor!=="rgba(0, 0, 0, 0)","the capsule of the comments is not purple");
   // Feedback goes alone. The comments wait in grey, and a tick brings them back.
@@ -146,6 +146,7 @@ const checkComments=async paras=>{
   mine.querySelector("summary").click();
   check(mine.querySelectorAll("li").length===3 && mine.scrollWidth<=mine.clientWidth+1,"sent comments do not open");
   // An answer settles a comment. A tap on it in the bubble opens it again.
+  await until(()=>!notes.offsetWidth,"the capsule of the answered comments stays");
   check(!notes.offsetWidth && room.comments.length===2 && room.comments.every(c=>c.state==="changed"),"the answered comment is still there "+room.comments.map(c=>c.state));
   mine.querySelectorAll("li button")[2].click(); await tick();
   { const box=$("comment-box"), again=()=>room.comments.find(c=>c.text==="Why is this here?");
@@ -224,7 +225,7 @@ const checkComments=async paras=>{
     every(bar,"Accept"); await until(()=>room.comments.length===1 && P[2].textContent===words[0],"not accepted the third time"); await tick(); }
   if(bar.hidden){ if(!$("scroll").offsetHeight) talkTo("gpt"); await settled(); click(answers()[0],"View changes"); await settled(); }
   click(bar,"Discard"); await until(()=>bar.hidden,"not discarded");
-  check(room.comments.find(c=>c.text==="Make it shorter").state==="open" && P[1].textContent.startsWith("Background 0") && marks().length===1,"the comment is not open again");
+  await until(()=>room.comments.find(c=>c.text==="Make it shorter").state==="open" && P[1].textContent.startsWith("Background 0") && marks().length===1,"the comment is not open again");
   if(!$("scroll").offsetHeight) talkTo("gpt");
   await settled();
   check(answers().map(l=>l.querySelector(".view-changes").textContent).join()==="Discarded,Accepted" && !reply.querySelector(".accept-all"),"outcomes in the chat "+answers().map(l=>l.textContent));

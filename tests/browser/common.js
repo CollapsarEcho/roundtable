@@ -43,10 +43,8 @@ async function checkSide(open) {
   }
   check(box.width>=44 && box.height>=44 && toggle.contains(document.elementFromPoint(cx,cy)),"sidebar button tap target");
 }
-// Phones and touch screens show answers without bubbles. As in style.css.
-const plain=matchMedia("(max-width: 599px), (max-width: 860px) and (max-height: 540px), (hover: none) and (pointer: coarse)");
 const handsOn=matchMedia("(hover: none) and (pointer: coarse)").matches, tablet=handsOn && Math.min(innerWidth,innerHeight)>=600;
-const boxHeight=tablet ? 60 : narrow.matches || handsOn ? 52 : 48, discSize=tablet ? 44 : narrow.matches || handsOn ? 36 : 32, knob=tablet ? 52 : narrow.matches || handsOn ? 44 : 36;
+const boxHeight=tablet ? 60 : narrow.matches || handsOn ? 52 : 48, discSize=tablet ? 44 : narrow.matches || handsOn ? 36 : 32, logoSize=tablet ? 24 : narrow.matches || handsOn ? 20 : 18, knob=tablet ? 52 : narrow.matches || handsOn ? 44 : 36;
 // A button may look 40px high when a finger just below it still counts, 44px in all.
 const tapsBelow=node=>{ const r=node.getBoundingClientRect(); return r.height>=(narrow.matches || handsOn ? 40 : 36) && node.contains(document.elementFromPoint(r.left+r.width/2,r.bottom+3.5)); };
 const centerY=node=>{const box=node.getBoundingClientRect();return box.top+box.height/2};
@@ -74,7 +72,6 @@ const still=new CSSStyleSheet();
 still.replaceSync("dialog,dialog::backdrop{transition:none!important}");
 document.adoptedStyleSheets.push(still);
 const wideText="path/to/a/file/".repeat(20);
-const inset=plain.matches ? 0 : narrow.matches ? 39 : handsOn ? 50 : 42;
 const reach=node=>{ // The height that takes a tap at the middle of a control.
   const box=node.getBoundingClientRect(), x=box.left+box.width/2, y=box.top+box.height/2;
   const hit=dy=>node.contains(document.elementFromPoint(x,y+dy));
@@ -209,7 +206,8 @@ const resting=()=>(handsOn || narrow.matches && !matchMedia("(min-width:1050px) 
 const checkCompactBox=()=>{
   const rect=n=>n.getBoundingClientRect(), frame=rect(input.closest(".entry")), typed=!!input.value.trim();
   const seat=$("who"), button=$(room.busy && !typed ? "stop" : "send");
-  const visible=[...input.closest(".entry").querySelectorAll(".buttons > *")].filter(b=>b.offsetWidth);
+  const visible=[...input.closest(".entry").querySelectorAll(".buttons > *")].filter(b=>b.offsetWidth && b.id!=="model-names");
+  check(!!$("model-names").offsetWidth===!resting(),"names of the models in one row, or missing in two");
   if(room.busy && typed && visible[1]===$("stop")) visible.splice(1,1); // Stopping stays possible.
   check(visible.length===2 && visible[0]===seat && visible[1]===button,"expected the model and "+button.id+" in the message box, not "+visible.map(b=>b.id));
   const icon=rect(button.querySelector("svg")), face=rect(seat);
@@ -219,9 +217,6 @@ const checkCompactBox=()=>{
     aligned(face.left-frame.left,8) && aligned(frame.right-icon.right,8) && aligned(icon.width,discSize) &&
     aligned(face.width,discSize) && (slim || aligned(rect(input).width,frame.width-2)),
     "rows of the message box "+JSON.stringify([slim,button.id,frame,icon,face,rect(input)]));
-  // On a computer it has the size of the avatars above and stands on their line, as the arrow does for the user's.
-  const seats=[...$("log").querySelectorAll(".msg:not(.me) > .face")].filter(n=>n.offsetWidth && !n.closest(".round")).map(rect), mine=[...$("log").querySelectorAll(".msg.me > .face")].filter(n=>n.offsetWidth).map(rect);
-  if(!handsOn && !narrow.matches) check(seats.every(a=>a.width===discSize && aligned(a.left,face.left)) && mine.every(a=>a.width===discSize && aligned(a.right,icon.right)),"logos of the chat and of the message box "+JSON.stringify([seats[0],mine[0],face,icon]));
   check(button.id==="stop" || button.classList.contains("idle")===!(typed || ["feedback","comments"].includes(book.about())),"the arrow is pale while there is nothing to send");
   for(const [node,b] of [[seat,face],[button,icon]]) check([-1,1].every(d=>node.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2+d*(discSize/2+3)))),
     "message box clipped the tap target for "+node.id+" "+[-21,21].map(d=>document.elementFromPoint(b.left+b.width/2,b.top+b.height/2+d)?.outerHTML.slice(0,90)));

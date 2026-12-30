@@ -277,8 +277,6 @@ function drawProfile() {
   NAMES.user = name;
   $("profile").querySelector("strong").textContent = NAMES.user;
   avatar.replaceChildren(userMark(name));
-  document.querySelectorAll(".msg.me .meta b").forEach(node => node.textContent = NAMES.user);
-  document.querySelectorAll(".msg.me .face").forEach(node => node.replaceChildren(userMark(name)));
 }
 
 function chatAbbreviation(title) {
@@ -525,7 +523,7 @@ async function refresh() {
   if (!room) sit(overview.seats || KINDS);
   drawSide();
   drawEmpty();
-  if (room) drawPlans();
+  if (room) { drawPlans(); drawButtons(); }
 }
 
 async function checkAgent(item, force = false) {
@@ -794,6 +792,7 @@ function receive(event, landing = false, how) {
     room.choices = event.choices;
     drawModels();
     drawEmpty();
+    drawButtons();
   } else if (event.type === "archived") {
     room.archived = event.archived;
     refresh().catch(() => {});
@@ -878,13 +877,15 @@ function drawRoom() {
 
 // The line above an answer, before there is one. It shows what the first answer will use.
 function seatLine(who) {
-  const { model, effort } = overview.options[who], chosen = choiceOf(who);
   return el("button", { type:"button", class:who, title:NAMES[who] + " · Model & effort", "aria-controls":"model-panel", onclick:() => showModels(true,who) },
-    face(who), speakerTag({ who, model:chosen.model || model, effort:chosen.effort || (chosen.model ? "" : effort) }));
+    face(who), speakerTag(nextTurn(who)));
 }
 
 // Until somebody chooses, both agents of one provider use the settings of that provider.
 const choiceOf = who => room.choices[who] || room.choices[kindOf(who)] || {};
+// The effort of a default model is known. A model chosen here brings its own default, which nobody tells.
+const usualEffort = who => choiceOf(who).model ? "" : overview.options[who].effort;
+const nextTurn = who => ({ who, model: choiceOf(who).model || overview.options[who].model, effort: choiceOf(who).effort || usualEffort(who) });
 
 // Who sits at the table: one of each provider, or two of the same.
 function pairPicker(chosen) {
@@ -1784,21 +1785,29 @@ function speakerTag(m) {
 function face(who, interactive = false) {
   const logo = $("logo-" + kindOf(who))?.content, letter = letterOf(who);
   const settings = interactive && isAgent(who);
-  const label = NAMES[who] + " · Model & effort";
+  const label = NAMES[who] + " · Show the model";
   return el(settings ? "button" : "span", { class: "face " + who, ...(settings ?
-    { type:"button", "aria-label":label, title:label, "aria-controls":"model-panel", onclick:()=>showModels(true,who) } :
+    { type:"button", "aria-label":label, title:label, onclick:e => sign(e.currentTarget.closest(".msg")) } :
     { "aria-hidden":"true" }) },
     who === "user" ? userMark(NAMES.user) :
     logo && logo.querySelector("path").getAttribute("d") ? logo.cloneNode(true) : initial(NAMES[who]),
     letter ? el("i", { class: "letter" }, letter) : null);
 }
 
-/* A computer shows the avatar, a byline and a bubble. A phone starts an answer with a line that
-   carries the logo and the model and gives the text the full width. On both an answer closes with
-   the `.foot` row: its steps, copy, reply and the time at the left, the way into the text at the right. */
+// The logo below an answer tells which model wrote it, in the place of the time. Another tap takes that back.
+function sign(card) {
+  const foot = card.querySelector(".foot"), name = foot.querySelector(".speaker");
+  if (name) name.remove();
+  else foot.querySelector(".chat-time, .elapsed")?.after(card.querySelector(".meta .speaker").cloneNode(true));
+  card.classList.toggle("signed",!name);
+}
+
+/* Only the user's words stand in a bubble. An answer has the full width and closes with the row `.foot`: its logo, steps, copy,
+   reply and the time at the left, the way into the text at the right. */
 function bubble(who, meta, content, foot) {
-  return el("article", { class: "msg " + (who === "user" ? "me" : who) }, face(who,true),
-    el("div", { class: "stack" }, el("div", { class: "meta" }, ...meta), ...content,
+  const mine = who === "user";
+  return el("article", { class: "msg " + (mine ? "me" : who) }, mine ? null : face(who,true),
+    el("div", { class: "stack" }, mine ? null : el("div", { class: "meta" }, ...meta), ...content,
       el("div", { class: "foot" }, ...foot)));
 }
 
@@ -1826,25 +1835,54 @@ function copyButton(text) {
 const replyButton = m => el("button", {type:"button", class:"reply", title:"Reply", "aria-label":"Reply",
   onclick:()=>setQuote(m.id)}, icon("reply"));
 
-/* Both speakers answer a debate round at the same time. Keep the pair together:
-   facing each other where there is room, one below the other on a phone. */
+/* Both speakers answer a debate round at the same time. Keep the pair together: side by side where there is room,
+   one below the other on a phone. */
 const inDebate = m => ["independent","critique"].includes(m.stage) && !m.review_of && !m.book && !m.question;
 const roundKey = m => m.group || labelOf(m) || m.stage;
-const findRound = (key, log = $("log")) => [...log.querySelectorAll(":scope > .round")].findLast(r => r.dataset.round === key);
+/* A whole debate stands in one frame: from its first round to the consensus, with what the user said in between. It is named
+   after the message that started it. Two answers with nothing after them are an older kind of chat and stand as ordinary answers. */
+let debates = new Map(), turnStart = ""; // Message to debate, and the message that started what runs now.
+const cutShort = m => m.who === "system" && (m.status === "error" || /^(Stopped|Debate incomplete)/.test(m.text));
+function findDebates() {
+  const turns = [[]];
+  for (const m of room.messages) {
+    if (m.who === "user" && !m.aside) turns.push([]);
+    turns.at(-1).push(m);
+  }
+  debates = new Map();
+  turnStart = turns.at(-1)[0]?.id || "";
+  for (const list of turns) {
+    const first = list.findIndex(inDebate), end = list.findLastIndex(m => m.stage === "summary");
+    if (first < 0 || end < first && !(room.busy && list === turns.at(-1)) && !list.some(m => cutShort(m) || inDebate(m) && m.stage === "critique")) continue;
+    const last = end > first ? end : list.findLastIndex(m => inDebate(m) || cutShort(m) || m.aside);
+    for (const m of list.slice(first,last + 1)) debates.set(m.id,list[0].id);
+  }
+}
+const debateNode = (id, log = $("log")) => [...log.children].findLast(node => node.dataset.debate === id);
+const findRound = (key, whole) => [...whole?.querySelectorAll(":scope > .round") || []].findLast(r => r.dataset.round === key);
+
+const newDebate = id => el("section", { class:"debate", "data-debate":id, "aria-label":"Debate" },
+  ...everyone.map(seat => el("i", { class:"side-line " + seat })),
+  el("p", { class:"debate-title" }, face(everyone[0]), "Debate", face(everyone[1])));
 
 function placeCard(card, m, before = null, log = $("log")) {
-  if (!inDebate(m)) return log.insertBefore(card, before);
+  const live = !!card.dataset.live, id = live ? turnStart : debates.get(m.id);
+  const inside = live ? m.paired || m.stage === "summary" && !!debateNode(id,log) : debates.has(m.id);
+  if (!inside) return log.insertBefore(card, before && before.parentElement !== log ? before.closest(".debate") : before);
+  const whole = debateNode(id,log) || log.insertBefore(newDebate(id),before);
+  if (before?.parentElement !== whole) before = null;
+  if (!inDebate(m)) return whole.insertBefore(card,before);
   const key = roundKey(m), seat = ":scope > .msg." + m.who;
-  let round = findRound(key, log);
+  let round = findRound(key,whole);
   // Older records have no group. Never pull a later debate into an earlier round.
   if (round && !m.group && (round.nextElementSibling || round.querySelector(seat + ":not([data-live])"))) round = null;
   if (!round) {
     const number = Number((m.label || "").match(/\d+/)?.[0]);
     const title = m.stage === "independent" ? "Independent views" : "Critique" + (number > 1 ? ", round " + number : "");
     round = el("section", { class:"round", "data-round":key, "aria-label":title }, el("p", { class:"round-title" }, title));
-    log.insertBefore(round, before);
+    whole.insertBefore(round,before);
   }
-  if (!card.dataset.live) round.querySelector(seat + "[data-live]")?.remove();
+  if (!live) round.querySelector(seat + "[data-live]")?.remove();
   card.classList.toggle("second", m.who === everyone[1]);
   round.append(card);
 }
@@ -1857,7 +1895,7 @@ function turnCard(message) {
   const single = message.answers?.length === 1; // One comment needs no number.
   const text = single ? message.text.replace(/^\s*\*\*C?1\.?\*\*\.?\s*/,"") : message.text;
   const failed = message.status === "error", steps = workSteps(message);
-  const card = bubble(message.who, [speakerTag(message), message.book || message.writing || inDebate(message) ? null : label],
+  const card = bubble(message.who, [speakerTag(message), message.book || message.writing || debates.has(message.id) ? null : label],
     [text ? el("div", { class: "bubble", "data-id": message.id }, failed ? el("div", { class: "body" }, text) : markdown(text)) : null,
     earlier ? rec("Earlier options", [earlier.question, ...earlier.options.map((s, i) =>
       "- " + s + (i === earlier.recommended ? " (Recommended)" : ""))].join("\n")) : null],
@@ -1900,7 +1938,7 @@ function fillLive(agent, state) {
   if (nodes.text !== state.text) {
     nodes.text = state.text;
     const text = state.text.split(/^[ \t]*```(?:roundtable-decision|edits)/m, 1)[0];
-    nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "typing" }, el("span", { class: "sr" }, "Typing"), el("i"), el("i"), el("i")));
+    nodes.body.replaceChildren(text ? markdown(text) : el("span", { class: "sr" }, "Typing"));
   }
   nodes.now.textContent = state.steps.length ? state.steps[state.steps.length - 1] : "";
   nodes.time.textContent = spent(Math.max(0, Math.round(Date.now() / 1000 - state.started)));
@@ -2001,14 +2039,13 @@ function messageNode(m) {
     const from = m.uses || m.quote, source = from && room.messages.find(x => x.id === from);
     const origin = source && quoteSnippet(source,!!m.uses);
     origin?.classList.add("quoted");
-    const about = m.aside ? "Interjection" : null;
     // The selected words stand above the note about them. Older notes left them to the answer.
     const quote = m.comments ? book.comments.sent(m) : m.book && (m.span || m.writing === "readback") && book.quoted(m.book_quote ? m :
       room.messages.slice(room.messages.indexOf(m) + 1).find(x => x.who !== "user") || m);
-    card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",
-      [about, el("b", {title:clock(m.ts)}, NAMES.user)], // The answers show the time. The author's own bubbles stay plain.
+    // The answers show the time. The author's own bubbles stay plain.
+    card = m.decision ? el("p", { class: "note" }, m.text) : bubble("user",null,
       [origin || null, quote || null, m.bare ? null : el("div", { class: "bubble", "data-id": m.id }, markdown(m.text))],
-      [about && el("span", {class:"about"}, about)]);
+      [m.aside && el("span", {class:"about"}, "Interjection")]);
     if (m.book && ["join","split","delete"].includes(m.writing) && m.revisions) book.addRevision(card.querySelector(".foot"),m);
   } else if (m.who === "system") {
     card = el("p", { class: "note" + (m.status === "error" ? " bad" : "") }, m.text);
@@ -2038,6 +2075,7 @@ function refreshDecision(id) {
 }
 
 function appendMessage(message) {
+  findDebates();
   if (message.review_of) refreshDecision(message.review_of);
   if (message.plan) refreshDecision(room.plans[message.plan].message);
   if (message.report_for) refreshDecision(room.plans[message.report_for]?.message);
@@ -2068,7 +2106,7 @@ function appendMessage(message) {
   const card = messageNode(message);
   if (!card) return;
   // Late notes stay above replies that are still being written.
-  const waiting = [...$("log").children].find(node => node.dataset.live ||
+  const waiting = [...$("log").querySelectorAll(":scope > *, :scope > .debate > *")].find(node => node.dataset.live ||
     (node.matches(".round") && !node.querySelector(".msg:not([data-live])")));
   placeCard(card, message, waiting);
   if (message.book && message.who === "system" || message.proposals) book.showDecisions([message]);
@@ -2081,15 +2119,14 @@ function drawLive() {
   const log = $("log");
   log.querySelectorAll("[data-live]").forEach(node => node.remove());
   liveNodes = {};
+  findDebates();
   const speaking = Object.entries(room.live);
   for (const [agent, state] of speaking) {
     // A plan review also uses the critique stage, but has a single speaker.
-    state.paired = inDebate(state) && (speaking.length > 1 || !!findRound(roundKey(state)));
-    const card = liveCard(agent, state);
-    if (state.paired) placeCard(card, {...state, who:agent});
-    else log.append(card);
+    state.paired = inDebate(state) && (speaking.length > 1 || !!findRound(roundKey(state),debateNode(turnStart)));
+    placeCard(liveCard(agent, state), {...state, who:agent});
   }
-  for (const round of log.querySelectorAll(":scope > .round")) if (!round.querySelector(".msg")) round.remove();
+  for (const part of log.querySelectorAll(".round, .debate")) if (!part.querySelector(".msg")) part.remove();
   follow();
 }
 
@@ -2116,9 +2153,9 @@ function indexDecisions() {
    Earlier ones come in as the reader scrolls up, or when something leads to them. */
 let undrawn = []; // Not on the page yet.
 
-// Takes the last messages of a list: at least eight, and more while they are short. Never half a debate round.
+// Takes the last messages of a list: at least eight, and more while they are short. Never half a debate.
 function takePart(list, from = list.length) {
-  const same = i => inDebate(list[i]) && inDebate(list[i-1]) && roundKey(list[i]) === roundKey(list[i-1]);
+  const same = i => debates.has(list[i].id) && debates.get(list[i].id) === debates.get(list[i-1].id);
   let taken = list.length - from, size = 0;
   for (; from > 0 && (taken < 8 || taken < 30 && size < 12000 || from < list.length && same(from)); taken++) size += list[--from].text?.length || 0;
   return list.splice(from);
@@ -2149,6 +2186,7 @@ function reach(find) {
 function drawLog() {
   const log = $("log");
   const latest = indexDecisions();
+  findDebates();
   // A decision shows at its change. It needs a line of its own only when the change is not in this chat.
   const changes = new Set(room.messages.flatMap(m => m.status !== "ok" || !m.book ? [] : [m.revisions && m.id, ...(m.proposals || []).map(p => p.id)]));
   const shown = room.messages.filter(m => (!m.change || latest.get(m.change) === m.id) && !(m.who === "system" && m.revisions && changes.has(m.proposal)));
@@ -2209,7 +2247,7 @@ function drawModels() {
   if (!room || !overview.options) return;
   const first = $("model-panel").dataset.agent; // The one that was tapped.
   $("model-fields").replaceChildren(...[...everyone].sort((a, b) => (b === first) - (a === first)).map((agent) => {
-    const { models, model, effort } = overview.options[agent];
+    const { models, model } = overview.options[agent];
     const chosen = choiceOf(agent);
     const labels = models.map(m => [m.id, modelLabel(agent, m.name)]);
     const defaultLabel = model && (labels.find(([id]) => id === model)?.[1] || modelLabel(agent, model));
@@ -2220,18 +2258,23 @@ function drawModels() {
       box.value = current || "";
       return el("label", {}, el("span", {}, label), box);
     };
-    const save = async (next) => {
-      try { await api("/api/threads/" + room.id + "/choose", { agent, ...next }); } catch (error) { toast(error.message); drawModels(); }
-    };
+    const save = next => choose(agent,next);
     const active = models.find((m) => m.id === (chosen.model || model));
     const efforts = active ? active.efforts : ["low", "medium", "high", "xhigh", "max"];
     return el("fieldset", { class: agent }, el("legend", {}, NAMES[agent]),
-      pick("Model", chosen.model, defaultLabel, labels, (value) => {
-        const next = models.find((m) => m.id === (value || model));
-        save({ model: value, effort: !next || next.efforts.includes(chosen.effort) ? chosen.effort || "" : "" });
-      }),
-      efforts.length ? pick("Effort", chosen.effort, chosen.model ? "" : effort, efforts.map((e) => [e, e]), (value) => save({ model: chosen.model || "", effort: value })) : null);
+      pick("Model", chosen.model, defaultLabel, labels, (value) => save({ model: value })),
+      efforts.length ? pick("Effort", chosen.effort, usualEffort(agent), efforts.map((e) => [e, e]), (value) => save({ effort: value })) : null);
   }));
+}
+// Another model keeps the effort if it knows it.
+async function choose(agent, { model, effort }) {
+  const now = choiceOf(agent), { models, model: usual } = overview.options[agent];
+  if (effort == null) {
+    const next = models.find(m => m.id === (model || usual));
+    effort = !next || next.efforts.includes(now.effort) ? now.effort || "" : "";
+  }
+  try { await api("/api/threads/" + room.id + "/choose", { agent, model: model ?? now.model ?? "", effort }); }
+  catch (error) { toast(error.message); drawModels(); }
 }
 
 function showModels(open, agent) {
@@ -2412,6 +2455,7 @@ function drawWho(who, change) {
 let called = false; // Called with an @. Then the keys in the message box move through the choices.
 function unfold(open, tap) {
   $("who-strip")?.remove();
+  if (open) unfoldModel(null);
   called = false;
   if ($("command-list").hidden) $("text").removeAttribute("aria-activedescendant");
   const logo = $("who"), change = !!logo.dataset.change;
@@ -2438,12 +2482,53 @@ $("who").onclick = event => {
   unfold(!$("who-strip"),event);
   if (!event.detail) $("who-strip")?.querySelector("[aria-checked=true]").focus({preventScroll:true}); // Opened with the keyboard.
 };
+
+// The name of the model stands beside the logo while the message box has two rows. It unfolds
+// upwards as well: the models, and next to them how hard to think. One tap picks.
+function drawNames(to) {
+  const next = room && overview.options ? to.filter(who => overview.options[who]?.models.length).map(nextTurn) : [];
+  const shown = JSON.stringify(next);
+  if ($("model-names").dataset.shown === shown) return;
+  unfoldModel(null);
+  $("model-names").dataset.shown = shown;
+  $("model-names").replaceChildren(...next.map(turn => {
+    const title = NAMES[turn.who] + " · Model & effort";
+    return el("button",{type:"button",class:turn.who,"data-seat":turn.who,title,"aria-label":title + ": " + speakerName(turn),"aria-haspopup":"true","aria-expanded":"false",
+      onclick:event => unfoldModel($("model-strip")?.dataset.seat === turn.who ? null : event.currentTarget)},
+      speakerTag(next.length > 1 ? {...turn,effort:""} : turn)); // Two names need the room.
+  }));
+}
+function unfoldModel(name) {
+  $("model-strip")?.remove();
+  for (const each of $("model-names").children) each.setAttribute("aria-expanded",String(each === name));
+  if (!name) return;
+  unfold(false);
+  const who = name.dataset.seat, {models,model} = overview.options[who], now = nextTurn(who), usual = usualEffort(who);
+  const list = (label, current, rows, save) => el("div",{role:"radiogroup","aria-label":label},...rows.map(([value,text]) => {
+    const [title,note] = text.split(/ \((?=[^)]*\)$)/); // “Needs usage credits” stands below the name.
+    return el("button",{type:"button",role:"radio","aria-checked":String(value === (current || "")),onclick:() => { unfoldModel(null); save(value); }},
+      el("span",{},title,note ? el("small",{},note.slice(0,-1)) : null));
+  }));
+  const known = models.find(m => m.id === now.model), usually = ["","Default"];
+  const strip = el("div",{id:"model-strip",class:who,"data-seat":who},
+    list("Model",now.model,[...(model ? [] : [usually]),...models.map(m => [m.id,modelLabel(who,m.name)])],value => choose(who,{model:value === model ? "" : value})),
+    known?.efforts.length === 0 ? null :
+      list("Effort",now.effort,[...(usual ? [] : [usually]),...(known?.efforts || ["low","medium","high","xhigh","max"]).map(e => [e,e])],value => choose(who,{effort:value === usual ? "" : value})));
+  const row = name.closest(".buttons");
+  row.append(strip);
+  // It starts at the name, stays in the message box and ends below the round buttons at the top.
+  strip.style.left = Math.max(-8,Math.min(name.offsetLeft - 8,row.clientWidth + 8 - strip.offsetWidth)) + "px";
+  strip.style.maxHeight = strip.getBoundingClientRect().bottom - Math.max(visualViewport?.offsetTop || 0,document.querySelector(".top").getBoundingClientRect().bottom) - 4 + "px";
+  for (const each of strip.children) each.scrollTop = each.scrollHeight;
+  for (const each of strip.querySelectorAll("[aria-checked=true]")) if (each.offsetTop < each.parentElement.scrollTop) each.parentElement.scrollTop = each.offsetTop - 8;
+}
 document.addEventListener("pointerdown",event => {
   if ($("who-strip") && !event.target.closest("#who-strip, #who")) unfold(false);
+  if ($("model-strip") && !event.target.closest("#model-strip, #model-names")) unfoldModel(null);
 });
 document.addEventListener("keydown",event => {
-  if (event.key === "Escape") return fold();
-  const row = document.activeElement?.closest("#who-strip button");
+  if (event.key === "Escape") return fold(), unfoldModel(null);
+  const row = document.activeElement?.closest("#who-strip button, #model-strip button");
   if (!row || !["ArrowUp","ArrowDown"].includes(event.key)) return;
   event.preventDefault();
   beside(row,event.key).focus({preventScroll:true});
@@ -2480,7 +2565,7 @@ function choiceKey(event) {
 }
 // Keep the phone keyboard as it is while switching.
 document.querySelector(".buttons").addEventListener("mousedown",event => {
-  if (event.target.closest("#who-strip, #who")) event.preventDefault();
+  if (event.target.closest("#who-strip, #who, #model-strip, #model-names")) event.preventDefault();
 });
 
 function setFirstRead(on) {
@@ -2565,6 +2650,7 @@ function drawButtons() {
     about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
     (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + (letterOf(asked) ? "" : " · / for commands");
   if (!$("who").hidden) drawWho(who,about && about !== "comments");
+  drawNames(to);
 }
 
 // Both can discuss, also comments. Feedback to use and a change under review go to the one who writes.
@@ -2595,7 +2681,7 @@ const commands = {
 // Earlier names. Someone may still type them.
 const retired = {
   run: "Local Run has retired. Use /plan, then copy the plan once it is approved.",
-  model: "Tap a model's logo or name to change its settings.",
+  model: "Tap the name of the model in the message box to change its settings.",
   delegate: "Approved plans open from the icon at the top right.",
 };
 function hideCommands() {

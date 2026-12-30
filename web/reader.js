@@ -1931,7 +1931,8 @@ function makeReader() {
     if (slim === entry.classList.contains("slim")) return;
     const from = smooth && !still() && entry.offsetWidth && stance(), until = performance.now() + 200;
     entry.classList.toggle("slim",slim);
-    if (!slim) sizeInput();
+    if (slim) unfoldModel(null);
+    else sizeInput();
     const keep = () => { follow(); if (from && performance.now() < until) requestAnimationFrame(keep); };
     keep(); // The end of the chat stays above the box.
     if (!from) return;

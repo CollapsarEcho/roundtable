@@ -522,15 +522,13 @@ for(const who of ["user","gpt",PARTNER]){
     book:{at:firstPara.dataset.block,keys:[firstPara.dataset.block]}});
   $("log").append(row);
   const discussionBox=$("log").getBoundingClientRect();
-  const discussionInset=beside() && discussionBox.width<=400 && !plain.matches ? 39 : inset; // A slim chat uses the phone's avatars.
   const bounds=row.querySelector(".bubble").getBoundingClientRect();
-  check((plain.matches && who==="user" ? bounds.left>discussionBox.left+40 : aligned(bounds.left,discussionBox.left+discussionInset)) &&
-        aligned(bounds.right,discussionBox.right-discussionInset),"reader bubble edges "+[who,discussionBox.width,discussionInset,bounds.left-discussionBox.left,discussionBox.right-bounds.right,getComputedStyle(row).gridTemplateColumns]);
+  check((who==="user" ? bounds.left>discussionBox.left+40 : aligned(bounds.left,discussionBox.left)) &&
+        aligned(bounds.right,discussionBox.right),"reader bubble edges "+[who,discussionBox.width,bounds.left-discussionBox.left,discussionBox.right-bounds.right,getComputedStyle(row).gridTemplateColumns]);
   check(who==="user" ? !row.querySelector(".chat-time") : row.querySelector(".chat-time").textContent.match(/^[0-9]+ [A-Za-z]+ \d\d:\d\d$/),"old message missing date or time");
   if(who!=="user"){
     row.querySelector(".face").click();
-    checkModelPanel(who);
-    $("model-done").click();
+    check(row.querySelector(".foot > .speaker").offsetWidth && modelPanel.hidden,"the logo does not name the model");
   }
   row.remove();
 }
