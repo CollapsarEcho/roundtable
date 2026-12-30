@@ -566,6 +566,6 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   await until(()=>!room.busy && room.messages.at(-1).proposals?.length,"no change from the consensus "+room.messages.at(-1).text);
   const asked=$("message-"+room.messages.at(-2).id);
   check(room.messages.at(-2).uses===id && asked.querySelector(".quote").textContent.startsWith("Use consensus") && !quotes.size,"the request does not show the consensus "+asked.textContent);
-  await until(()=>$("book-count").textContent==="1","the change does not wait"); check(names()==="Use consensus,Draft plan," && debated().querySelector("small").textContent==="Consensus · used in the text","the consensus is used up "+names());
+  await until(()=>$("book-count").textContent==="1","the change does not wait"); check(names()==="Use consensus,Draft plan," && debated().querySelector(".round-title").textContent==="Consensus · used in the text","the consensus is used up "+names());
   book.close(); await tick(); check(names()==="Draft plan,","a consensus goes into a closed text "+names());
 }

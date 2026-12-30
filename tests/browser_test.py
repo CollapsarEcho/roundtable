@@ -23,9 +23,9 @@ import threading
 import time
 
 PARTS = ("page", "chat", "reader", "review", "changes", "comments", "edit")
-WINDOWS = {  # Size, and what sets the window apart: a phone is dark, a touch screen has no mouse.
+WINDOWS = {  # Size, and what sets the window apart: a phone is dark, a touch screen has no mouse. The calm one is a narrow window on a computer.
     "computer": (1280, 844), "upright": (1080, 1920), "tall": (720, 1280), "gemini": (1280, 844, "gemini"),
-    "phone": (390, 844, "phone"), "phone-small": (320, 844, "phone"), "phone-calm": (390, 844, "phone", "calm"),
+    "phone": (390, 844, "phone", "touch"), "phone-small": (320, 844, "phone", "touch"), "phone-calm": (390, 844, "phone", "calm"),
     "ipad": (1180, 905, "touch"), "ipad-upright": (820, 1265, "touch"), "ipad-large": (1024, 1451, "touch"), "ipad-small": (1024, 853, "touch"),
 }
 JS = Path(__file__).parent/"browser"

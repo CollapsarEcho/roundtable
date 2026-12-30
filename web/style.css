@@ -87,7 +87,7 @@
     --lift: 0 1px 3px rgb(0 0 0 / .24);
   }
   /* Whatever lies on top of the page is lighter than the page. */
-  dialog, .model-panel, #command-list, #chat-menu, .popup, #recent-hint, #comment-box {
+  dialog, .model-panel, #model-card, #command-list, #chat-menu, .popup, #recent-hint, #comment-box {
     --selection: color-mix(in srgb, var(--accent) 24%, #29292c);
     --card: #29292c; --rail: #35353a; --line: #48484e; --code: #38383d; --knob: #5c5c63; --link: #6ba3ff;
   }
@@ -524,7 +524,10 @@ button.face { padding: 0; border: 0; position: relative; }
 .debate-title { --logo: 20px; --tall: 20px; position: relative; justify-self: center; display: flex; align-items: center; gap: 9px; height: 28px; margin: 0 0 -6px; padding: 0 12px; background: var(--paper); font-size: var(--m); font-weight: 600; }
 .debate-title .face { position: relative; width: var(--logo); height: var(--logo); background: none; }
 .debate-title .face svg { width: 100%; height: 100%; }
-.debate .summary-card { padding-inline: 0; border-color: transparent; background: none; } /* The frame around the debate is enough. */
+/* The consensus is the last round of a debate. The frame around the whole is enough. */
+.debate .card.summary-card { --hang: 0px; padding: 0; border: 0; border-radius: 0; background: none; }
+.debate .settled.summary-card { padding-inline: 0; }
+.debate .settled.summary-card:hover { background: none; color: var(--tone); }
 .round { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .round-title { margin: 0; color: var(--soft); font-size: var(--s); }
 @container log (max-width: 599.9px) { .debate { --in: 14px; } }
@@ -613,7 +616,7 @@ details.steps ol { margin: 5px 0 0; padding-left: 22px; overflow-wrap: anywhere;
 .body blockquote { margin: 10px 0 0; padding-left: 14px; border-left: 2px solid var(--line); color: var(--soft); }
 .body hr { border: 0; border-top: 1px solid var(--line); }
 .body a { color: inherit; text-underline-offset: 3px; }
-.table { overflow-x: auto; }
+.table { overflow-x: auto; overflow-wrap: normal; } /* Words stay whole, and a wide table scrolls. */
 .table table { border-collapse: collapse; font-size: var(--m); font-variant-numeric: tabular-nums; }
 .table th, .table td { border-bottom: 1px solid var(--line); padding: 6px 20px 6px 0; text-align: left; vertical-align: top; }
 
@@ -1373,21 +1376,47 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 #model-names .speaker { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--s)/32px var(--ui); }
 #model-names small { font-size: inherit; }
 .buttons > #who:has(~ #model-names > button)::after { right: -3px; }
-/* Its models and efforts, side by side, so that both are in view above a keyboard. The lowest rows are the nearest. */
-#model-strip {
-  position: absolute; z-index: 3; bottom: -8px; display: flex; align-items: flex-end; overflow: hidden; padding: 0 4px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 22px; box-shadow: 0 6px 24px -8px rgb(0 0 0 / .28); }
-#model-strip > div { position: relative; display: grid; gap: 2px; max-height: inherit; padding: 4px 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
-#model-strip > div + div { margin-left: 4px; }
-#model-strip button { display: flex; align-items: center; width: 100%; height: auto; min-height: max(38px, var(--disc)); padding: 0 14px; border-radius: 18px; font: 500 var(--m)/1.2 var(--ui); text-align: left; white-space: nowrap; }
-#model-strip small { display: block; color: var(--soft); font-size: var(--xs); font-weight: 400; }
-#model-strip [aria-checked=true] { color: var(--who); font-weight: 600; background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
-@media (hover: hover) { #model-strip button:not([aria-checked=true]):hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
+/* Its models and efforts, on a card above the message box. The models scroll when there is little room above a keyboard, and
+   the efforts stay in view below them. */
+#model-card {
+  position: absolute; z-index: 4; bottom: calc(100% + 8px); display: flex; flex-direction: column; width: min(100%, 360px); padding: 6px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r-l); box-shadow: var(--lift), 0 12px 40px -12px rgb(16 18 32 / .35); }
+.entry:has(> #model-card) { position: relative; }
+#model-card > [aria-label=Model] { position: relative; display: grid; gap: 2px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+#model-card button { border: 0; background: none; color: var(--ink); font: 500 var(--m)/1.2 var(--ui); white-space: nowrap; }
+#model-card > [aria-label=Model] button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: max(38px, var(--disc)); padding: 0 12px; border-radius: var(--r-m); }
+#model-card small { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font-size: var(--xs); font-weight: 400; }
+#model-card [aria-checked=true] { color: var(--who); font-weight: 600; }
+#model-card > [aria-label=Model] [aria-checked=true] { background: light-dark(color-mix(in srgb, var(--ink) 8%, transparent), color-mix(in srgb, var(--ink) 15%, transparent)); }
+@media (hover: hover) { #model-card > [aria-label=Model] button:not([aria-checked=true]):hover { background: color-mix(in srgb, var(--ink) 4%, transparent); } }
+/* The efforts are one switch, like Changes and Preview. */
+#model-card > [aria-label=Effort] { flex: none; display: flex; margin-top: 8px; padding: 2px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
+#model-card > [aria-label=Effort] button { flex: 1 1 auto; height: max(36px, var(--disc)); padding: 0 4px; border-radius: 99px; font-size: var(--s); }
+#model-card > [aria-label=Effort] [aria-checked=true] { background: var(--knob); box-shadow: 0 1px 3px rgb(0 0 0 / .16); }
+/* On a touch screen the card rises from the foot of the screen, where the keyboard was. */
+#model-sheet {
+  inset: auto 0 0; margin: 0 auto; width: 100%; max-width: 608px; max-height: calc(100dvh - 44px); padding: 0 10px max(12px, env(safe-area-inset-bottom));
+  border: 0; border-radius: var(--r-l) var(--r-l) 0 0; background: var(--card); color: var(--ink); box-shadow: 0 -8px 40px rgb(0 0 0 / .18);
+  overscroll-behavior: contain; translate: 0 100%; transition: translate .32s cubic-bezier(.32,.72,0,1);
+  transition: translate .32s cubic-bezier(.32,.72,0,1), display .32s allow-discrete; }
+#model-sheet[open] { display: flex; flex-direction: column; translate: none; }
+@starting-style { #model-sheet[open] { translate: 0 100%; } }
+#model-sheet:not([open]) { pointer-events: none; }
+#model-sheet::before { content: ""; flex: none; width: 36px; height: 5px; margin: 6px auto 0; border-radius: 3px; background: color-mix(in srgb, var(--soft) 45%, transparent); }
+#model-sheet #model-card { position: static; width: 100%; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: 0; animation: none; }
+#model-card > strong { flex: none; display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 12px; color: var(--who); font-size: var(--m); }
+#model-card > strong svg { width: 22px; height: 22px; color: var(--mark); }
+#model-sheet #model-card > [aria-label=Model] button { min-height: 44px; }
+#model-sheet #model-card > [aria-label=Effort] button { height: 44px; font-size: var(--m); }
+/* A tablet on its side has the card in the column of the message box. */
+@media (min-width: 1050px) and (orientation: landscape) { #model-sheet { left: var(--at); right: auto; margin: 0; width: min(var(--wide), 480px); } }
 @media (prefers-reduced-motion: no-preference) {
-  #who-strip, #model-strip { animation: unfold .2s cubic-bezier(.2,.8,.2,1); }
+  #who-strip { animation: unfold .2s cubic-bezier(.2,.8,.2,1); }
+  #model-card { animation: rise .2s cubic-bezier(.2,.8,.2,1); }
   .entry.moving #model-names { animation: appear .18s .06s both; }
 }
 @keyframes appear { from { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes unfold {
   from { clip-path: inset(calc(100% - var(--disc) - 16px) calc(100% - var(--disc) - 16px) 0 0 round 26px); }
   to { clip-path: inset(-28px round 40px); }
@@ -1673,7 +1702,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .book-view { --dock: max(8px,env(safe-area-inset-bottom)); }
   .book-view .composer { padding: 0 16px; }
   /* Reading on moves the message box away with the bar at the top. A change under review stays in its place. */
-  .book-view .composer { transition: transform .2s ease-out; }
+  .book-view .composer { transition: transform .2s ease-out, margin-bottom .18s ease-out; }
   .text-only.bars-away .composer { transform: translateY(var(--sink)); }
   /* The keyboard leaves little of a phone's screen, so the review bar waits until the writing is done. */
   @media (hover: none) and (max-width: 599px), (hover: none) and (max-height: 599px) { .text-only .composer:has(textarea:focus) #book-actions:not([hidden]) { display: none; } }
@@ -1722,6 +1751,15 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .book-view .composer { padding-inline: var(--box-edge); }
   .book-view #command-list { left: max(var(--edge), 50% - var(--column)/2); max-width: calc(100% - 2*var(--edge)); }
 }
+/* The keyboard covers the bar at the foot of an iPhone or iPad, so nothing has to stay clear of it while writing. Together
+   with the space that iOS adds itself, the gap above the keyboard is about as wide as the one at the sides. */
+@media (hover: none) and (pointer: coarse) {
+  .composer { transition: margin-bottom .18s ease-out; }
+  :is(.composer, #comment-box) { --close: 8px; }
+  .composer:has(#text:focus) { --dock: var(--close); margin-bottom: var(--close); }
+  #comment-box:not(.in-list):has(textarea:focus) { bottom: calc(var(--keyboard, 0px) + var(--close)); }
+}
+@media (hover: none) and (pointer: coarse) and (max-width: 599px) { :is(.composer, #comment-box) { --close: 4px; } }
 /* A touch screen keeps one ground colour all the time. An iPhone and an iPad colour their status bar after the page, so a page
    that darkens and brightens would make it jump. Nothing darkens behind a panel or the sidebar: an edge and a shadow set them
    apart, and what reaches the status bar has the colour of the page. */

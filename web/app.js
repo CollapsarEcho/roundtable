@@ -1111,9 +1111,10 @@ const closing = (m, text = m.text) => [workSteps(m), text ? copyButton(text) : n
 // In the column of the answers, without a speaker.
 const plain = (...nodes) => el("article", { class: "msg outcome" }, el("div", { class: "stack" }, ...nodes));
 
+const cardHead = (kind, title, facts) => el("header", {}, cardIcon(kind), cardTitle(title,facts));
+
 function resultCard(kind, label, title, facts, ...content) {
-  return el("section", { class: "card " + kind + "-card", "aria-label": label },
-    el("header", {}, cardIcon(kind), cardTitle(title,facts)), ...content);
+  return el("section", { class: "card " + kind + "-card", "aria-label": label }, cardHead(kind,title,facts), ...content);
 }
 
 // It leads to the text among the plans.
@@ -1173,9 +1174,14 @@ function summaryBody(m) {
 const consensusName = m => "Consensus" + (m.matter?.n > 1 ? " " + m.matter.n : "");
 const usedInText = m => room.messages.some(x => x.uses === m.id) && "used in the text";
 
+// In a debate the consensus is the last round and has a name like the others. The question already stands above the frame.
+const roundTitle = (...facts) => el("p", { class: "round-title" }, ...joined(facts));
+
 function summaryCard(m) {
   const stale = room.summary_card?.message === m.id && room.summary_card.stale;
-  return resultCard("summary", "Consensus", nameOf(m), [consensusName(m), usedInText(m)],
+  const facts = [consensusName(m), usedInText(m)];
+  return el("section", { class: "card summary-card", "aria-label": "Consensus" },
+    debates.has(m.id) ? roundTitle(...facts) : cardHead("summary",nameOf(m),facts),
     el("div", { class: "bubble", "data-id": m.id }, summaryBody(m)),
     decisions(...(stale ? [action("Update consensus", e => act(e,"update-summary",{message:m.id}),"",true)] : [
       // While the text is open, what was agreed can go straight into it. A plan is for work elsewhere.
@@ -1330,7 +1336,8 @@ function decisionMessage(m) {
   if (!m.question && (reply || m.id !== (summary ? latestSummary : latestPlan))) {
     const end = summary ? reply?.closed_for ? "closed" : reply ? "plan drafted" : usedInText(m) :
       reply?.closed_for ? "withdrawn" : reply && !reply.stage && "revision requested";
-    return plain(settled(summary ? "summary" : "plan",nameOf(m),[summary ? consensusName(m) : draftName(m) || "Draft",end,chatStamp(m.ts)],() => viewText(m.id)));
+    const name = summary ? consensusName(m) : draftName(m) || "Draft", last = summary && debates.has(m.id);
+    return plain(last ? roundTitle(name) : null, settled(summary ? "summary" : "plan",nameOf(m),[last ? null : name,end,chatStamp(m.ts)],() => viewText(m.id)));
   }
   const card = m.question ? questionCard(m) : summary ? summaryCard(m) : planChoice(m), waits = !summary && !room.deferred?.includes(m.id);
   card.classList.add("decision");
@@ -1645,7 +1652,7 @@ const typed = box => box === $("profile-dialog") ? pendingPhoto !== undefined ||
   box === journal && [...pages.querySelectorAll("textarea,input:not([type=checkbox],[type=radio],.book-query)")].some(n => n.value.trim());
 // No panel uses showModal(). It marks the rest of the page as inert, so the browser goes through the whole manuscript
 // again on every opening and closing. A cover, the focus and the keys keep the author in the panel instead.
-const panels = [$("figure-view"),$("chat-search"),$("profile-dialog"),journal], openPanel = () => panels.find(box => box.open);
+const panels = [$("figure-view"),$("chat-search"),$("profile-dialog"),$("model-sheet"),journal], openPanel = () => panels.find(box => box.open);
 function showPanel(box) {
   if (!box.open) box.show();
   raiseNotice();
@@ -1674,14 +1681,14 @@ document.addEventListener("focusin",event => {
   else if (drawerOpen() && chatRoom.contains(event.target)) $("side").focus({preventScroll:true});
   else if (book.away(event.target)) $("text").focus({preventScroll:true});
 });
-for (const box of [journal,$("chat-search"),$("profile-dialog")]) {
+for (const box of [journal,$("chat-search"),$("profile-dialog"),$("model-sheet")]) {
   box.addEventListener("close",raiseNotice);
   let pull = null;
   const way = () => box.classList.contains("down") ? -1 : 1; // Up to the top edge, or down to the bottom.
   const drop = () => { pull = null; box.style.translate = box.style.transition = ""; };
   box.addEventListener("touchstart", event => {
     if (pull) drop();
-    if (!sheet.matches || event.touches.length !== 1 || event.target.closest("textarea,select,input,label")) return;
+    if (!sheet.matches && box !== $("model-sheet") || event.touches.length !== 1 || event.target.closest("textarea,select,input,label")) return;
     // Text that can still scroll the same way scrolls first.
     const scrolls = node => way() > 0 ? node.scrollTop > 0 :
       node.scrollHeight-node.clientHeight-node.scrollTop > 1 && getComputedStyle(node).overflowY !== "visible";
@@ -1871,7 +1878,10 @@ function placeCard(card, m, before = null, log = $("log")) {
   if (!inside) return log.insertBefore(card, before && before.parentElement !== log ? before.closest(".debate") : before);
   const whole = debateNode(id,log) || log.insertBefore(newDebate(id),before);
   if (before?.parentElement !== whole) before = null;
-  if (!inDebate(m)) return whole.insertBefore(card,before);
+  if (!inDebate(m)) {
+    if (live) card.querySelector(".meta").replaceWith(roundTitle("Consensus"));
+    return whole.insertBefore(card,before);
+  }
   const key = roundKey(m), seat = ":scope > .msg." + m.who;
   let round = findRound(key,whole);
   // Older records have no group. Never pull a later debate into an earlier round.
@@ -1879,7 +1889,7 @@ function placeCard(card, m, before = null, log = $("log")) {
   if (!round) {
     const number = Number((m.label || "").match(/\d+/)?.[0]);
     const title = m.stage === "independent" ? "Independent views" : "Critique" + (number > 1 ? ", round " + number : "");
-    round = el("section", { class:"round", "data-round":key, "aria-label":title }, el("p", { class:"round-title" }, title));
+    round = el("section", { class:"round", "data-round":key, "aria-label":title }, roundTitle(title));
     whole.insertBefore(round,before);
   }
   if (!live) round.querySelector(seat + "[data-live]")?.remove();
@@ -2455,7 +2465,7 @@ function drawWho(who, change) {
 let called = false; // Called with an @. Then the keys in the message box move through the choices.
 function unfold(open, tap) {
   $("who-strip")?.remove();
-  if (open) unfoldModel(null);
+  if (open) showCard(null);
   called = false;
   if ($("command-list").hidden) $("text").removeAttribute("aria-activedescendant");
   const logo = $("who"), change = !!logo.dataset.change;
@@ -2483,55 +2493,79 @@ $("who").onclick = event => {
   if (!event.detail) $("who-strip")?.querySelector("[aria-checked=true]").focus({preventScroll:true}); // Opened with the keyboard.
 };
 
-// The name of the model stands beside the logo while the message box has two rows. It unfolds
-// upwards as well: the models, and next to them how hard to think. One tap picks.
+// The name of the model stands beside the logo while the message box has two rows. A tap brings up a card: the models, and
+// in the row nearest to the finger how hard to think. One tap picks. On a computer the card stands above the message box.
+// On a touch screen the keyboard makes room for it at the foot of the screen.
+function popover() { return document.querySelector(".entry > #model-card"); } // The reader asks early.
 function drawNames(to) {
   const next = room && overview.options ? to.filter(who => overview.options[who]?.models.length).map(nextTurn) : [];
   const shown = JSON.stringify(next);
   if ($("model-names").dataset.shown === shown) return;
-  unfoldModel(null);
+  showCard(null);
   $("model-names").dataset.shown = shown;
   $("model-names").replaceChildren(...next.map(turn => {
     const title = NAMES[turn.who] + " · Model & effort";
     return el("button",{type:"button",class:turn.who,"data-seat":turn.who,title,"aria-label":title + ": " + speakerName(turn),"aria-haspopup":"true","aria-expanded":"false",
-      onclick:event => unfoldModel($("model-strip")?.dataset.seat === turn.who ? null : event.currentTarget)},
+      onclick:event => showCard(popover()?.dataset.seat === turn.who ? null : event.currentTarget)},
       speakerTag(next.length > 1 ? {...turn,effort:""} : turn)); // Two names need the room.
   }));
 }
-function unfoldModel(name) {
-  $("model-strip")?.remove();
+function showCard(name) {
+  const drawer = $("model-sheet");
+  popover()?.remove();
+  if (drawer.open) drawer.close();
   for (const each of $("model-names").children) each.setAttribute("aria-expanded",String(each === name));
   if (!name) return;
   unfold(false);
   const who = name.dataset.seat, {models,model} = overview.options[who], now = nextTurn(who), usual = usualEffort(who);
   const list = (label, current, rows, save) => el("div",{role:"radiogroup","aria-label":label},...rows.map(([value,text]) => {
-    const [title,note] = text.split(/ \((?=[^)]*\)$)/); // “Needs usage credits” stands below the name.
-    return el("button",{type:"button",role:"radio","aria-checked":String(value === (current || "")),onclick:() => { unfoldModel(null); save(value); }},
-      el("span",{},title,note ? el("small",{},note.slice(0,-1)) : null));
+    const [title,note] = text.split(/ \((?=[^)]*\)$)/); // “Needs usage credits” stands at the end of the row.
+    return el("button",{type:"button",role:"radio","aria-checked":String(value === (current || "")),onclick:() => { showCard(null); save(value); }},
+      el("span",{},title),note ? el("small",{},note.slice(0,-1)) : null);
   }));
-  const known = models.find(m => m.id === now.model), usually = ["","Default"];
-  const strip = el("div",{id:"model-strip",class:who,"data-seat":who},
+  const known = models.find(m => m.id === now.model), usually = ["","Default"], entry = name.closest(".entry");
+  const touch = matchMedia("(hover: none) and (pointer: coarse)").matches, low = sheet.matches || touch;
+  const card = el("div",{id:"model-card",class:who,"data-seat":who,tabindex:"-1",autofocus:low},
+    low ? el("strong",{},...seatFace(who),NAMES[who]) : null,
     list("Model",now.model,[...(model ? [] : [usually]),...models.map(m => [m.id,modelLabel(who,m.name)])],value => choose(who,{model:value === model ? "" : value})),
     known?.efforts.length === 0 ? null :
       list("Effort",now.effort,[...(usual ? [] : [usually]),...(known?.efforts || ["low","medium","high","xhigh","max"]).map(e => [e,e])],value => choose(who,{effort:value === usual ? "" : value})));
-  const row = name.closest(".buttons");
-  row.append(strip);
-  // It starts at the name, stays in the message box and ends below the round buttons at the top.
-  strip.style.left = Math.max(-8,Math.min(name.offsetLeft - 8,row.clientWidth + 8 - strip.offsetWidth)) + "px";
-  strip.style.maxHeight = strip.getBoundingClientRect().bottom - Math.max(visualViewport?.offsetTop || 0,document.querySelector(".top").getBoundingClientRect().bottom) - 4 + "px";
-  for (const each of strip.children) each.scrollTop = each.scrollHeight;
-  for (const each of strip.querySelectorAll("[aria-checked=true]")) if (each.offsetTop < each.parentElement.scrollTop) each.parentElement.scrollTop = each.offsetTop - 8;
+  const box = entry.getBoundingClientRect();
+  if (low) {
+    drawer.replaceChildren(card);
+    drawer.style.setProperty("--at",box.left + "px");
+    drawer.style.setProperty("--wide",box.width + "px");
+    // A keyboard that a script brings back covers the message box, because Safari only lifts the page for a tap. So it stays
+    // away, and the box keeps its two rows with the new name until the next tap.
+    if (touch) { entry.classList.toggle("held",!$("text").value); $("text").blur(); }
+    showPanel(drawer);
+  } else { // It starts above the name, stays within the message box and ends below the round buttons at the top.
+    entry.append(card);
+    card.style.left = Math.max(0,Math.min(name.getBoundingClientRect().left - box.left,entry.clientWidth - card.offsetWidth)) + "px";
+    card.style.maxHeight = box.top - document.querySelector(".top").getBoundingClientRect().bottom - 16 + "px";
+  }
+  const rows = card.querySelector("[role=radiogroup]"), chosen = rows.querySelector("[aria-checked=true]");
+  if (chosen) rows.scrollTop = chosen.offsetTop - (rows.clientHeight - chosen.offsetHeight)/2;
+}
+$("model-sheet").addEventListener("close",() => { for (const each of $("model-names").children) each.setAttribute("aria-expanded","false"); });
+$("text").addEventListener("focus",() => letGo());
+function letGo() {
+  const held = document.querySelector(".entry.held");
+  held?.classList.remove("held");
+  return !!held;
 }
 document.addEventListener("pointerdown",event => {
+  if ((!event.target.closest(".entry, #model-sheet, #shade") || event.target.closest("#send")) && letGo()) book.fit(true);
   if ($("who-strip") && !event.target.closest("#who-strip, #who")) unfold(false);
-  if ($("model-strip") && !event.target.closest("#model-strip, #model-names")) unfoldModel(null);
+  if (popover() && !event.target.closest("#model-card, #model-names")) showCard(null);
 });
 document.addEventListener("keydown",event => {
-  if (event.key === "Escape") return fold(), unfoldModel(null);
-  const row = document.activeElement?.closest("#who-strip button, #model-strip button");
-  if (!row || !["ArrowUp","ArrowDown"].includes(event.key)) return;
+  if (event.key === "Escape") return fold(), showCard(null);
+  const row = document.activeElement?.closest("#who-strip button, #model-card button");
+  const key = {ArrowLeft:"ArrowUp",ArrowRight:"ArrowDown"}[event.key] || event.key; // The efforts stand side by side.
+  if (!row || !["ArrowUp","ArrowDown"].includes(key)) return;
   event.preventDefault();
-  beside(row,event.key).focus({preventScroll:true});
+  beside(row,key).focus({preventScroll:true});
 });
 const beside = (row, key) => key === "ArrowUp" ? row.previousElementSibling || row.parentElement.lastElementChild : row.nextElementSibling || row.parentElement.firstElementChild;
 // An @ in the message calls the choices. It only stays as a character when somebody writes on. The mark starts on the
@@ -2564,8 +2598,8 @@ function choiceKey(event) {
   return true;
 }
 // Keep the phone keyboard as it is while switching.
-document.querySelector(".buttons").addEventListener("mousedown",event => {
-  if (event.target.closest("#who-strip, #who, #model-strip, #model-names")) event.preventDefault();
+document.querySelector(".entry").addEventListener("mousedown",event => {
+  if (event.target.closest("#who-strip, #who, #model-card, #model-names")) event.preventDefault();
 });
 
 function setFirstRead(on) {
@@ -2987,7 +3021,7 @@ $("composer").addEventListener("keydown", event => {
 document.addEventListener("touchstart", () => {}, {passive:true});
 $("model-done").onclick = () => { showModels(false); $("text").focus({preventScroll:true}); };
 $("text").addEventListener("input", () => {
-  unfold(false);
+  unfold(false); showCard(null);
   grow(); drawCommands(); callChoices();
 });
 $("text").addEventListener("click", () => drawCommands());

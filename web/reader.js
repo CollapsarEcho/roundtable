@@ -1927,12 +1927,12 @@ function makeReader() {
   // two for writing.
   function fit(smooth) {
     if (motion) return;
-    const slim = (touch.matches || narrow.matches && !split.matches) && !input.value && document.activeElement !== input;
+    const slim = (touch.matches || narrow.matches && !split.matches) && !input.value && document.activeElement !== input && !entry.matches(".held");
     if (slim === entry.classList.contains("slim")) return;
     const from = smooth && !still() && entry.offsetWidth && stance(), until = performance.now() + 200;
     entry.classList.toggle("slim",slim);
-    if (slim) unfoldModel(null);
-    else sizeInput();
+    if (!slim) sizeInput();
+    else if (!$("model-sheet").open) showCard(null);
     const keep = () => { follow(); if (from && performance.now() < until) requestAnimationFrame(keep); };
     keep(); // The end of the chat stays above the box.
     if (!from) return;

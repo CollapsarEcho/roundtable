@@ -435,7 +435,7 @@ if(!reduced && !stacked){
   same(box(frame),under[0],"the message box did not return to its place");
   // Writing opens the second row, and an empty box closes it again. In a wide window the cursor goes along with the box.
   input.focus(); await settled();
-  check(box(frame).height>=51+discSize-1 && aligned(box(frame).bottom,under[0].bottom) && box(input).bottom<=box($("who")).top,"no second row for writing "+box(frame).height);
+  check(box(frame).height>=51+discSize-1 && aligned(box(frame).bottom,handsOn ? innerHeight-(tablet ? 8 : 4) : under[0].bottom) && box(input).bottom<=box($("who")).top,"no second row for writing "+[box(frame).height,innerHeight-box(frame).bottom]);
   if(splitView){ book.talk(); await settled(); check(document.activeElement===input,"the cursor stayed behind"); $("chat-hide").click(); await settled(); check(document.activeElement===input,"the cursor stayed in the chat"); }
   input.blur(); await settled(); same(box(frame),under[0],"the second row stayed");
   matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
