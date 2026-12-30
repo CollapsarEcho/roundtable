@@ -1081,7 +1081,14 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .book-chapter { display: flow-root; } /* Its height is the same either way. */
 .log > *, .book-chapter, .book-line, .book-float { contain-intrinsic-height: auto 160px; }
 .skim :is(.log > *, .book-chapter, .book-line, .book-float) { content-visibility: auto; }
-.book-line:has(> [hidden]) { display: none; }
+.book-line:not(.led):has(> [hidden]) { display: none; }
+/* The title of a \paragraph begins the first line, and the text goes on beside it. A formula does not make
+   its line taller, or the second line of the text would give way to it. */
+.led { margin-top: 1.15em; }
+.led > .run-in.run-in { float: left; margin: 0 .75em 0 0; padding: 0 0 0 var(--text-inset); font-size: 1em; line-height: inherit; }
+#book-pages .led > .run-in .tex-preview { display: inline-block; height: 1em; line-height: 1; overflow: visible; vertical-align: baseline; }
+.led:has(> .book-para[hidden]) { display: flow-root; }
+.led:has(> .book-para[hidden]) > .book-number { display: none; }
 /* The gap above each paragraph holds its number, so the text keeps the full width. */
 .book-number {
   position: relative; display: flex; align-items: center; width: fit-content; min-width: 44px; height: 24px; padding: 4px var(--text-inset) 0;

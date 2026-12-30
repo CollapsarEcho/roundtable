@@ -1457,17 +1457,19 @@ class Comments(Base):
         self.assertNotIn("Later.", prompt)
         self.assertEqual((reply["answers"], reply.get("proposals"), reply["book"]["label"]), ([{}], None, "First · ¶1–¶2"))
         self.assertEqual([c["state"] for c in self.held().values()], ["open"])
-        # A change can lie in several paragraphs. It is one decision, and a further wish replaces it.
+        # A change can lie in several paragraphs. It is one decision, and a further wish replaces what it writes anew.
         first, _ = self.ask("Shorter.\n```edits\n" + self.edit("C1", 1, "The noise is large. ") + self.edit("C1", 2, "also ") + "```",
                             text="Shorten ¶1 and ¶2.", seen=seen)
         change = first["proposals"][0]
         self.assertEqual((change["asked"], change["comments"], len(change["revisions"])), ("Shorten ¶1 and ¶2.", [], 2))
         second, prompt = self.ask("Milder.\n```edits\n" + self.edit("C1", 1, "is large", "is high") + "```",
                                   text="Not so short.", seen=seen, change=change["id"])
-        self.assertIn("Earlier suggestion, not accepted:\n- The noise is large. \n+ (deleted)", prompt)
+        self.assertIn("does not have it:\n[P1]\n- The noise is large. \n+ (deleted)\n[P2]", prompt)
         waiting = [m["id"] for m in self.room.drafts.state()[1].values()]
-        self.assertEqual(waiting, [second["proposals"][0]["id"]])
-        self.assertEqual(self.decide(True, *waiting), {"done": 1, "unfit": 0})
+        self.assertEqual(waiting, [change["id"], second["proposals"][0]["id"]])
+        self.assertEqual(list(self.drafts()["fitted"][change["id"]]), [self.blocks[1]["key"]])
+        self.assertEqual(self.decide(True, waiting[1]), {"done": 1, "unfit": 0})
+        self.decide(False, change["id"])
         self.assertEqual((self.current()[0][:18], len(self.held())), ("The noise is high.", 1))
         # An earlier answer can be turned into a change.
         _, prompt = self.ask("Done.", seen=seen, feedback=reply["id"])
@@ -1925,6 +1927,46 @@ class Comments(Base):
         self.assertEqual((self.held(), self.current()[0][:19]), ({}, "The noise is 5\\%. T"))
         # Without a note the chat shows only the comments, and takes its name from the first one.
         self.assertEqual((self.room.data["title"], self.room.data["messages"][0].get("bare")), ("Too vague.", True))
+
+    def test_a_follow_up_replaces_only_the_places_it_writes_anew(self):
+        one = self.add("Tighten.", self.part(0, "large"))
+        a, b, c = [v["key"] for v in self.blocks[:3]]
+        old = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "large", "high") + self.edit("C1", 2, "also ") + "```", one)[0]["proposals"][0]["id"]
+        # Another place, and one of the two that wait.
+        reply, prompt = self.ask("Shorter.\n```edits\n" + self.edit("C1", 2, "We also saw", "We saw some") + "```", one, change=old, text="Only the second one.")
+        self.assertEqual(prompt.count("Earlier suggestion, not accepted"), 1)
+        for words in ("[P1]\n- large\n+ high", "goes on waiting"):
+            self.assertIn(words, prompt)
+        new = reply["proposals"][0]["id"]
+        self.restart()
+        fitted = self.drafts()["fitted"]
+        self.assertEqual({i: list(v) for i, v in fitted.items()}, {old: [a], new: [b]})
+        # The comment waits for both. A discarded half leaves it settled by the accepted one, and Undo works on either.
+        self.assertEqual(self.held()[one]["change"], new)
+        self.decide(True, new)
+        self.assertEqual((self.held()[one]["state"], self.held()[one]["change"]), ("changed", old))
+        self.room.paper("book-undo", dict(change=new, draft=self.room.drafts.version))
+        self.assertEqual(set(self.drafts()["fitted"]), {old, new})
+        self.decide(True, new)
+        self.decide(False, old)
+        self.assertEqual((self.held(), self.current()), ({}, {1: "We saw some drift."}))
+
+    def test_a_follow_up_can_withdraw_places_or_leave_all_of_them(self):
+        one = self.add("Tighten.", self.part(0, "large"))
+        a, b, c = [v["key"] for v in self.blocks[:3]]
+        first = "Done.\n```edits\n" + self.edit("C1", 1, "large", "high") + self.edit("C1", 2, "also ") + "```"
+        old = self.ask(first, one)[0]["proposals"][0]["id"]
+        word = self.blocks[2]["text"].split()[0]
+        new = self.ask("Also there.\n```edits\n" + self.edit("C1", 3, word, "Indeed") + "```", one, change=old, text="There too.")[0]["proposals"][0]["id"]
+        self.assertEqual({i: list(v) for i, v in self.drafts()["fitted"].items()}, {old: [a, b], new: [c]})
+        # Its original words in both halves take a suggestion back.
+        last = self.ask("Changed.\n```edits\n" + self.edit("C1", 1, "large", "strong") + self.edit("C1", 2, "also ", "also ") + "```",
+                        one, change=old, text="Leave the second as it was.")[0]["proposals"][0]["id"]
+        self.assertEqual({i: list(v) for i, v in self.drafts()["fitted"].items()}, {new: [c], last: [a]})
+        self.decide(False, new)
+        self.assertEqual(self.held()[one]["change"], last)
+        self.decide(False, last)
+        self.assertEqual(self.held()[one]["state"], "open")
 
     def test_comments_are_shared_kept_and_checked(self):
         other = self.app.rooms[self.app.new_room(str(self.p))]

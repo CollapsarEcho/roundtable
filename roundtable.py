@@ -1475,13 +1475,19 @@ class Room:
         if not done:
             raise UserError("The text of this change is different now. Its comment is open again." if unfit else "This change was already decided.")
         # While some places of a change wait, so does its comment. In the end one accepted place settles it.
-        waiting = {m["id"] for m in self.drafts.state()[1].values()}
-        used = {m["proposal"] for m in manuscript.standing(self.drafts.records) if m["who"] == "system" and m.get("proposal") in done and m["revisions"]}
-        # A comment rewritten since then still waits for its answer.
-        mine = {c["id"]: None if c["change"] in used else dict(state="open", change=None) for c in self.app.comments.get(self.data["project"], [])
-                if c.get("change") in done and c["change"] not in waiting and c["state"] == "changed"}
+        # Places that were written anew are a change of their own, and the comment waits for both.
+        waiting = [m for m in self.drafts.state()[1].values() if m.get("edits")]
+        accepted = {m["proposal"] for m in manuscript.standing(self.drafts.records) if m["who"] == "system" and m.get("proposal") and m["revisions"]}
+        mine = {}
+        for c in self.app.comments.get(self.data["project"], []):
+            # A comment rewritten since then still waits for its answer.
+            if c.get("change") not in done or c["state"] != "changed" or any(m["id"] == c["change"] for m in waiting):
+                continue
+            kin = manuscript.family(self.drafts.records, c["change"])
+            rest = next((m["id"] for m in waiting if m["id"] in kin and c["id"] in m["comments"]), None)
+            mine[c["id"]] = dict(change=rest) if rest else None if kin & accepted else dict(state="open", change=None)
         self.mark_comments(mine)
-        return {"done": len(done), "unfit": len(unfit), **({"open": True} if any(mine.values()) else {})}
+        return {"done": len(done), "unfit": len(unfit), **({"open": True} if any(v and v.get("state") for v in mine.values()) else {})}
 
     def take_back(self, ident):
         """Undo what was decided about a change. It waits for a decision again, and so do its comments."""
@@ -1490,7 +1496,8 @@ class Room:
         mine, items = set(change.get("comments") or []), self.app.comments.get(self.data["project"], [])
         if any(c["id"] in mine and c["state"] == "sent" for c in items):
             raise UserError("Its comment is being answered. Undo this after the reply.")
-        if any(mine & set(m.get("comments") or []) for m in self.drafts.state()[1].values() if m["id"] != note["reopens"]):
+        kin = manuscript.family(self.drafts.records, note["reopens"])
+        if any(mine & set(m.get("comments") or []) for m in self.drafts.state()[1].values() if m["id"] not in kin):
             raise UserError("A newer change for this comment waits. Decide on that one first.")
         undone = [m for m in self.drafts.records if m["id"] in note["undoes"]]
         if change and not any(m["revisions"] for m in undone):  # A discarded one.

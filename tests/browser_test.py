@@ -152,6 +152,8 @@ I wrote the first draft.}
   {\me{J.~Doe}, G{\"o}del}
   {\ismrmmeeting{2026}. \href{https://example.org}{\mbox{Program~12}}. DOI: \pubdoi{10.1000/test}}
 """
+        + "\n\n\\paragraph{Noise in $x_2$.}\n" + "The run-in words begin the first line. " * 6
+        + "\n\n\\paragraph{Alone.}\n\\begin{equation}\nc=d\n\\end{equation}"
         + "\n\n\\noindent\\textbf{Part I: Learned estimators for QTI.}\n"
         "See \\emph{the \\textit{model} $x_{1}$ \\citep{example2026}} and \\texttt{a\\_b}.\n\n"
         "Lead 🪐 $x^2$ and \\Marker{} at 10\\%. Select here.\n\n"

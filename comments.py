@@ -360,7 +360,11 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
     earlier = {i: m for changes in (drafts.records, text.pending.values()) for m in changes if m.get("edits") for i in m["comments"]}
     follows = message and next((m for m in drafts.state()[1].values() if m["id"] == message.get("change")), None)
     if follows:
-        earlier[None] = follows
+        earlier.update({i: follows for i in (None, *follows["comments"])} if follows.get("edits") else {None: follows})
+    homes = follows and follows.get("edits") and text.homes(follows)
+    if homes:  # Listed once, for all of its comments.
+        earlier = {i: m for i, m in earlier.items() if m is not follows}
+        notes.append(again(follows, homes, text, numbers))
     for n, (c, keys, intact) in enumerate(placed, 1):
         places = [numbers[k] for k in keys]
         if not c["id"]:
@@ -409,7 +413,8 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                  marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
                  labels={k: label(text, [k], "") for k in numbers},
                  captions=[k for k in numbers if "caption" in text.blocks[k][1]],
-                 waiting={m["id"]: spots for m, spots in waiting})
+                 waiting={m["id"]: spots for m, spots in waiting},
+                 **({"again": dict(homes={k: old for k, (old, _) in homes.items()}, joined=together(follows))} if homes else {}))
     return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
                 **({"follows": follows["id"]} if follows else {}))
 
@@ -462,6 +467,23 @@ def undecided(waiting, text, numbers):
     return ("These suggestions from this discussion still wait for the author's decision. The draft does not have them:\n" + "\n".join(lines) +
             "\nIf you change words that one of them replaces, yours takes its place. So start from that suggestion, keep what is still good in "
             "it, cover all of its places, and write your replacements from the words of the draft. Do not repeat or mention the others.")
+
+
+def again(change, homes, text, numbers):
+    """The suggestion that the author's message is about. What the answer leaves out goes on waiting as it is."""
+    lines = []
+    for key, (_, found) in homes.items():
+        lines.append(f"[P{numbers[key]}]")
+        for a, b, new in found:
+            lines.append(f"- {text.words(key)[a:b]}\n+ {new or '(deleted)'}")
+    here = {old: key for key, (old, _) in homes.items()}
+    joined = [" and ".join(f"P{numbers[here[k]]}" for k in group) for group in together(change)]
+    return ("Earlier suggestion, not accepted. The author's latest message is about it, and the draft does not have it:\n" + "\n".join(lines) +
+            "\nWrite only those paragraphs anew that the latest message asks to change. Every other paragraph of this suggestion stays as "
+            "suggested and goes on waiting for the author, so do not repeat it. In a paragraph that you do write anew, yours takes the place "
+            "of all that is suggested there. So write it from the words of the draft and include what is still good. To withdraw the suggestion "
+            "for a paragraph, copy its original words into both halves." +
+            "".join(f"\n{group} belong together: write all of them anew or none." for group in joined))
 
 
 def takes_over(changes, waiting):
@@ -661,7 +683,7 @@ def revision(reply, reading, cut=False):
         return text.strip(), [], result({n: dict(note=note) for n in numbers} if note else {})
     # Comments that share a replacement are decided together.
     owner = {n: n for n in numbers}
-    edits, bad = [], set()
+    edits, bad, withdrawn = [], set(), set()
     for names, number, content in zip(entries[::3], entries[1::3], entries[2::3]):
         who = [int(n) for n in re.findall(r"\d+", names) if int(n) in owner]
         if not who:
@@ -681,6 +703,8 @@ def revision(reply, reading, cut=False):
                 bad.add(who[0])
             elif spot[1] != new:
                 edits.append((who[0], dict(path=reading["paths"][key], key=key, at=spot[0], old=spot[1], new=new)))
+            else:
+                withdrawn.add(key)
     # The change that broke off is not whole, whether it was the next one or another part of the last one.
     broken = HEADER.findall(rest) or [(entries[-3], "")] if rest.strip() else []
     unfinished = {owner[n] for names, _ in broken for n in map(int, re.findall(r"\d+", names)) if n in owner}
@@ -711,6 +735,11 @@ def revision(reply, reading, cut=False):
                             previous={k: reading["words"][k] for k in keys}, revisions={k: after[k] for k in keys}))
         outcome.update({n: dict(change=ident) for n in members})
     takes_over(changes, reading.get("waiting", {}))
+    if again := reading.get("again"):  # The places of the earlier suggestion that this answer settles.
+        for n, change in enumerate(changes):
+            touched = {again["homes"].get(k) for k in (*change["book"]["keys"], *(() if n else withdrawn))} - {None}
+            touched |= {k for group in again["joined"] if touched & set(group) for k in group}
+            change["rewrite_places"] = sorted(touched, key=list(again["homes"].values()).index)
     return text.strip(), changes, result(outcome)
 
 

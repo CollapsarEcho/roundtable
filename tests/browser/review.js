@@ -174,7 +174,7 @@ await until(()=>longQuote.querySelector("math msub"),"expanded quote lost math")
   check(!viewer.open && doc.offsetWidth,"figure did not close");
 }
 $("book-index").click();
-check(pages.querySelectorAll(".book-list button:not(.book-expand)").length===4 && fits(),"contents");
+check(pages.querySelectorAll(".book-list button:not(.book-expand)").length===6 && fits(),"contents");
 pages.querySelector(".book-list button").click();
 $("book-find").click();
 const query=pages.querySelector(".book-query");
@@ -375,6 +375,19 @@ const countBefore=paraList().length;
 const confirmed=paraList()[0], secondText=paraList()[1].textContent;
 doc.scrollTop=0;
 await tick();
+{ // A further wish for one of two places takes only this one. The other goes on waiting as it was.
+  const [first,second]=paraList(), word="measured paragraph", ins=p=>p.querySelector("ins")?.textContent.trim();
+  const open=async m=>{ if(!$("scroll").offsetHeight) talkTo("gpt"); await settled(); await viewChanges($("message-"+m.id)); await settled(); };
+  const both=await request("[[🪐 measured|🪐 exact]] [["+word+"|changed paragraph]]");
+  await open(both); talkTo("gpt"); await settled();
+  check($("book-count").textContent==="1" && ins(first)==="exact" && ins(second)==="changed","two places of a change "+[ins(first),ins(second)]);
+  const one=await request("[["+word+"|altered paragraph]]"); await settled();
+  check($("book-count").textContent==="2" && ins(second)==="altered" && !$("message-"+both.id).textContent.includes("Replaced"),"a further wish for one place "+[$("book-count").textContent,ins(first),ins(second),$("message-"+both.id).textContent]);
+  await open(both);
+  check(ins(first)==="exact" && !second.querySelector("ins") && readerFits(),"the place that was left alone "+[ins(first),ins(second)]);
+  for(let n=2;n;n--){ click(bar,"Discard"); await until(()=>($("book-count").textContent||"0")===String(n-1),"not discarded "+n); if(n>1) await open(one); }
+  doc.scrollTop=0; await tick();
+}
 const deletion=await request("[[🪐 measured |🪐 ]]");
 await viewChanges($("message-"+deletion.id));
 check(confirmed.querySelector("del").textContent.trim()==="measured" && !confirmed.querySelector("ins"),"deleted word");

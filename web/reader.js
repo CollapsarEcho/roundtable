@@ -577,6 +577,7 @@ function makeReader() {
           b.paper = ch.paper;
           headings.push(b);
           b.node = el("h" + (1 + b.level),{class:"chapter-title"},b.tag && el("small",{},b.tag),...typeset(b.title));
+          b.node.classList.toggle("run-in",/^\s*\\paragraph\b/.test(b.text || ""));
         } else {
           b.heading = stack.at(-1);
           b.mark = b.caption == null ? "¶" + b.number : b.number; // Figure 2.1
@@ -597,6 +598,9 @@ function makeReader() {
           place.classList.add("book-line");
           place.replaceChildren(number,b.node);
           place.classList.toggle("unsaved",unsaved.has(b.key));
+          // As in print, the title of a \paragraph stands at the beginning of its first line.
+          const lead = section.lastElementChild;
+          if (b.caption == null && lead?.matches(".run-in")) { number.after(lead); place.classList.add("led"); }
           if (!place.parentNode) section.append(place);
         } else section.append(b.node);
       }
@@ -1502,7 +1506,7 @@ function makeReader() {
       if (b.deleted) { // It has no line in the text.
         const line = el("div",{class:"book-line"},el("span",{class:"book-number","data-number":b.mark || "¶"}),b.node);
         b.node.dataset.block = k;
-        if (b.after?.isConnected) b.after.after(line); else b.home.prepend(line);
+        if (b.after?.isConnected) b.after.parentElement.matches(".led") ? b.after.parentElement.before(line) : b.after.after(line); else b.home.prepend(line);
         past.lines.push(line);
       }
       render(b);
@@ -2230,7 +2234,7 @@ function makeReader() {
     if (wrote) { wrote = false; return input.blur(); }
     const number = e.target.closest(".book-number");
     if (e.target.closest(".hand-acts")) return;
-    if (number) return edit(blocks.get(number.nextElementSibling.dataset.block));
+    if (number) return edit(blocks.get(number.parentElement.querySelector(":scope > .book-para").dataset.block));
     if (e.target.closest(".by-hand")) return;
     if (hand && hand.field.value === hand.shown) stopEditing(true);
     if (!getSelection().isCollapsed) return;

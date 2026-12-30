@@ -773,6 +773,16 @@ def undecided(change, places):
     return only(change, keys) if keys else None
 
 
+def family(records, ident):
+    """A change and those that share its places since the author asked for some of them anew."""
+    links = [{m["id"], m["follows"]} for m in records if m.get("follows") and m.get("rewrite_places") is not None]
+    found, more = set(), {ident}
+    while more - found:
+        found |= more
+        more = {i for link in links if link & found for i in link}
+    return found
+
+
 def state(messages):
     """Replay confirmed edits and pending suggestions. Superseded copies stay in Drafts as earlier ones."""
     saved, pending, decided = {}, {}, {}
@@ -807,12 +817,14 @@ def state(messages):
         elif m.get("edits"):
             # Changes for comments replace single words, so they wait side by side on the same paragraph.
             for old, change in list(pending.items()):
-                if change["id"] == m.get("follows") and m.get("rewrite_places"):
-                    decided.setdefault(change["id"], []).extend(m["rewrite_places"])
-                    if left := undecided(change, m["rewrite_places"]):
+                places = m.get("rewrite_places")  # Only these places were written anew. The others go on waiting.
+                if change["id"] == m.get("follows") and places is not None:
+                    decided.setdefault(change["id"], []).extend(places)
+                    if left := undecided(change, places) if places else change:
                         pending[old] = left
                         continue
-                if change["id"] in (m.get("follows"), *m.get("replaces", ())) or change.get("edits") and set(change["comments"]) & set(m["comments"]):
+                if change["id"] in (m.get("follows"), *m.get("replaces", ())) or (
+                        change.get("edits") and places is None and set(change["comments"]) & set(m["comments"])):
                     del pending[old]
             pending[at] = m
             continue

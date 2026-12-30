@@ -108,7 +108,7 @@ const firstPara=paragraphs[0], tiny=paragraphs[3];
     p.textContent.includes("μ") && p.textContent.includes("10%"),"inline math or symbols");
   check(doc.querySelector(".book-equation math mfrac") && !doc.querySelector(".book-equation :is(button,pre,summary)") &&
     !doc.querySelector(".book-equation").textContent.includes("label"),"display equation or its source");
-  const eq=doc.querySelector(".book-equation"), ink=eq.querySelector("math").getBoundingClientRect(), line=eq.getBoundingClientRect();
+  const eq=doc.querySelector(".book-equation:has(.equation-number)"), ink=eq.querySelector("math").getBoundingClientRect(), line=eq.getBoundingClientRect();
   check(eq.querySelector(".equation-number")?.textContent==="(3.4a)" && Math.abs(ink.left+ink.right-line.left-line.right)<3,
     "formula shifted by its number");
   const tensors="$\\mathbf{D}+\\mathbb{C}+\\mathbb{W}+\\mathcal{L}+\\symbfit{\\theta}+\\mathbf{0}$";
@@ -365,6 +365,14 @@ if(sheet.matches) {
   const clear=n=>getComputedStyle(n).backgroundColor==="rgba(0, 0, 0, 0)";
   check(clear($("shade"))===(handsOn || modal.classList.contains("one-side")) && (!handsOn || getComputedStyle($("shade"),"::before").backgroundImage==="none"),"the ground changes behind a panel");
   $("shade").click(); check(!modal.open,"outside tap did not dismiss contents");
+  if(!narrow.matches){ // The fold button beside the page answers the first click, also while a panel is open.
+    const press=()=>{ const r=$("menu").getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2; document.elementFromPoint(x,y).dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,clientX:x,clientY:y})); };
+    for(let i=0;i<2;i++){
+      const folded=$("app").matches(".side-closed"); $("book-index").click(); check(modal.open,"no contents"); press();
+      check(!modal.open && $("app").matches(".side-closed")!==folded,"the fold button needs a second click"); await until(()=>!$("app").matches(".side-moving"),"the sidebar still moves");
+    }
+    await settled();
+  }
   $("book-size").click();
   check([...$("journal-actions").children].every(b=>b.offsetWidth>0),"size controls disappeared after contents");
   const lastSize=$("journal-actions").lastElementChild;
@@ -439,6 +447,17 @@ if(!reduced){
   if(splitView){ book.talk(); await settled(); check(document.activeElement===input,"the cursor stayed behind"); $("chat-hide").click(); await settled(); check(document.activeElement===input,"the cursor stayed in the chat"); }
   input.blur(); await settled(); same(box(frame),under[0],"the second row stayed");
   matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
+}
+{ // The title of a \paragraph begins the first line of its text, as in print. Alone before a formula it keeps a line of its own.
+  const titles=[...doc.querySelectorAll(".run-in")], [lead,alone]=titles, line=lead.closest(".book-line"), para=line.querySelector(".book-para"), number=line.querySelector(".book-number");
+  check(titles.length===2 && line.matches(".led") && !alone.closest(".book-line") && lead.querySelector(".tex-preview") && !para.textContent.includes("Noise"),"titles in the line "+titles.map(n=>n.outerHTML));
+  line.scrollIntoView({block:"center"}); await tick();
+  const range=document.createRange(), text=document.createTreeWalker(para,NodeFilter.SHOW_TEXT).nextNode(); range.setStart(text,0); range.setEnd(text,text.length);
+  const t=lead.getBoundingClientRect(), rows=[...range.getClientRects()], left=para.getBoundingClientRect().left+parseFloat(getComputedStyle(para).paddingLeft);
+  check(number.getBoundingClientRect().bottom<=t.top+1 && Math.abs(rows[0].top-t.top)<8 && rows[0].left>=t.right && rows[0].left-t.right<20 && rows.slice(1).every(r=>Math.abs(r.left-left)<1.5) && rows.length>1,"the text does not go on beside its title "+JSON.stringify([t,rows,left]));
+  check(getComputedStyle(lead.querySelector(".tex-preview")).overflowY==="visible","a formula in a title is cut off");
+  number.click(); await until(()=>line.querySelector("textarea"),"no editing below a title in the line"); check(line.querySelector("textarea").value.startsWith("The run-in") && !line.querySelector("textarea").value.includes("Noise"),"the title became part of the text");
+  [...line.querySelectorAll("button")].find(b=>b.textContent==="Cancel").click(); await until(()=>!line.querySelector("textarea"),"editing did not end");
 }
 doc.scrollTop=0;
 await tick();

@@ -1848,7 +1848,16 @@ function showPanel(box) {
   raiseNotice();
 }
 const enterPanel = box => (box.querySelector("[autofocus]") || box.querySelector("input,button")).focus({preventScroll:true});
-$("shade").onclick = () => { const box = openPanel(); if (box && !typed(box)) box.close(); };
+$("shade").onclick = event => {
+  const box = openPanel();
+  if (!box || typed(box)) return;
+  const apart = box.matches(".one-side");
+  box.close();
+  // Beside the page the sidebar answers the first click: its fold button always, the rest where the cover leaves it bright.
+  if (narrow.matches) return;
+  const under = document.elementsFromPoint(event.clientX,event.clientY).find(node => $("side").contains(node));
+  under?.closest(apart ? "button, a" : "#menu")?.click();
+};
 document.addEventListener("keydown",event => {
   const box = openPanel();
   if (!box || event.isComposing || event.defaultPrevented) return;
