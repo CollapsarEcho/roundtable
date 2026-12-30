@@ -1,4 +1,4 @@
-"""Bounded local model processes on WSL. External delegated jobs are never registered."""
+"""Bounded local model processes on Linux. External delegated jobs are never registered."""
 import os
 import selectors
 import signal

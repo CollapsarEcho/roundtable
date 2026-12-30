@@ -681,9 +681,22 @@ for(const n of [50,74,200,300]){
   drawEmpty(); check(box.querySelector("h3").textContent==="Choose a chat, or start a new one" && !box.querySelector("button") && box.childElementCount===2,"the start page holds more than logo and line "+box.textContent);
   overview={...overview,projects:[],folders:[{path:"/home/me/paper",name:"paper",place:"~/paper"},{path:"/home/me/a/very/long/way/to/some/project",name:"project",place:"~/a/very/long/way/to/some/project"}]};
   api=async(path,body)=>{ if(body) sent.push([path,body.path]); if(body?.path==="/no") throw new Error("Folder not found"); return body ? {path:body.path} : overview; }; newThread=async path=>{ opened.push(path); };
-  const command="claude auth login --claudeai"; overview.agents={...overview.agents,[PARTNER]:{online:false,note:"In WSL, run: "+command,warn:""},gpt:{online:true,note:"Signed in",warn:""}};
+  const command="claude auth login --claudeai"; overview.agents={...overview.agents,[PARTNER]:{online:false,note:"In the Linux terminal, run: "+command,warn:""},gpt:{online:true,note:"Signed in",warn:""}};
   drawEmpty(); const seats=()=>[...box.querySelectorAll(".seat-row")], wrote=copyChecked; let copied;
   check(seats().length===2 && seats()[1].querySelector("code").textContent===command && seats()[1].textContent.includes("Not signed in.") && seats()[0].textContent===NAMES.gpt+"Connected" && seats().every(n=>n.scrollWidth<=n.clientWidth+1),"the assistants to connect "+seats().map(n=>n.textContent).join(" | "));
+  check(box.querySelector("h4").textContent==="1. Connect your assistants" && seats()[1].textContent.includes("Open a new terminal"),"the first step does not say what to do");
+  { // What a new user needs comes first. One connected assistant can take both seats. Other pairs wait behind a button.
+    const more=box.querySelector(".others"), spot=box.querySelector(".pair-spot"), alone=box.querySelector(".alone button"), choose=chooseSeats; let took;
+    check(!spot.offsetHeight && more.ariaExpanded==="false" && box.querySelector(".seat-rows").getBoundingClientRect().bottom<=more.getBoundingClientRect().top && more.offsetHeight>=36,"the pairings come before the connection "+[spot.offsetHeight,more.ariaExpanded,more.offsetHeight,box.querySelector(".seat-rows").getBoundingClientRect().bottom,more.getBoundingClientRect().top]);
+    if(PARTNER==="claude" || PARTNER==="gemini"){ chooseSeats=pair=>{ took=pair; }; check(alone.textContent==="Continue with "+NAMES.gpt+" only" && alone.offsetHeight>=44,"no way on with one assistant"); alone.click(); chooseSeats=choose; check(took.join()==="gpt-a,gpt-b","the wrong seats "+took); }
+    more.click(); check(spot.offsetHeight && more.ariaExpanded==="true","the other assistants did not open"); }
+  { // Coming back from the terminal looks again. Without news the page stays as it is.
+    const mock=api, before={...overview.agents}, row=seats()[1]; let asked=[], ready=false;
+    api=async(path,body)=>path==="/api/agents/check" ? (asked.push(body.agent),{[body.agent]:ready ? {online:true,note:"Signed in",warn:""} : before[body.agent]}) : mock(path,body);
+    dispatchEvent(new Event("focus")); await tick(); check(asked.join()===PARTNER && row.isConnected,"no quiet look at the missing assistant "+asked);
+    ready=true; dispatchEvent(new Event("focus")); await until(()=>seats()[1].textContent===NAMES[PARTNER]+"Connected","a new assistant was not noticed");
+    check(!box.querySelector(".alone button"),"both are connected");
+    api=mock; overview.agents={...before}; drawAgents(); }
   const tabs=[...box.querySelectorAll(".pair-tabs button")], tiles=()=>[...box.querySelectorAll(".pair")], pairs=new Set();
   check(tabs.map(t=>t.dataset.kind).join()==="gpt,claude,gemini,grok,qwen,deepseek" && tabs[0].ariaPressed==="true","GPT should lead the provider list");
   for (const tab of tabs) {
@@ -709,7 +722,7 @@ for(const n of [50,74,200,300]){
   overview.agents[PARTNER]={online:true,note:"Signed in",warn:""}; drawAgents(); check(seats().every(n=>n.querySelector(".ok") && !n.querySelector("button")),"a connected assistant still asks for something");
   const form=box.querySelector(".connect"), rows=[...form.querySelectorAll(".folder")], field=form.querySelector("input");
   check(rows.length===2 && [...rows,form.querySelector(".row")].every(n=>n.offsetHeight>=(handsOn ? 44 : 34) && n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=form.getBoundingClientRect().right+.5) && form.offsetWidth<=innerWidth-20 && rows[0].textContent==="paper~/paper","the folders to choose from "+form.textContent);
-  { const [one,two]=[...box.querySelectorAll(".setup")].map(n=>n.getBoundingClientRect()), room=$("scroll"), side=innerWidth>=1050 && innerWidth>innerHeight; // Nothing is cut off where there is room for both steps in a row.
+  { const [one,two]=(box.querySelector(".others").click(),[...box.querySelectorAll(".setup")].map(n=>n.getBoundingClientRect())), room=$("scroll"), side=innerWidth>=1050 && innerWidth>innerHeight; // Nothing is cut off where there is room for both steps in a row.
     check(side ? Math.abs(one.top-two.top)<1 && two.left>one.right && room.scrollHeight<=room.clientHeight+1 : two.top>one.bottom && Math.abs(one.left-two.left)<1,"the two steps of the first use "+JSON.stringify([one,two,room.scrollHeight,room.clientHeight])); }
   field.value="/no"; drawEmpty(); check(box.querySelector(".connect")===form && field.value==="/no","a refresh dropped the typed path");
   form.requestSubmit(); await until(()=>form.textContent.includes("Folder not found"),"no word about a wrong path"); check(!opened.length,"a wrong path opened a chat");

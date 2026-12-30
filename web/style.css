@@ -364,7 +364,8 @@ dialog[open] ~ #shade { display: block; }
 .agent > div { display: flex; flex-wrap: wrap; gap: 0 8px; padding-right: 8px; }
 .agent p { color: var(--soft); overflow-wrap: anywhere; }
 
-.room { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); min-width: 0; height: 100dvh; }
+/* On a very wide screen chat and text stay together in the middle, with their buttons beside them. */
+.room { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); width: 100%; min-width: 0; max-width: 2000px; margin-inline: auto; height: 100dvh; }
 /* The buttons at the top float over the page: one at the left, the name in the middle, the others at the right. The outer
    ones share their edges with the message box. The page fades out behind them. */
 .top, #book-tools {
@@ -415,11 +416,18 @@ dialog[open] ~ #shade { display: block; }
 .setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(100%, 400px); margin-top: 12px; text-align: left; }
 @media (min-width: 1050px) and (orientation: landscape) { /* Both steps fit on the screen side by side. */
   .empty:has(.setup) { max-width: none; grid-template-columns: minmax(0,400px) minmax(0,25em); justify-content: center; align-items: start; column-gap: 40px; }
-  .setup:has(.connect) h4 { display: flex; align-items: center; min-height: 28px; }
+  .setup > h4 { display: flex; align-items: center; min-height: 28px; }
   .empty:has(.setup) > :is(.table-art,h3) { grid-column: 1 / -1; }
 }
 .setup h4 { font: 600 var(--m)/1.4 var(--ui); }
 .setup p { font-size: var(--s); text-wrap: pretty; }
+.setup [hidden] { display: none; }
+.empty .others { display: flex; align-items: center; gap: 4px; justify-self: start; min-height: 36px; margin: 0; padding: 0; border: 0; background: none; color: var(--soft); font-size: var(--s); }
+.others .icon { width: 15px; height: 15px; transition: rotate .15s; }
+.others[aria-expanded=true] .icon { rotate: 180deg; }
+.others:hover { color: var(--ink); }
+.empty .alone button { width: 100%; min-height: 44px; margin: 0; font-weight: 600; }
+.alone:empty { display: none; }
 /* Filters browse the catalogue. Only the server's seat pairs can be selected. */
 .pair-defs { position: absolute; }
 .pairs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(100%, 400px); text-align: left; }

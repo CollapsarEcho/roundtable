@@ -556,6 +556,18 @@ function refreshVisibleLimits() {
     for (const item of agentRows) if (seated(item.key)) checkAgent(item);
 }
 setInterval(refreshVisibleLimits, 300000);
+// Someone installs or signs in to an assistant in a terminal and comes back. The setup page looks again by itself.
+window.addEventListener("focus", () => {
+  if ($("app").hidden || !$("empty").querySelector(".seat-rows button")) return;
+  for (const item of agentRows) if (seated(item.key) && overview.agents[item.key]?.online === false && item.button.ariaBusy !== "true" && !item.quiet) {
+    item.quiet = true;
+    api("/api/agents/check", { agent: item.key, force: true }, 65).then(agents => {
+      if (JSON.stringify(agents[item.key]) === JSON.stringify(overview.agents[item.key])) return; // Nothing moves under a finger.
+      overview.agents[item.key] = agents[item.key];
+      drawAgents();
+    }).catch(() => {}).finally(() => { item.quiet = false; });
+  }
+});
 function refreshSide() {
   if (!document.hidden && !$("app").hidden && (!narrow.matches || $("menu").getAttribute("aria-expanded") === "true"))
     refresh().catch(() => {});
@@ -589,6 +601,12 @@ function localFlag(key, value) {
 }
 
 const chatRoom = document.querySelector(".room"), drawerOpen = () => narrow.matches && !$("app").classList.contains("side-closed");
+// Beside the room of a very wide screen the wheel moves what is next to it.
+$("app").addEventListener("wheel", event => {
+  if (event.target !== $("app") || event.ctrlKey) return;
+  const shown = [$("scroll"),$("book")].filter(node => node.offsetWidth);
+  shown.at(event.clientX < chatRoom.getBoundingClientRect().left ? 0 : -1)?.scrollBy(0,event.deltaY);
+}, { passive: true });
 function showSide(open) {
   $("recent-hint").hidden = true;
   // A cover keeps the page out of reach under the drawer. The browser's own `inert` goes through the whole manuscript.
@@ -939,7 +957,7 @@ function pairing(a, b, chosen, pick) {
     reason ? el("small", {}, reason) : null);
 }
 
-function pairPicker(chosen, setup = false) {
+function pairPicker(chosen) {
   const box = el("div", { class:"pairs" });
   const title = "All " + pairCount + " pairings";
   const tabs = el("div", { class:"pair-tabs", role:"group", "aria-label":"Show pairings by assistant" });
@@ -975,7 +993,7 @@ function pairPicker(chosen, setup = false) {
     }
     pages.append(el("p", {class:"hint"}, modeHelp + " Claude and Gemini use separate launch modes."));
   } }, title, icon("right"));
-  box.append(el("div", {class:"pair-title"}, el("h4", {}, (setup ? "1. " : "") + "Choose your assistants"), all), tabs, grid, hint);
+  box.append(el("div", {class:"pair-title"}, el("h4", {}, "Choose your assistants"), all), tabs, grid, hint);
   filter(current.includes("gpt") ? "gpt" : current[0]);
   return box;
 }
@@ -1012,7 +1030,9 @@ function drawEmpty() {
   } else if (overview.projects.length) box.replaceChildren(art(), el("h3", {}, "Choose a chat, or start a new one"));
   else if (!box.querySelector(".connect")) // A path being typed stays.
     box.replaceChildren(art(), el("h3", {}, "Set up Roundtable"),
-      el("section", { class: "setup" }, el("div", { class: "pair-spot" }), el("div", { class: "seat-rows" })),
+      el("section", { class: "setup" }, el("h4", {}, "1. Connect your assistants"),
+        el("p", {}, "One subscription is enough to start."), el("div", { class: "seat-rows" }), el("div", { class: "alone" }),
+        overview.pairs?.length > 1 ? otherAssistants() : "", el("div", { class: "pair-spot", hidden: true })),
       el("section", { class: "setup" }, el("h4", {}, "2. Choose a project folder"),
         el("p", { class: "readers" }), connectForm()));
   drawSetup();
@@ -1028,6 +1048,22 @@ function changeSeats() {
   return button;
 }
 
+// Most people start with the usual pair. All others wait behind one button.
+function otherAssistants() {
+  const button = el("button", { type: "button", class: "others", "aria-expanded": "false", onclick: () => {
+    const spot = $("empty").querySelector(".pair-spot");
+    spot.hidden = !spot.hidden;
+    button.ariaExpanded = String(!spot.hidden);
+  } }, "Use other assistants", icon("down"));
+  return button;
+}
+// With one of the two connected nobody has to sign up for the other: the same assistant can take both seats.
+function drawAlone(box) {
+  const kinds = overview.seats?.map(kindOf) || [], ready = kinds.filter(kind => overview.agents[kind]?.online);
+  const twice = kinds[0] !== kinds[1] && ready.length === 1 && overview.pairs?.find(pair => pair.every(who => kindOf(who) === ready[0]));
+  box.querySelector(".alone").replaceChildren(...twice ? [el("button", { type: "button", onclick: () => chooseSeats(twice) }, "Continue with " + pairNames[ready[0]] + " only")] : []);
+}
+
 // The first use begins with the two assistants: connected, or the command that connects them.
 function drawSetup() {
   const box = $("empty"), rows = box.querySelector(".seat-rows");
@@ -1036,7 +1072,7 @@ function drawSetup() {
   // Login checks refresh independently. Keep the user's current filter and focus.
   if (overview.pairs?.length > 1 && spot.dataset.seats !== selection) {
     spot.dataset.seats = selection;
-    spot.replaceChildren(pairPicker(overview.seats, true));
+    spot.replaceChildren(pairPicker(overview.seats));
   }
   const names = everyone[1] === "gpt" ? [...everyone].reverse() : everyone;
   box.querySelector(".readers").textContent = names.some(who => kindOf(who) === "gemini") ?
@@ -1044,12 +1080,12 @@ function drawSetup() {
     names.map(who => NAMES[who]).join(" and ") + " read it when you ask them. Your files stay unchanged.";
   rows.replaceChildren(...agentRows.filter(item => seated(item.key)).map(item => {
     const { key, button } = item, state = overview.agents[key], busy = button.ariaBusy === "true" || !state;
-    const [why, command] = (state?.note || "").split("In WSL, run: ");
+    const [why, command] = (state?.note || "").split("In the Linux terminal, run: ");
     const row = el("div", { class: "seat-row " + key }, face(key), el("strong", {}, NAMES[key]));
     if (busy || state.online) row.append(el("span", { class: busy ? "" : "ok" }, busy ? "Checking…" : icon("check"), busy ? "" : "Connected"));
     else {
       row.append(el("button", { type: "button", onclick: () => checkAgent(item, true) }, "Check again"),
-        el("p", {}, command ? (why.trim() || "Not signed in.") + " Run this in a terminal on the computer." : why));
+        el("p", {}, command ? (why.trim() || "Not signed in.") + " Open a new terminal on the computer and run this." : why));
       if (command) {
         const copy = el("button", { type: "button", title: "Copy command", "aria-label": "Copy command for " + NAMES[key],
           onclick: () => copyChecked(Promise.resolve(command), () => { copy.replaceChildren(icon("check")); }) }, icon("copy"));
@@ -1058,6 +1094,7 @@ function drawSetup() {
     }
     return row;
   }));
+  drawAlone(box);
   rows.classList.toggle("ready",!rows.querySelector("button")); // Nothing left to do. The style sheet must not look for the buttons itself: Safari would restyle the page on every tap.
 }
 

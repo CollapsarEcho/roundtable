@@ -6,19 +6,23 @@ Review a LaTeX paper with two AI assistants. Ask Claude to critique a paragraph,
 
 ## Quick start
 
-1. On Linux or WSL2, install Python 3.9+ and sign in to [Codex CLI](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/quickstart) or both in the same environment. One subscription is enough.
-2. Extract the ZIP and open the `roundtable` folder in a terminal.
-3. Run the command below and open the private link printed in the terminal.
+You need Linux or WSL2 with Python 3.9 or later. There is nothing else to install first.
 
-```bash
-bash start.sh claude --board "$HOME/.local/share/roundtable-board"
-```
+1. Extract the ZIP and open the `roundtable` folder in a terminal.
+2. Run this command and leave the terminal open.
 
-On the first page, select an assistant to see its possible partners, or open **All 21 pairings**. In the default mode, choose **GPT + Claude**, **GPT × 2** or **Claude × 2**. Two assistants from the same provider keep independent sessions and share one subscription and its limits. Grok, Qwen and DeepSeek are marked **Not integrated** and cannot be selected.
+   ```bash
+   bash start.sh
+   ```
 
-To use **GPT + Gemini** or **Gemini × 2**, replace `claude` with `gemini` in the launch command and enter your Gemini API key when prompted. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
+3. Open the private link from the terminal in your web browser.
+4. Follow the two steps on the page. **Connect your assistants** shows whether [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) are ready. If one is missing, it shows the command to install it or sign in. One subscription is enough. Then choose your paper's folder to open your first chat.
 
-Check the connection status below the picker and follow any sign-in instructions. Choose your paper's folder to open your first chat. Click **+** beside a project to start another one, or the name **Roundtable** at the top of the sidebar to return to the start page. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
+With only one of the two, click **Continue with Claude only** or **Continue with GPT only**. For other combinations, open **Use other assistants**, select one to see its possible partners, or open **All 21 pairings**. In the default mode, choose **GPT + Claude**, **GPT × 2** or **Claude × 2**. Two assistants from the same provider keep independent sessions and share one subscription and its limits. Grok, Qwen and DeepSeek are marked **Not integrated** and cannot be selected.
+
+To use **GPT + Gemini** or **Gemini × 2**, run `bash start.sh gemini` instead and enter your Gemini API key when prompted. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
+
+Click **+** beside a project to start another one, or the name **Roundtable** at the top of the sidebar to return to the start page. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
 
 ## Review a paper
 
@@ -42,4 +46,4 @@ Roundtable runs locally and sends model requests to your providers. Only add pro
 
 The shared list identifies actions, failures and recognizable project files and line ranges. Working draft files are marked separately. The list omits command text, search terms, URLs, external paths and tool outputs. Gemini receives only action types and status. Local step details, messages and manuscript text are separate from this list. An empty list means no supported checks were recorded.
 
-Before updating, stop the app and back up `~/.local/share/roundtable` and your board folder. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command.
+Before updating, stop the app and back up `~/.local/share/roundtable` and `~/.local/share/roundtable-board`, or your own folder if you start with `--board`. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command. If you started an older version from its menu, its board is in the folder of that version. Keep it with `--board`.

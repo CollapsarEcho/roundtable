@@ -35,7 +35,8 @@ async function checkSide(open) {
     if(open) return;
   } else {
     const title=side.querySelector("h1").getBoundingClientRect();
-    check(side.contains(toggle) && main.getBoundingClientRect().left===rail.right,"detached desktop rail");
+    const room=main.getBoundingClientRect(), spare=innerWidth-rail.right-2000; // On a very wide screen the room stands in the middle.
+    check(side.contains(toggle) && (spare>0 ? room.width===2000 && Math.abs(room.left-rail.right-spare/2)<1 : room.left===rail.right),"detached desktop rail "+[room.left,room.width,rail.right]);
     if(open) check(rail.right-box.right<20 && (rail.width===260 && rail.width-box.left-box.width/2===29 || !matchMedia("(hover: hover)").matches) && box.left>=title.right &&
       Math.abs(cy-title.top-title.height/2)<1,"button not aligned with sidebar heading");
     else check(rail.width>=44 && rail.width<85 && Math.abs(cx-rail.width/2)<=1 &&

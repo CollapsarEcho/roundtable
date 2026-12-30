@@ -91,6 +91,27 @@ class Limits(unittest.TestCase):
                 self.assertEqual(str(work), run.call_args.kwargs["cwd"])
                 self.assertEqual(str(config), run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"])
 
+    def test_an_assistant_installed_while_roundtable_runs(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, HOME=root, PATH="/mnt/c/none"):
+            folder = Path(root) / ".nvm/versions/node/v22/bin"
+            folder.mkdir(parents=True)
+            self.assertIsNone(r.find_binary("some-assistant"))
+            tool = folder / "some-assistant"
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+            for _ in range(2):
+                self.assertEqual(str(tool), r.find_binary("some-assistant"))
+            self.assertEqual([str(folder), "/mnt/c/none"], os.environ["PATH"].split(os.pathsep))  # Its neighbours, such as node, are found too.
+
+    def test_windows_paths_mean_the_same_folder(self):
+        with tempfile.TemporaryDirectory() as root:
+            app = r.App(root, {"claude": r.Claude(), "gpt": r.Codex()}, Path(root))
+            real = os.path.realpath
+            with patch.object(r.os.path, "isdir", return_value=True), patch.object(r.os.path, "realpath", side_effect=real), patch.object(r, "write_json"):
+                for raw, path in (("C:\\Users\\Me\\My paper", "/mnt/c/Users/Me/My paper"), ('"D:/paper"', "/mnt/d/paper"),
+                                  ("\\\\wsl.localhost\\Ubuntu\\srv\\paper", "/srv/paper"), ("\\\\wsl$\\Ubuntu-24.04\\srv\\two", "/srv/two"), (" /srv/three ", "/srv/three")):
+                    self.assertEqual(path, app.add_project(raw))
+
     def test_login_change_during_slow_check(self):
         with tempfile.TemporaryDirectory() as root:
             app = r.App(root, {"claude": r.Claude()}, Path(root))

@@ -105,7 +105,7 @@ class LocalAgent:
 
 class Claude(LocalAgent):
     key = "claude"
-    login_hint = "In WSL, run: claude auth login --claudeai"
+    login_hint = "In the Linux terminal, run: claude auth login --claudeai"
 
     def __init__(self, binary="claude", model=None):
         self.binary, self.model = binary, model
@@ -239,7 +239,7 @@ class Claude(LocalAgent):
     def status(self, usage=False, projects=()):
         path = find_binary(self.binary)
         if not path:
-            return offline("Not installed. In WSL, run: curl -fsSL https://claude.ai/install.sh | bash")
+            return offline("Not installed. In the Linux terminal, run: curl -fsSL https://claude.ai/install.sh | bash")
         if path.startswith("/mnt/"):
             return offline("Only the Windows version was found. Install Claude Code inside WSL")
         subscriptions = ("claude.ai", "oauth_token")
@@ -359,12 +359,12 @@ class Codex(LocalAgent):
     def status(self, usage=False):
         path = find_binary(self.binary)
         if not path:
-            return offline("Not installed. In WSL, run: npm install -g @openai/codex")
+            return offline("Not installed. In the Linux terminal, run: curl -fsSL https://chatgpt.com/codex/install.sh | sh")
         if path.startswith("/mnt/"):
             return offline("Only the Windows version was found. Install Codex inside WSL")
         code, out = quick([path, "login", "status"])
         if code != 0:
-            return offline("Not signed in. In WSL, run: codex login")
+            return offline("Not signed in. In the Linux terminal, run: codex login")
         note = "API billing" if "api key" in out.lower() else "Signed in"
         if "chatgpt" in out.lower():
             note = "Checking limits…"
@@ -524,7 +524,20 @@ def codex_usage(path):
 
 
 def find_binary(name):
-    return shutil.which(os.path.expanduser(name))
+    """Also find a program installed after Roundtable started. The PATH of this process does not know its folder yet."""
+    path = shutil.which(os.path.expanduser(name))
+    if path and not path.startswith("/mnt/") or os.sep in name:
+        return path
+    home = Path.home()
+    folders = [home / ".local/bin", home / ".npm-global/bin", home / "bin",
+               *sorted(home.glob(".nvm/versions/node/*/bin"), reverse=True), Path("/usr/local/bin"), Path("/usr/bin")]
+    for folder in folders:
+        if found := shutil.which(name, path=str(folder)):
+            known = os.environ.get("PATH", "").split(os.pathsep)
+            if str(folder) not in known:  # The program may need its neighbours, such as node.
+                os.environ["PATH"] = os.pathsep.join([str(folder), *filter(None, known)])
+            return found
+    return path
 
 
 def offline(note):
@@ -2393,7 +2406,8 @@ class App:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self.release_home()
-            raise UserError("Roundtable is already using this data directory: %s" % self.home) from None
+            raise UserError("Roundtable is already using this data directory: %s\n"
+                            "Open the link in the terminal where it runs, or stop it there first." % self.home) from None
         (self.home / "threads").mkdir(exist_ok=True)
         os.chmod(str(self.home), 0o700)
         self.kinds = tuple(kind for kind in agents if kind_of(kind) == kind)
@@ -2622,9 +2636,15 @@ class App:
     def add_project(self, raw):
         if not raw.strip():
             raise UserError("Enter the path of the project folder")
-        path = os.path.realpath(os.path.expanduser(raw.strip()))
+        raw = raw.strip().strip("\"'")
+        # A path copied from the Windows Explorer means the same folder in WSL.
+        if drive := re.match(r"([A-Za-z]):[\\/]+(.*)", raw):
+            raw = "/mnt/%s/%s" % (drive[1].lower(), drive[2].replace("\\", "/"))
+        elif share := re.match(r"\\\\wsl(?:\.localhost|\$)\\[^\\]+(.*)", raw, re.I):
+            raw = share[1].replace("\\", "/") or "/"
+        path = os.path.realpath(os.path.expanduser(raw))
         if not os.path.isdir(path):
-            raise UserError("Folder not found: %s (use a WSL path, such as ~/projects/demo)" % path)
+            raise UserError("Folder not found: %s" % path)
         if path in ("/", os.path.realpath(os.path.expanduser("~"))):
             raise UserError("That folder is too broad. Choose a specific project folder")
         with self.lock:
@@ -3215,7 +3235,7 @@ def main():
     logging.getLogger("roundtable").setLevel(logging.INFO)
     parser = argparse.ArgumentParser(description="Discuss plans and review manuscripts with two AI assistants in Roundtable.")
     parser.add_argument("projects", nargs="*", help="project folders; you can also add them later on the page")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, help="default: 8765, or the next free one")
     parser.add_argument("--url", help="https address used from other devices, e.g. https://my-pc.example.ts.net")
     parser.add_argument("--home", default="~/.local/share/roundtable", help="where the program keeps its own state (chats, access code)")
     parser.add_argument("--board", default=str(Path(__file__).resolve().parent),
@@ -3255,21 +3275,24 @@ def main():
         except UserError as exc:
             sys.exit(str(exc))
     Handler.app = app
-    try:
-        server = Server(("127.0.0.1", args.port), Handler)
-    except OSError as exc:
-        sys.exit("Port %d is not available (%s). Try another: --port 8766" % (args.port, exc.strerror))
+    for port in [args.port] if args.port else range(8765, 8785):
+        try:
+            server = Server(("127.0.0.1", port), Handler)
+            break
+        except OSError as exc:
+            problem = "Port %d is not available (%s). Try another: --port %d" % (port, exc.strerror, port + 1)
+    else:
+        sys.exit(problem)
     atexit.register(local_process.kill_all_children)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    print("Roundtable is running. Open the private link below in your browser. It contains your access code.\n")
-    print("  http://localhost:%d/#code=%s\n" % (args.port, app.code), flush=True)
+    print("\nRoundtable is running.\n\nOpen this private link in your web browser:\n")
+    print("  http://localhost:%d/#code=%s\n" % (port, app.code))
+    print("The page helps you connect your AI assistants and choose a project folder.")
+    print("The link contains your access code, so keep it to yourself.\n", flush=True)
     if Handler.public:
         print("Other devices on the same private network can use this link.\n\n  https://%s/#code=%s\n" % (Handler.public, app.code), flush=True)
-    for key, status in app.check_agents(usage=False).items():
-        print("  %-7s %s  %s" % (NAMES[key], "online " if status["online"] else "offline", status["note"]))
-        if status["warn"]:
-            print("          " + status["warn"])
-    print("\nPress Ctrl+C to stop.", flush=True)
+    print("Leave this terminal open. Press Ctrl+C to stop.", flush=True)
+    threading.Thread(target=app.check_agents, kwargs={"usage": False}, name="first-check", daemon=True).start()
     try:
         mobile = mobile_server(app)
     except (OSError, ValueError) as exc:

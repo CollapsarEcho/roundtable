@@ -424,7 +424,7 @@ if(!reduced){
   if(!splitView){
     check(aligned(half.bottom,under[0].bottom) && aligned(half.height,under[0].height),"the message box changes on the way "+[under[0].height,half.height]);
     same(box($("who")),under[1],"the logo moved"); same(box($("send")),under[2],"the arrow moved");
-  } else check(half.left<under[0].left && half.width<under[0].width,"the message box does not travel "+[half.left,half.width]);
+  } else check(half.left<under[0].left && half.width<=under[0].width+1,"the message box does not travel "+[half.left,half.width]);
   await end(true);
   const next=[box(frame),box($("who")),words()];
   check($("scroll").offsetHeight && !document.getAnimations().some(m=>m.effect.getTiming().duration===time),"transition did not finish");
@@ -445,6 +445,11 @@ await tick();
 talkTo(PARTNER);
 check($("who").classList.contains(PARTNER) && $("scroll").clientHeight>100,"reader chat");
 checkCompactEntry();
+{ const room=document.querySelector(".room").getBoundingClientRect(), wheel=x=>$("app").dispatchEvent(new WheelEvent("wheel",{bubbles:true,clientX:x,deltaY:200}));
+  if(innerWidth-room.right>50){ // Beside the text the wheel moves the text, beside the chat it does not.
+    wheel(room.left-20); await tick(); check(!doc.scrollTop,"the wheel beside the chat moved the text");
+    wheel(room.right+20); await tick(); check(doc.scrollTop===200,"the wheel does nothing beside the text "+doc.scrollTop); doc.scrollTop=0; await tick();
+  } }
 check(barsInPlace(),"the header moved when opening the chat");
 check(["composer","book-shade"].every(id=>!parseFloat(getComputedStyle($(id)).borderTopWidth)),"line above the message box");
 if(!narrow.matches && !reduced){
@@ -456,7 +461,7 @@ if(!narrow.matches && !reduced){
   const paper=[...(splitView ? [doc] : []),$("book-pages"),$("book-index"),$("book-menu")], all=[...(view==="chat" ? [] : paper),...(view==="text" ? [$("book-card"),$("chat-rise")] : [$("title")]),$("log"),input.closest(".entry"),$("who"),$("send")];
   const parts=()=>all.map(n=>n.getBoundingClientRect().left);
   const hold=p=>sideMove.forEach(m=>{ m.pause(); m.currentTime=p*m.effect.getTiming().duration; }), near=(a,b)=>a.every((x,i)=>Math.abs(x-b[i])<1.5);
-  const old=parts(); showSide(false); check(sideMove.length>5,"the page does not slide"); hold(0);
+  const old=parts(); showSide(false); check(sideMove.length>(splitView && innerWidth>2400 ? 0 : 5),"the page does not slide"); hold(0); // With room to spare it moves as one piece.
   check(near(parts(),old),"parts jumped at the start "+JSON.stringify([old,parts()]));
   check(view!=="chat" || doc.getBoundingClientRect().right<=0,"the text came onto the screen");
   hold(.3); const some=parts(), panes=[doc,$("scroll")].map(n=>[n.scrollLeft,n.scrollWidth-n.clientWidth]);
