@@ -222,7 +222,7 @@ function makeReader() {
   let past = null; // An earlier change that the text shows for now.
   const spread = new Set(); // The changes in Drafts that list their places.
   const active = () => opened;
-  let hand; // The paragraph that the author is editing: {b, was, shown, field}.
+  let hand; // The paragraph that the author is editing: {b, was, shown, field}. `all` also has the title at its beginning.
   const unsaved = new Map(); // Words that were not saved yet, by paragraph. The browser keeps them over a reload.
   // The review bar can wrap or move between the manuscript and the composer.
   new ResizeObserver(() => {
@@ -492,6 +492,15 @@ function makeReader() {
     return node;
   }
 
+  // An equation, a table or a box as it is printed. The host says how to draw a changed one.
+  function draw(b, text = b.text) {
+    const {labels,view} = text === b.text ? b : shared?.drawn?.[text] || {}, cells = b.cells != null && view?.parts.find(part => part.table);
+    return labels ? equation({text,labels}) : cells ? sheet(cells.table) : view ? float(view) : el("details",{class:"book-source"},
+      el("summary",{},...notation.sourceSummary(b.source || b.title,text)),el("pre",{},text));
+  }
+  const plainly = text => [document.createTextNode(text)];
+  const sourceDiff = (was, now) => el("pre",{class:"source-diff"},changes(was,now,plainly));
+
   // The printed number stands at the right. When a line is too wide for both, it moves below.
   function equation(b) {
     const numbers = (b.labels || []).map(keys => keys.map(notation.reference).findLast(Boolean)).map(n => n ? "(" + n + ")" : "");
@@ -553,14 +562,14 @@ function makeReader() {
       else if (ch.blocks.some(b => b.level === 0 && b.text?.startsWith("\\chapter{"))) tag = String(++number);
       const section = el("section",{class:"book-chapter"});
       const stack = [], counters = [tag];
-      let places = []; // Of the captions in the float just drawn.
+      let places = [], tables = []; // Of the captions and tables in the float just drawn.
       for (const b of ch.blocks) {
         b.path = ch.path; b.stamp = ch.stamp;
         if (b.kind === "tex") {
           if (/^\s*\\(?:newcommand|providecommand)\b/.test(b.text)) continue; // Set up commands, print nothing.
-          const node = b.labels ? equation(b) : b.view ? float(b.view) : el("details",{class:"book-source"},
-            el("summary",{},...notation.sourceSummary(b.title,b.text)),el("pre",{},b.text));
+          const node = draw(b);
           places = node.querySelectorAll("figcaption");
+          tables = node.querySelectorAll(".book-wide");
           section.append(node);
           continue;
         }
@@ -575,32 +584,42 @@ function makeReader() {
           b.tag = numbered ? counters.filter(Boolean).join(".") : "";
           b.label = (b.tag ? "§ " + b.tag + " · " : "") + b.title;
           b.paper = ch.paper;
-          headings.push(b);
+          b.above = stack.findLast(h => h && !h.titled);
+          if (!b.titled) headings.push(b); // The others are not in the printed contents. Their words belong to the text.
           b.node = el("h" + (1 + b.level),{class:"chapter-title"},b.tag && el("small",{},b.tag),...typeset(b.title));
           b.node.classList.toggle("run-in",/^\s*\\paragraph\b/.test(b.text || ""));
+          b.node.classList.toggle("titled",!!b.titled);
         } else {
-          b.heading = stack.at(-1);
-          b.mark = b.caption == null ? "¶" + b.number : b.number; // Figure 2.1
+          b.heading = stack.findLast(h => h && !h.titled);
+          b.own = b.lead && stack.at(-1);
+          b.mark = b.caption == null && !b.lead && !b.source ? "¶" + b.number : b.number; // Figure 2.1, Equation 2.1, or the words of a title
           b.label = (b.section || ch.title) + " · " + b.mark; // The same name as in comments.py.
           for (const key of b.aliases || []) if (!aliases.has(key)) aliases.set(key,b);
           b.keys.add(b.key);
-          b.node = el("p",{class:"book-para"});
+          b.node = el(b.lead ? "span" : b.source ? "div" : "p",{class:"book-para" + (b.source ? " source" : "")});
           if (b.deleted) { b.home = section; b.after = section.lastElementChild; continue; } // Listed in Drafts, no longer part of the text.
           stack.forEach(h => h.keys.add(b.key));
           paragraphs.push(b);
         }
         b.node.dataset.block = b.key;
-        if (b.kind === "prose") {
+        if (b.lead) b.own.node.replaceChildren(b.node); // The words of the title just drawn. They can be changed like any others.
+        else if (b.kind === "prose") {
           // The number names the place. It stays out of the paragraph's selectable text and TeX offsets.
-          const number = el("span",{class:"book-number","data-number":b.mark,title:"Edit this text"});
+          const number = el("span",{class:"book-number","data-number":b.tag || b.mark,title:"Edit this text"});
           // A caption works like any paragraph. It only looks different and stays with its figure.
-          const place = b.caption == null ? el("div") : places[b.caption] || el("figcaption",{class:"book-float"});
+          const place = b.caption != null ? places[b.caption] || el("figcaption",{class:"book-float"}) : el("div");
+          if (tables[b.cells]) tables[b.cells].replaceWith(place); // The cells of a table stay in its float.
           place.classList.add("book-line");
           place.replaceChildren(number,b.node);
-          place.classList.toggle("unsaved",unsaved.has(b.key));
-          // As in print, the title of a \paragraph stands at the beginning of its first line.
+          // As in print, the title of a \paragraph stands at the beginning of its first line. Any title is edited with its text.
           const lead = section.lastElementChild;
-          if (b.caption == null && lead?.matches(".run-in")) { number.after(lead); place.classList.add("led"); }
+          if (b.caption == null && !b.source && lead?.matches(".titled")) {
+            b.titled = blocks.get(lead.firstElementChild.dataset.block);
+            if (lead.matches(".run-in")) number.after(lead);
+            else number.before(lead);
+            place.classList.add("led");
+          }
+          place.classList.toggle("unsaved",unsaved.has(b.key) || unsaved.has(b.titled?.key));
           if (!place.parentNode) section.append(place);
         } else section.append(b.node);
       }
@@ -616,15 +635,18 @@ function makeReader() {
       b.node.hidden = !earlier.first;
       b.node.classList.toggle("show-diff",earlier.first);
       b.node.dataset.by = past.c.by || "";
-      b.node.replaceChildren(earlier.first ? difference(was,now) : "");
+      const known = b.source && now && (now === b.text || shared?.drawn?.[now]); // An older version is no longer drawn.
+      b.node.replaceChildren(...(!earlier.first ? [] : b.source ? [...(known ? [draw(b,now)] : []),sourceDiff(was,now)] : [difference(was,now)]));
       return comments.refresh();
     }
     const text = current(b), proposed = targetText(b);
+    if (b.lead) b.own.title = b.own.label = text; // For the search.
     const changed = candidate()?.revisions[b.key] != null && text !== proposed;
     b.node.hidden = changed && !diff && proposed === "";
     b.node.classList.toggle("show-diff",changed && diff);
     b.node.dataset.by = candidate()?.who || "";
-    if (changed && diff && /\n[ \t]*\n/.test(proposed))
+    if (b.source) b.node.replaceChildren(draw(b,proposed),...(changed && diff ? [sourceDiff(text,proposed)] : []));
+    else if (changed && diff && /\n[ \t]*\n/.test(proposed))
       b.node.replaceChildren(changes(text, proposed, prose));
     else if (changed && diff && (candidate()?.book.join || flat(text) !== flat(proposed)))
       b.node.replaceChildren(changes(flat(text), flat(proposed), typeset));
@@ -634,12 +656,13 @@ function makeReader() {
     comments.refresh();
   }
 
+  const running = b => !b.lead && !b.source; // The same as in scope() of manuscript.py.
   // Neighbouring paragraphs as one scope: a section for a first read, or an earlier suggestion.
   function rangeOf(a, b) {
     if (a?.kind !== "prose" || b?.kind !== "prose" || a.path !== b.path || a === b) return;
     let start = paragraphs.indexOf(a), end = paragraphs.indexOf(b);
     if (start > end) [start,end] = [end,start];
-    const group = paragraphs.slice(start,end+1), first = group[0], last = group.at(-1);
+    const group = paragraphs.slice(start,end+1).filter(p => running(p) || p === a || p === b), first = group[0], last = group.at(-1);
     const key = "range:" + first.key + ":" + last.key;
     const label = first.label + "–" + last.mark;
     return {key, label, kind:"range", node:first.node, path:first.path, stamp:first.stamp, heading:first.heading,
@@ -683,7 +706,9 @@ function makeReader() {
     const previous = shared, former = candidate(), oldProposal = former?.id, oldFocus = focus;
     const structural = next.chapters, known = new Set([...pending.values()].map(m => m.id));
     let offset;
-    const editing = hand && {key:hand.b.key,was:hand.was,text:hand.field.value,sent:hand.sending,caret:hand.field === document.activeElement ? hand.field.selectionStart : null};
+    const typing = hand?.all.find(one => one.field === document.activeElement);
+    const editing = hand && {key:hand.b.key,all:hand.all.map(one => ({key:one.b.key,was:one.was,text:one.field.value})),sent:hand.sending,
+      at:typing?.b.key,caret:typing ? typing.field.selectionStart : null};
     if (structural) {
       stopEditing(true);
       // Paragraphs can coalesce or separate on another device. Follow the
@@ -731,9 +756,10 @@ function makeReader() {
     }
     if (editing) { // Editing goes on unless the paragraph itself changed.
       const b = blocks.get(editing.key);
-      if (b?.kind === "prose" && !b.deleted && current(b) === editing.was) { if (!hand) edit(b,editing); }
-      else {
-        stopEditing(!editing.sent || !b || flat(current(b)) !== flat(editing.text));
+      const now = key => blocks.has(key) && !blocks.get(key).deleted ? current(blocks.get(key)) : null;
+      if (b?.kind === "prose" && !b.deleted && editing.all.every(one => now(one.key) === one.was)) { if (!hand) edit(b,editing); }
+      else if (!editing.sent || editing.all.every(one => now(one.key) == null || flat(now(one.key)) !== flat(one.text) && flat(now(one.key)) !== flat(one.was))) {
+        stopEditing(true);
         if (!editing.sent) toast("The paragraph changed. Your words are kept. Tap its number to compare.");
       }
     }
@@ -956,7 +982,7 @@ function makeReader() {
         go("up",() => stepPlace(-1),"Previous place"),go("down",() => stepPlace(1),"Next place")) : line;
     };
     if (past) {
-      const {c,spots} = past, seat = everyone.includes(c.by) && c.by;
+      const {c,spots} = past, seat = everyone.includes(c.by) ? c.by : null;
       const undo = c.undoable && action("Undo",() => takeBack(c,undo),"take-back",true);
       if (undo) undo.title = c.back ? "Wait for a decision again" : "Bring back the earlier words";
       area.append(request(c.title,spots.length > 1,c.hand ? "edit" : "feedback"),
@@ -1097,7 +1123,7 @@ function makeReader() {
     arrived = panel.scrollTop;
     const heading = b.kind === "heading";
     following = heading ? paragraphs.find(p => b.node.compareDocumentPosition(p.node) & Node.DOCUMENT_POSITION_FOLLOWING) || following : b;
-    visibleHeading = heading ? b : b.heading;
+    visibleHeading = heading ? b.titled ? b.above : b : b.heading;
     locationBar();
     remember();
   }
@@ -1565,11 +1591,12 @@ function makeReader() {
   // The words stand in one run. The host puts the line breaks of the source back.
   const typed = text => /(^|[^\\])%/.test(text) ? text : flat(text);
 
-  const typedWords = () => hand.field.value !== hand.shown ? {was:hand.was,text:hand.field.value} : hand.older;
+  const typedWords = one => one.field.value !== one.shown ? {was:one.was,text:one.field.value} : one.older;
+  const untouched = () => hand.all.every(one => one.field.value === one.shown);
 
   function keepWords() {
-    const words = new Map(unsaved), name = "unsaved-" + room.project, mine = hand && typedWords();
-    if (mine) words.set(hand.b.key,mine);
+    const words = new Map(unsaved), name = "unsaved-" + room.project;
+    for (const one of hand?.all || []) if (typedWords(one)) words.set(one.b.key,typedWords(one));
     try { words.size ? localStorage.setItem(name,JSON.stringify([...words])) : localStorage.removeItem(name); } catch {}
   }
 
@@ -1580,7 +1607,7 @@ function makeReader() {
     if (b.deleted) return;
     const caret = again ? again.caret : matchMedia("(hover: hover)").matches ? 0 : null;
     if (hand?.b === b) return hand.field.focus({preventScroll:true});
-    const waiting = [...pending.values()].find(m => locate(m.book.at)?.keys.has(b.key));
+    const waiting = [...pending.values()].find(m => [b,b.titled].some(x => x && locate(m.book.at)?.keys.has(x.key)));
     if (waiting) {
       visit(waiting);
       return toast("Accept or discard this change first.");
@@ -1588,24 +1615,30 @@ function makeReader() {
     comments.finish();
     stopEditing(true);
     if (focus) choose(null);
-    const was = current(b), kept = unsaved.get(b.key), shown = typed(was), fits = kept?.was === was;
-    const field = el("textarea",{class:"by-hand",rows:1,spellcheck:true,autocomplete:"off","aria-label":"Text of " + b.label,value:fits ? kept.text : shown});
     const line = b.node.parentElement, save = action("",saveEdit);
-    hand = {b,was,shown,field,line,save,older:fits ? null : kept};
-    unsaved.delete(b.key);
-    field.oninput = () => { fitHandEditor(); nameSave(); keepWords(); };
-    field.onkeydown = e => {
-      if (e.isComposing) return;
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit(); }
-      if (e.key === "Escape") { e.stopPropagation(); if (field.value === shown) stopEditing(true); }
+    const open = b => {
+      const was = current(b), kept = unsaved.get(b.key), shown = b.source ? was : typed(was), fits = kept?.was === was;
+      const field = el("textarea",{class:"by-hand" + (b.lead ? " title" : b.source ? " tex" : ""),rows:1,spellcheck:!b.source,autocomplete:"off",
+        "aria-label":"Text of " + b.label,value:fits ? kept.text : shown});
+      if (b.source) field.autocapitalize = "off";
+      unsaved.delete(b.key);
+      field.oninput = () => { fitHandEditor(); nameSave(); keepWords(); };
+      field.onkeydown = e => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit(); }
+        else if (e.key === "Enter" && b.lead) { e.preventDefault(); hand.field.focus({preventScroll:true}); } // A title has one line.
+        if (e.key === "Escape") { e.stopPropagation(); if (untouched()) stopEditing(true); }
+      };
+      return {b,was,shown,field,older:fits ? null : kept};
     };
+    hand = {...open(b),line,save};
+    hand.all = b.titled ? [open(b.titled),hand] : [hand];
     inPlace(line,() => {
       line.classList.add("editing");
       clearKeyboard();
       line.classList.remove("unsaved");
-      line.firstElementChild.append(el("span",{class:"hand-acts"},action("Cancel",() => stopEditing()),save));
-      line.append(field);
-      if (kept && !fits) line.append(el("p",{class:"hint by-hand"},"Your unsaved words: ",kept.text));
+      line.querySelector(":scope > .book-number").append(el("span",{class:"hand-acts"},action("Cancel",() => stopEditing()),save));
+      for (const one of hand.all) line.append(one.field,...(one.older ? [el("p",{class:"hint by-hand"},"Your unsaved words: ",one.older.text)] : []));
       shell.classList.add("by-hand-open");
       nameSave();
       fitHandEditor();
@@ -1616,6 +1649,7 @@ function makeReader() {
     }
     showBars();
     if (caret != null) {
+      const {field} = hand.all.find(one => one.b.key === again?.at) || hand;
       field.focus({preventScroll:true});
       field.setSelectionRange(caret,caret);
     }
@@ -1631,30 +1665,33 @@ function makeReader() {
   }
 
   function nameSave() {
-    const cut = !hand.field.value.trim();
+    const empty = one => !one.field.value.trim(), whole = hand.b.source || hand.b.caption != null; // It only goes with the command around it.
+    const cut = empty(hand) && !whole;
     hand.save.textContent = cut ? "Delete" : "Save";
     hand.save.className = cut ? "danger" : "primary";
-    hand.save.disabled = !!hand.sending;
+    hand.save.disabled = !!hand.sending || empty(hand.all[0]) && (hand.all.length > 1 || whole);
   }
 
   function fitHandEditor() {
     if (!hand || CSS.supports("field-sizing","content")) return;
     const y = panel.scrollTop;
-    hand.field.style.height = "auto";
-    hand.field.style.height = hand.field.scrollHeight + "px";
+    for (const {field} of hand.all) {
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + "px";
+    }
     panel.scrollTop = y;
   }
 
   // Leaving for something else keeps the words. Cancel throws them away.
   function stopEditing(keep = false) {
     if (!hand) return;
-    const {b,line} = hand, words = keep && typedWords();
+    const {all,line} = hand, words = keep && all.filter(typedWords);
     hand = null;
-    if (words) unsaved.set(b.key,words);
+    for (const one of words || []) unsaved.set(one.b.key,typedWords(one));
     keepWords();
     inPlace(line,() => {
       line.classList.remove("editing");
-      line.classList.toggle("unsaved",!!words);
+      line.classList.toggle("unsaved",!!words?.length);
       for (const node of line.querySelectorAll(".by-hand,.hand-acts")) node.remove();
       shell.classList.remove("by-hand-open");
     });
@@ -1663,17 +1700,24 @@ function makeReader() {
   async function saveEdit() {
     const mine = hand;
     if (!mine || mine.sending) return;
-    if (mine.field.value === mine.shown) return stopEditing();
+    if (untouched()) return stopEditing();
+    const done = [];
     mine.sending = true;
     nameSave();
     try {
-      await call("-edit",{path:mine.b.path,at:mine.b.key,was:mine.was,text:mine.field.value});
+      for (const one of mine.all) if (one.field.value !== one.shown) {
+        await call("-edit",{path:one.b.path,at:one.b.key,was:one.was,text:one.field.value});
+        one.shown = one.field.value;
+        done.push(one);
+      }
       await sync(true);
       if (hand === mine) stopEditing();
-      unsaved.delete(mine.b.key);
+      for (const one of mine.all) unsaved.delete(one.b.key);
       keepWords();
       blocks.get(mine.b.key)?.node.parentElement.classList.remove("unsaved");
     } catch (error) {
+      if (done.length) await sync(true).catch(() => {}); // The title is saved, its text is not.
+      for (const one of done) one.was = current(one.b);
       mine.sending = false;
       if (hand === mine) nameSave();
       toast(error.message);
@@ -1750,7 +1794,7 @@ function makeReader() {
   // A first read takes the section in view, up to the next heading, unless the author chose another part.
   let part = null; // {key, name}
   const span = own => own.length > 1 && rangeOf(own[0],own.at(-1)) || own[0];
-  const around = () => span(paragraphs.filter(b => b.path === following.path && b.heading === following.heading)) || following;
+  const around = () => span(paragraphs.filter(b => running(b) && b.path === following.path && b.heading === following.heading)) || following;
   function section() {
     const chosen = part && locate(part.key);
     if (!chosen) part = null;
@@ -1760,7 +1804,7 @@ function makeReader() {
   function under(h) {
     const i = headings.indexOf(h), next = headings.findIndex((x,n) => n > i && (x.path !== h.path || x.level <= h.level));
     const own = new Set(headings.slice(i,next < 0 ? undefined : next));
-    return span(paragraphs.filter(b => own.has(b.heading) || !h.level && b.path === h.path));
+    return span(paragraphs.filter(b => running(b) && (own.has(b.heading) || !h.level && b.path === h.path)));
   }
 
   async function read(text) {
@@ -1855,6 +1899,7 @@ function makeReader() {
       const query = flat(box.value).toLowerCase();
       if (!query) return;
       for (const b of blocks.values()) {
+        if (b.kind === "prose" && !running(b)) continue; // A title is found as a heading.
         const text = flat(b.kind==="heading" ? b.title : current(b));
         const i = text.toLowerCase().indexOf(query);
         if (i<0) continue;
@@ -2236,7 +2281,7 @@ function makeReader() {
     if (e.target.closest(".hand-acts")) return;
     if (number) return edit(blocks.get(number.parentElement.querySelector(":scope > .book-para").dataset.block));
     if (e.target.closest(".by-hand")) return;
-    if (hand && hand.field.value === hand.shown) stopEditing(true);
+    if (hand && untouched()) stopEditing(true);
     if (!getSelection().isCollapsed) return;
     const node = e.target.closest(".book-para"), comment = node && comments.at(e.clientX,e.clientY,node);
     const at = !past && manyPlaces() ? [...focus.keys].indexOf(node?.dataset.block) : -1;

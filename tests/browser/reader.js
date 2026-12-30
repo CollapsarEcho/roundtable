@@ -13,7 +13,7 @@ const callFirstRead=async who=>{
   check(chip.textContent.trim().replace(/\s+/g," ")==="First read" && (typed || Math.abs(frame.offsetHeight-before)<=1),"first read capsule "+[chip.textContent,before,frame.offsetHeight]);
 };
 navigator.clipboard.writeText=async text=>copied.push(text);
-const paragraphs=[...doc.querySelectorAll(".book-para")];
+const paragraphs=[...doc.querySelectorAll(".book-para:not(.source)")];
 checkInlineEdits($("book-pages"));
 const readerFont=family(paragraphs[0]);
 check(readerFont.split(",")[0].includes("Segoe UI") && readerFont.includes("system-ui") &&
@@ -76,7 +76,7 @@ const firstPara=paragraphs[0], tiny=paragraphs[3];
 {
   const heading="Part I: Learned estimators for QTI.", prefix="\\noindent\\textbf{"+heading+"}";
   const raw=prefix+"\nSee \\emph{the \\textit{model} $x_{1}$ \\citep{example2026}} and \\texttt{a\\_b}.";
-  const p=paragraphs.at(-2), title=p.querySelector("strong");
+  const p=paragraphs.find(p=>p.textContent.startsWith(heading)), title=p.querySelector("strong");
   check(title?.textContent===heading && p.textContent.startsWith(heading+"\nSee ") &&
     +getComputedStyle(title).fontWeight>=600,"unrendered manuscript title");
   check(notation.excerpt(raw,36)===prefix,"title truncated inside the command");
@@ -449,14 +449,14 @@ if(!reduced){
   matchMedia=q=>q.includes("reduced-motion")?{matches:true}:watch(q);
 }
 { // The title of a \paragraph begins the first line of its text, as in print. Alone before a formula it keeps a line of its own.
-  const titles=[...doc.querySelectorAll(".run-in")], [lead,alone]=titles, line=lead.closest(".book-line"), para=line.querySelector(".book-para"), number=line.querySelector(".book-number");
+  const titles=[...doc.querySelectorAll(".run-in")], [lead,alone]=titles, line=lead.closest(".book-line"), para=line.querySelector(":scope > .book-para"), number=line.querySelector(".book-number");
   check(titles.length===2 && line.matches(".led") && !alone.closest(".book-line") && lead.querySelector(".tex-preview") && !para.textContent.includes("Noise"),"titles in the line "+titles.map(n=>n.outerHTML));
   line.scrollIntoView({block:"center"}); await tick();
   const range=document.createRange(), text=document.createTreeWalker(para,NodeFilter.SHOW_TEXT).nextNode(); range.setStart(text,0); range.setEnd(text,text.length);
   const t=lead.getBoundingClientRect(), rows=[...range.getClientRects()], left=para.getBoundingClientRect().left+parseFloat(getComputedStyle(para).paddingLeft);
   check(number.getBoundingClientRect().bottom<=t.top+1 && Math.abs(rows[0].top-t.top)<8 && rows[0].left>=t.right && rows[0].left-t.right<20 && rows.slice(1).every(r=>Math.abs(r.left-left)<1.5) && rows.length>1,"the text does not go on beside its title "+JSON.stringify([t,rows,left]));
   check(getComputedStyle(lead.querySelector(".tex-preview")).overflowY==="visible","a formula in a title is cut off");
-  number.click(); await until(()=>line.querySelector("textarea"),"no editing below a title in the line"); check(line.querySelector("textarea").value.startsWith("The run-in") && !line.querySelector("textarea").value.includes("Noise"),"the title became part of the text");
+  number.click(); await until(()=>line.querySelector("textarea"),"no editing below a title in the line"); check([...line.querySelectorAll("textarea")].map(f=>f.value.slice(0,8)).join()==="Noise in,The run-","title and text are not edited together");
   [...line.querySelectorAll("button")].find(b=>b.textContent==="Cancel").click(); await until(()=>!line.querySelector("textarea"),"editing did not end");
 }
 doc.scrollTop=0;

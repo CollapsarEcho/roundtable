@@ -1213,6 +1213,11 @@ class Room:
                             text = comments.Text(self.project, self.drafts)
                             snapshot["fitted"] = {k: v for k, v in text.fitted().items() if k not in self.drafts.held}
                             snapshot["linked"] = text.linked(snapshot["fitted"])
+                        kept = {m["id"]: m["revisions"] for m in self.drafts.records if m.get("revisions")}
+                        changed = [kept[i][k] for k, i in snapshot["saved"].items() if k in kept.get(i, ())]
+                        changed += [w for fit in snapshot.get("fitted", {}).values() for w in fit.values()]
+                        # What the page shows for a changed equation or table.
+                        snapshot["drawn"] = floats.redraw(self.project, {(env, w) for w in changed if (env := manuscript.environment(w))})
                         if action == "book":
                             return {"chapters": floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts)),
                                     **manuscript.preview(self.project), "drafts": snapshot}

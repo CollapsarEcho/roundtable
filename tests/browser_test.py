@@ -101,7 +101,9 @@ def visit(r, root, part, width, height, traits):
     top = "\\documentclass{article}\n\\newcommand{\\lead}[1]{\\textbf{#1.}\\enspace}\n\\newcommand{\\speed}{m/s$^2$}\n\\title{Hidden title}\n\\begin{document}\n\\author{Hidden author}\n"
     (paper/"manuscript.tex").write_text(top + "\\abstract{\n\\section{Purpose}\n\\lead{Aim}To test in \\speed{}.\n}\n\\section{Introduction}\n"
         + "\n\n".join(f"Background {i}. More reading. " * 9 for i in range(8)) + "\n\n\\section{Methods}\n\\subsection{Data}\n"
-        + "\n\n".join(f"Method {i}. More reading. " * 9 for i in range(8)) + "\n\\end{document}\n")
+        + "\n\n".join(f"Method {i}. More reading. " * 9 for i in range(8))
+        + "\n\n\\paragraph{Fit of $x_2$.}\nThe text goes on beside its title.\n\n\\begin{equation}\na=b\n\\end{equation}\n\n"
+        "\\begin{table}\n\\caption{Errors.}\n\\begin{tabular}{lr}\nFit & 1\\\\\nRaw & 27\\\\\n\\end{tabular}\n\\end{table}\n\\end{document}\n")
     (paper/"supplement.tex").write_text(top + "\\section{More methods}\nExtra detail.\n\\end{document}\n")
     # Real room, HTTP routes, persistence and two SSE subscribers. Stub only the agent call.
     alpha = app.rooms[ids[0]]

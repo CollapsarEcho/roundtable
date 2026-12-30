@@ -573,7 +573,7 @@ Private details of the entry.
         self.assertEqual(book["macros"], {r"\Marker":r"\ensuremath{\mu\mathrm{FA}}",
                                           r"\argmin":r"\operatorname*{arg\,min}"})
         equation = book["chapters"][-1]["blocks"][-1]
-        self.assertEqual((equation["kind"], equation["text"]), ("tex", raw))
+        self.assertEqual((equation["source"], equation["text"]), ("align*", raw))
         defs.write_bytes(b"\xff")
         self.assertEqual(self.room.paper("book", {})["macros"], {})
         defs.rename(root / "private.tex")
@@ -655,7 +655,7 @@ Fit \& more & $-0.21$ \\
 
     def test_figures_and_tables_become_views(self):
         blocks = self.with_floats()
-        figure, table = [b["view"]["parts"] for b in blocks if b.get("view")]
+        figure, table = [b["view"]["parts"] for b in blocks if b.get("view") and b["kind"] == "tex"]
         image = next(p for p in figure if "image" in p)
         self.assertEqual((image["width"],image["height"]),(4,3))
         self.assertEqual(self.room.figure(image["image"],False),("image/png",self.PIXEL))
@@ -691,9 +691,85 @@ Fit \& more & $-0.21$ \\
                              r"$88{\times}88$":"88 × 88", "$2x$":"$2x$", r"$\mu$":r"$\mu$"}.items():
             self.assertEqual(r.floats.figures(source),text)
 
+    OUTSIDE = r"""\chapter{Second}
+\section{Listed}
+Opening words.
+
+\subsubsection{Not listed}
+Text below it.
+
+\paragraph{Noise in $x_2$.}
+The first words of the text.
+
+\begin{align}
+a &= b \label{eq:one}\\  % why
+c &= d
+\end{align}
+
+\begin{table}
+\caption{Errors.}
+\begin{tabular}{lr}
+Fit & 1\\
+Raw & 2\\
+\end{tabular}
+\end{table}
+
+\section*{Starred}
+Closing words.
+"""
+
+    def outside(self):
+        self.last.write_text(self.OUTSIDE)
+        chapter = next(c for c in self.room.paper("book",{})["chapters"] if c["path"].endswith(self.last.name))
+        return chapter["path"], chapter["blocks"]
+
+    def test_everything_outside_the_contents_can_be_edited_and_handed_off(self):
+        path, blocks = self.outside()
+        self.assertEqual(["Not listed","Noise in $x_2$."],[b["text"] for b in blocks if "lead" in b])
+        self.assertEqual(["Second","Listed","Starred"],[b["title"] for b in blocks if b["kind"]=="heading" and not b.get("titled")])
+        self.assertEqual([("align","Equation"),("tabular","Cells")],[(b["source"],b["tag"]) for b in blocks if "source" in b])
+        self.assertEqual(["1","2","3","4"],[b["number"] for b in blocks if b["kind"]=="prose" and not r.manuscript.alone(b)])  # They count as before.
+        def edit(b, text):
+            self.room.paper("book-edit",dict(path=path,at=b["key"],was=b["text"],text=text))
+        title = next(b for b in blocks if b.get("text")=="Noise in $x_2$.")
+        listed, equation, cells = next(b for b in blocks if b.get("text")=="Not listed"), *[b for b in blocks if "source" in b]
+        for wrong in ("Two\n\nparts","Open {","$x"," "):
+            with self.assertRaises(r.UserError):
+                edit(title,wrong)
+        self.assertFalse(r.manuscript.fits_title("Two\nlines"))
+        for wrong in ("",r"a &= b",equation["text"].replace("d","\\text{$d}"),equation["text"]+"\nMore.",equation["text"].replace("c &=","{c &="),equation["text"].replace("align","gather",1),
+                      equation["text"].replace("c &=","\n\nc &="),equation["text"]+"\n\\begin{align}\nq\n\\end{align}"):
+            with self.assertRaises(r.UserError):
+                edit(equation,wrong)
+        with self.assertRaises(r.UserError):
+            edit(cells,cells["text"].replace("\\end{tabular}",""))
+        wanted = self.OUTSIDE
+        for b, old, new in ((title,"Noise in $x_2$.","Bias in $x_2$."),(listed,"Not listed","Volunteers"),
+                            (equation,"c &= d","c &= e"),(cells,"Raw & 2","Raw & 3")):
+            edit(b,b["text"].replace(old,new))
+            wanted = wanted.replace(old,new)
+        drawn = self.room.paper("book",{})["drafts"]["drawn"]
+        self.assertEqual({cells["text"].replace("Raw & 2","Raw & 3"),equation["text"].replace("c &= d","c &= e")},set(drawn))
+        self.assertIn("3",json.dumps(drawn[cells["text"].replace("Raw & 2","Raw & 3")]["view"]))
+        self.land(self.last)
+        self.assertEqual(wanted,self.last.read_text())  # Comments, labels and line breaks in the source are kept.
+        self.assertEqual({},self.room.paper("book",{})["drafts"]["saved"])
+
+    def test_the_contents_go_as_deep_as_the_printed_ones(self):
+        main = next(self.p/m for m in r.manuscript.mains(self.p))
+        self.last.write_text(self.OUTSIDE)
+        titles = lambda: [b["text"] for b in self.outside()[1] if "lead" in b]
+        self.assertEqual((2,False),r.manuscript.listing(self.p))
+        before = main.read_text()
+        for extra, expected in (("\\setcounter{tocdepth}{3}\n",["Noise in $x_2$."]),("\\setcounter{tocdepth}{4}\n",[]),
+                                ("% \\setcounter{tocdepth}{4}\n",["Not listed","Noise in $x_2$."]),
+                                ("\\tableofcontents\n",["Not listed","Noise in $x_2$.","Starred"])):
+            main.write_text(extra+before)
+            self.assertEqual(expected,titles())
+
     def test_captions_work_as_paragraphs(self):
         blocks = self.with_floats()
-        body = [b for b in blocks if b["kind"]=="prose" and "caption" not in b]
+        body = [b for b in blocks if b["kind"]=="prose" and "caption" not in b and "source" not in b]
         captions = [b for b in blocks if "caption" in b]
         self.assertEqual([b["number"] for b in body],["1","2"])  # Captions do not count.
         self.assertEqual([(b["number"],b["text"]) for b in captions],
@@ -721,9 +797,9 @@ Fit \& more & $-0.21$ \\
         captions = [b for b in self.with_floats() if "caption" in b]
         text = r.comments.Text(self.p,self.room.drafts)
         old = text.words(captions[0]["key"])
-        self.assertTrue(r.comments.allowed(old,"Another caption.",True))
+        self.assertTrue(r.comments.allowed(old,"Another caption.",captions[0]))
         for new in ("","First part.\n\nSecond part."):
-            self.assertFalse(r.comments.allowed(old,new,True))
+            self.assertFalse(r.comments.allowed(old,new,captions[0]))
 
     def test_a_first_read_answers_in_the_language_of_the_author(self):
         said = lambda text, **more: dict(who="user", text=text, ts=1, **more)
@@ -897,14 +973,14 @@ Fit \& more & $-0.21$ \\
         where = self.at(index,b)
         self.settle(where,self.revise(where,wording))
 
-    def land(self):
+    def land(self, file=None):
         """Apply a copied handoff exactly, as the project's editor is asked to do."""
         text = self.room.paper("book-copy",self.cursor())["text"]
         pieces = re.findall(r"\[Original\]\n(.*?)\n\n\[Replacement\]\n(.*?)(?=\n\nlatex/|\Z)", text, re.S)
         for before, after in pieces:
-            source = self.intro.read_text()
+            source = (file or self.intro).read_text()
             self.assertEqual(source.count(before),1)
-            self.intro.write_text(source.replace(before,after))
+            (file or self.intro).write_text(source.replace(before,after))
         return pieces
 
     def test_repeated_handoffs_of_the_same_paragraph(self):
@@ -1273,7 +1349,7 @@ class Comments(Base):
         (self.p/self.INTRO).write_text("\\chapter{First}\nThe noise is large. The noise \\cite{a} hides the signal\nin every scan.\n\n"
             "We also saw drift.\n\n\\begin{equation}\nE=mc^2\n\\end{equation}\n\nA last thought, which is long, ends here.\n")
         (self.p/self.RESULTS).write_text("\\chapter{Second}\nThe noise fell by 5\\%.\n")
-        self.blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+        self.blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose" and "source" not in b]
 
     def part(self, n, words):
         text = self.current().get(n) or self.blocks[n]["text"]
@@ -1308,6 +1384,7 @@ class Comments(Base):
 
     @staticmethod
     def edit(who, place, old, new=""):
+        place += place > 2  # The equation has a number of its own.
         return f"[{who} P{place}]\n<<<<<<<\n{old}\n=======\n{new}{chr(10) if new else ''}>>>>>>>\n"
 
     def rewrite(self, change, answer, **scope):
@@ -1494,7 +1571,7 @@ class Comments(Base):
         self.decide(False, reply["proposals"][0]["id"])
         # Where one file ends and the next begins, both are on the screen.
         reply, prompt = self.ask("Fine.", text="Does this follow?", seen=[self.blocks[3]["key"], self.blocks[2]["key"]])
-        self.assertIn("On the author's screen: P3–P4", prompt)
+        self.assertIn("On the author's screen: P4–P5", prompt)
         self.assertIn("===== latex/chapters/results.tex", prompt)
         self.assertEqual(reply["book"]["label"], "First · ¶3 – Second · ¶1")
         for wrong in (dict(text="Hello", seen=["nowhere", "nowhere"]), dict(text=" ", seen=seen), dict(text="Hello", seen=seen, feedback="x")):
@@ -1768,7 +1845,7 @@ class Comments(Base):
         self.assertEqual(waiting(), [first["id"], apart["id"]])  # Talking about it decides nothing.
         # The writer knows what waits. The new change stands for the same comment, and the other one stays.
         reply, prompt = self.ask(edits(self.edit("C1", 1, "The noise is large", "The noise is strong")), seen=seen, feedback=advice["id"])
-        self.assertIn("Suggestion 1: “What does this mean?”\n[P1]\n- is large\n+ is high\nSuggestion 2: “Shorten ¶3.”\n[P3]\n- which is long, \n+ (deleted)", prompt)
+        self.assertIn("Suggestion 1: “What does this mean?”\n[P1]\n- is large\n+ is high\nSuggestion 2: “Shorten ¶3.”\n[P4]\n- which is long, \n+ (deleted)", prompt)
         second = reply["proposals"][0]
         self.assertEqual((second["replaces"], second["comments"], second["asked"]), ([first["id"]], [one], "What does this mean?"))
         self.assertEqual((waiting(), {c["change"] for c in self.held().values()}), ([apart["id"], second["id"]], {second["id"]}))
@@ -2053,7 +2130,7 @@ class Comments(Base):
         self.assertEqual([call.stage for call in (first, second)], ["rewrite", "rewrite"])
         self.assertIn("already suggested. The draft does not have them yet:\n[P1]\n- is large\n+ is 3\\%", second.prompt)
         self.assertIn("## C1 · P2", second.prompt)
-        self.assertIn("## C2 · P3", second.prompt)
+        self.assertIn("## C2 · P4", second.prompt)
         self.assertNotIn("Give a number.", second.prompt.split("The comments\n\n")[1])
         second.go.set()
         self.room.worker.join(10)
@@ -2171,9 +2248,9 @@ class Comments(Base):
             far, last, why, size, term, text="Keep it brief.")
         self.assertIn("[P1] ¶1\nThe noise is large. The noise \\cite{a} hides the signal\nin every scan.", prompt)
         table = self.room.table(r.comments.prepare(self.p, [], self.room.drafts, dict(text="?", seen=[self.blocks[0]["key"]]*2))["extra"]["pages"])
-        self.assertIn("(Read-only)\n\\begin{equation}", (table/self.INTRO).read_text())
+        self.assertIn("[P3] TeX of Equation\n\\begin{equation}", (table/self.INTRO).read_text())
         self.assertIn("## C1 · P1\nMarked text:\nnoise\nComment:\nCall it scatter everywhere.", prompt)
-        self.assertIn("## C5 · P4", prompt)
+        self.assertIn("## C5 · P5", prompt)
         self.assertEqual(self.room.data["messages"][-2]["text"], "Keep it brief.")
         self.assertEqual(reply["text"], "**1, 3–5.** Done.")
         self.assertIn("starts with its number in bold" if len(reply["answers"]) > 1 else "without a number", prompt)
@@ -2289,7 +2366,7 @@ class Comments(Base):
         reply, _ = self.ask("**1.** Done.\n```edits\n" + self.edit("C1", 1, "large. The", "large.\n\nThe") + "```", split)
         change = reply["proposals"][0]["id"]
         self.decide(True, change)
-        shown = lambda: [b["key"] for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+        shown = lambda: [b["key"] for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose" and "source" not in b]
         children = shown()[:2]
         self.assertEqual(len(shown()), 5)
         # A change to one of the two halves builds on the split.
@@ -2301,6 +2378,32 @@ class Comments(Base):
         self.undo(change)
         self.assertEqual(shown(), [b["key"] for b in self.blocks])
         self.assertEqual(list(self.drafts()["fitted"]), [change])
+
+    def test_a_comment_can_change_an_equation_and_a_title(self):
+        (self.p/self.RESULTS).write_text("\\chapter{Second}\n\\paragraph{Noise levels.}\nThe noise fell by 5\\%.\n")
+        blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+        equation, title = next(b for b in blocks if "source" in b), next(b for b in blocks if "lead" in b)
+        whole = lambda b, **more: dict(key=b["key"], span=[0, len(b["text"])], text=b["text"], **more)
+        one = self.add("Use p for the momentum.", whole(equation, shown="Equation"))
+        two = self.add("Name the effect.", whole(title), path=self.RESULTS)
+        self.assertEqual("Equation", self.held()[one]["parts"][0]["shown"])
+        change = lambda who, place, old, new: f"[{who} P{place}]\n<<<<<<<\n{old}\n=======\n{new}\n>>>>>>>\n"
+        # A change that opens something without closing it, or adds a line to a title, is not taken.
+        reply, prompt = self.ask("**1.** Done.\n**2.** Done.\n```edits\n" + change("C1", 3, "E=mc^2", "E=\\frac{m c^2") + change("C2", 5, "Noise levels.", "Less\n\nnoise.") + "```", one, two)
+        self.assertFalse(reply.get("proposals"))
+        self.assertIn("[P3] TeX of Equation\n\\begin{equation}", prompt)
+        self.assertIn("[P5] Title of the next paragraph\nNoise levels.", prompt)
+        self.assertIn("Marked text, as it is printed:\nEquation", prompt)
+        reply, _ = self.ask("**1.** Done.\n**2.** Done.\n```edits\n" + change("C1", 3, "E=mc^2", "E^2=p^2c^2+m^2c^4") + change("C2", 5, "Noise levels.", "Less noise.") + "```", one, two)
+        self.assertEqual(2, len(reply["proposals"]))
+        new = equation["text"].replace("E=mc^2", "E^2=p^2c^2+m^2c^4")
+        drafts = self.drafts()
+        self.assertEqual({new, "Less noise."}, {w for fit in drafts["fitted"].values() for w in fit.values()})
+        self.assertIn(new, drafts["drawn"])
+        self.decide(True, *[p["id"] for p in reply["proposals"]])
+        note = self.room.paper("book-copy", dict(base=self.room.data["messages"][-1]["id"], draft=self.room.drafts.version))["text"]
+        self.assertIn(new, note)
+        self.assertIn("[Replacement]\n\\paragraph{Less noise.}", note)
 
     def test_an_answer_settles_a_comment_and_silence_does_not(self):
         one, two, three = [self.add(t, self.part(0, "large")) for t in ("What is this?", "And this?", "Shorter.")]
@@ -2407,7 +2510,7 @@ class Comments(Base):
         self.assertEqual(set(self.held()), {d})
         chapter = self.room.paper("book-drafts", {"draft": reply["proposals"][0]["id"]})["chapters"][0]["blocks"]
         self.assertEqual([(x["number"], bool(x.get("deleted"))) for x in chapter if x["kind"] == "prose"],
-            [("1.1", False), ("1.2", False), ("2", True), ("3", False)])
+            [("1.1", False), ("1.2", False), ("2", True), ("Equation", False), ("3", False)])
         self.restart()
         texts = [r.comments.Text(self.room.project, self.room.drafts).words(x["key"]) for x in chapter if x["kind"] == "prose" and not x.get("deleted")]
         self.assertEqual(texts[:2], ["The noise is large.", "It \\cite{a} covers the signal\nin every scan."])

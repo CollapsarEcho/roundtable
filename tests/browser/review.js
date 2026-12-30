@@ -1,6 +1,6 @@
 // A request changes the text: look at it, accept, undo, hand off, and read the same draft from another chat.
 await openText();
-const paragraphs=[...doc.querySelectorAll(".book-para")], firstPara=paragraphs[0], readerFont=family(firstPara);
+const paragraphs=[...doc.querySelectorAll(".book-para:not(.source)")], firstPara=paragraphs[0], readerFont=family(firstPara);
 leaveChat(); await settled(); talkTo(PARTNER); await settled();
 input.value="Is this readable?";
 await submit();
@@ -174,7 +174,7 @@ await until(()=>longQuote.querySelector("math msub"),"expanded quote lost math")
   check(!viewer.open && doc.offsetWidth,"figure did not close");
 }
 $("book-index").click();
-check(pages.querySelectorAll(".book-list button:not(.book-expand)").length===6 && fits(),"contents");
+check(pages.querySelectorAll(".book-list button:not(.book-expand)").length===4 && fits(),"contents");
 pages.querySelector(".book-list button").click();
 $("book-find").click();
 const query=pages.querySelector(".book-query");

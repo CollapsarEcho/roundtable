@@ -54,7 +54,10 @@ def checked(project, body):
         raise ValueError("Select a shorter piece of text.")
     if body.get("ask") not in (None, *ASKS):
         raise ValueError("Unknown request.")
-    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text")} for p in parts],
+    # Words in an equation or table look different in the source. `shown` holds them as the author saw them.
+    if any(not isinstance(p.get("shown", ""), str) or len(p.get("shown", "")) > TEXT for p in parts):
+        raise ValueError("Select a shorter piece of text.")
+    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text", "shown") if p.get(k)} for p in parts],
                 **({"ask": body["ask"]} if body.get("ask") else {}))
 
 
@@ -257,6 +260,7 @@ def place(text, comment):
 def label(text, keys, path):
     if not keys:
         return path
+    keys = [k for k in keys if "lead" not in text.blocks[k][1]] or keys  # A title only gives the name when it stands alone.
     (ch, b), (end, last) = text.blocks[keys[0]], text.blocks[keys[-1]]
     name = lambda ch, b: b.get("section", ch["title"]) + " · " + manuscript.mark(b)
     return name(ch, b) + ("" if last is b else "–" + manuscript.mark(last) if end is ch else " – " + name(end, last))
@@ -348,7 +352,7 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
             if b["key"] in text.blocks:
                 numbers[b["key"]] = len(numbers) + 1
                 page.append(numbered(text, numbers, b["key"]))
-            elif b["kind"] == "heading":
+            elif b["kind"] == "heading" and not b.get("titled"):
                 page.append("# " + b["title"])
             elif b["kind"] == "tex" and len(b["text"]) <= 1500:
                 page.append("(Read-only)\n" + b["text"])
@@ -373,14 +377,14 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                 note += [AGREED if message.get("agreed") else "The author wants this earlier reply put into the text:", message["feedback"]]
             notes.append("\n".join(note + tried(earlier.get(None))))
             continue
-        quote = "\n\n".join(p["text"] for p in c["parts"])
+        quote = "\n\n".join(p.get("shown") or p["text"] for p in c["parts"])
         # The path and the parts let the author open the comment again from the chat.
         listed.append(dict(id=c["id"], text=c["text"], quote=quote[:600], label=label(text, keys, c["path"]),
                            at=keys[0] if keys else None, path=c["path"], parts=c["parts"],
                            **({"ask": c["ask"]} if c.get("ask") else {})))
         shown = quote if len(quote) <= 1600 else quote[:900] + "\n[…]\n" + quote[-600:]
         note = [f"## C{n} · " + ("P" + str(places[0]) + (f"–P{places[-1]}" if len(places) > 1 else "") if places else c["path"]),
-                "Marked text" + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", ASKS.get(c.get("ask"), c["text"])]
+                "Marked text" + (", as it is printed" if any(p.get("shown") for p in c["parts"]) else "") + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", ASKS.get(c.get("ask"), c["text"])]
         notes.append("\n".join(note + tried(earlier.get(c["id"]))))
     if listed and message and message.get("feedback"):
         notes.insert(0, "The author asked for feedback on these comments before and chose this reply. Change the text along its lines, "
@@ -412,7 +416,7 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                  stamps={ch["path"]: ch["stamp"] for ch in text.chapters},
                  marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
                  labels={k: label(text, [k], "") for k in numbers},
-                 captions=[k for k in numbers if "caption" in text.blocks[k][1]],
+                 alone={k: b for k in numbers if manuscript.alone(b := text.blocks[k][1])},
                  waiting={m["id"]: spots for m, spots in waiting},
                  **({"again": dict(homes={k: old for k, (old, _) in homes.items()}, joined=together(follows))} if homes else {}))
     return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
@@ -421,7 +425,8 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
 
 def numbered(text, numbers, key):
     b = text.blocks[key][1]
-    return f"[P{numbers[key]}] " + (f"Caption of {b['number']}" if "caption" in b else manuscript.mark(b)) + "\n" + text.words(key)
+    return f"[P{numbers[key]}] " + (f"Caption of {b['number']}" if "caption" in b else "Title of the next paragraph" if "lead" in b else
+                                 f"TeX of {b['number']}" if "source" in b else manuscript.mark(b)) + "\n" + text.words(key)
 
 
 def around(text, numbers, keys, neighbours):
@@ -527,7 +532,7 @@ short. Replacements never overlap. When two comments need the same words changed
 [C2+C3 P4]. The author accepts or rejects all replacements of a comment together, so each comment must work on its own. \
 To insert, repeat the neighbouring words. To delete, leave the lower half empty. To delete a paragraph, copy all of it. \
 To split one, put a blank line in the lower half. To move text, delete it in one place and insert it in the other. \
-Headings, read-only parts and layout commands stay as they are."""
+A caption or title stays one paragraph. In the TeX of an equation, table or box the \\begin and \\end stay, and so do its labels. Headings marked with #, read-only parts and layout commands stay as they are."""
 
 
 def said(m):
@@ -635,15 +640,17 @@ def spotted(reading, named, old, who):
     return found[0] if len(found) == 1 else (named, None)
 
 
-def allowed(before, after, caption):
+def allowed(before, after, alone):
+    if alone:
+        return not manuscript.fits(alone, after) and len(after) <= passage.LIMIT and sorted(re.findall(KEPT, before)) == sorted(re.findall(KEPT, after))
     parts = manuscript.fragments(after)
     if re.findall(KEPT, before) != re.findall(KEPT, after):
         return False
     if not after:
-        return not caption and not manuscript.RECORD.match(before) and not re.search(
+        return not manuscript.RECORD.match(before) and not re.search(
             r"\\(?:begingroup\b|(?:par|endgroup|end\{[^{}]*\}|\\)\s*\Z)", before)
     return max(map(len, parts)) <= passage.LIMIT and (
-        len(parts) == len(manuscript.fragments(before)) or not caption and manuscript.safe_fragments(parts))
+        len(parts) == len(manuscript.fragments(before)) or manuscript.safe_fragments(parts))
 
 
 def silent(text, count):
@@ -720,7 +727,7 @@ def revision(reply, reading, cut=False):
         for key in dict.fromkeys(e["key"] for e in mine):
             before = reading["words"][key]
             after[key] = replaced(before, [e for e in mine if e["key"] == key])
-            if after[key] is None or not allowed(before, after[key], key in reading["captions"]):
+            if after[key] is None or not allowed(before, after[key], reading["alone"].get(key)):
                 failed = True
         if failed or not mine:
             outcome.update({n: dict(note=UNFIT) if failed else {} for n in members})
@@ -791,7 +798,7 @@ def decide(project, idents, accept, drafts, post, places=None):
                 record["places"].append(homes[key][0])
             record["book"]["keys"].append(key)
             record["previous"][key] = text.words(key)
-            parts = manuscript.fragments(after)
+            parts = [after] if manuscript.alone(text.blocks[key][1]) else manuscript.fragments(after)
             if len(parts) == 1:
                 record["revisions"][key] = after
                 continue

@@ -53,7 +53,8 @@ function makeComments(reader) {
   }
   // The same rule as in comments.py: its own paragraph first, then the only other one with these words.
   function find(c) {
-    return c.parts.map(({key,span,text}) => {
+    return c.parts.map(part => {
+      const {key,span,text} = part;
       let b = locate(key), at = -1;
       if (b?.kind !== "prose" || b.deleted) b = null;
       if (b) at = nearest(wording(b),text,units(wording(b),span[0]));
@@ -61,8 +62,19 @@ function makeComments(reader) {
         const others = paragraphs.filter(p => p.path === c.path && p !== b && wording(p).includes(text));
         if (others.length === 1) { b = others[0]; at = wording(b).indexOf(text); }
       }
-      return b && {b, words:at < 0 ? null : [at,at+text.length]};
+      return b && {b, part, words:at < 0 ? null : [at,at+text.length]};
     }).filter(Boolean);
+  }
+  // In an equation or table: the words as they are printed, or all of it.
+  function printed(node, {text,shown}) {
+    const range = document.createRange(), walk = document.createTreeWalker(node,NodeFilter.SHOW_TEXT), words = shown || text;
+    range.selectNodeContents(node);
+    for (let n; n = walk.nextNode();) if (n.data.includes(words)) {
+      range.setStart(n,n.data.indexOf(words));
+      range.setEnd(n,n.data.indexOf(words)+words.length);
+      break;
+    }
+    return range;
   }
   // Some of its words are gone from the text. The comment stays, and says so.
   function outdated(c) {
@@ -91,8 +103,8 @@ function makeComments(reader) {
     const drawn = all().filter(c => c.id !== editing?.id);
     if (editing) drawn.push(editing);
     for (const c of drawn) {
-      const ranges = find(c).map(({b,words}) => words && !b.node.classList.contains("show-diff") &&
-        notation.range(b.node,wording(b),words)).filter(Boolean);
+      const ranges = find(c).map(({b,words,part}) => words && !b.node.classList.contains("show-diff") &&
+        (b.source ? printed(b.node,part) : notation.range(b.node,wording(b),words))).filter(Boolean);
       places.set(c.id,ranges);
       if (paints) for (const range of ranges) paints[c === editing ? "comment-open" : "comment"].add(range);
       // Safari does not paint such marks on formulas, so a formula carries its own.
@@ -117,7 +129,7 @@ function makeComments(reader) {
 
   /* ---------- From selected words to a comment ---------- */
 
-  // One part for each paragraph the selection touches. Headings, figures and equations in between are left out.
+  // One part for each paragraph the selection touches. Headings in the contents and figures in between are left out.
   function pick(range) {
     const parts = [];
     let path;
@@ -129,6 +141,14 @@ function makeComments(reader) {
       part.selectNodeContents(b.node);
       if (part.compareBoundaryPoints(Range.START_TO_START,range) < 0) part.setStart(range.startContainer,range.startOffset);
       if (part.compareBoundaryPoints(Range.END_TO_END,range) > 0) part.setEnd(range.endContainer,range.endOffset);
+      if (b.source) { // The page shows something else than its source. Words that stand there once are found, otherwise all of it is meant.
+        const seen = part.toString().replace(/\s+/g," ").trim(), source = wording(b), at = source.indexOf(seen);
+        if (part.collapsed || !seen) continue;
+        const once = b.tag !== "Equation" && at >= 0 && source.indexOf(seen,at+1) < 0, start = [...source.slice(0,once ? at : 0)].length, text = once ? seen : source;
+        parts.push({key:b.key,span:[start,start+[...text].length],text,...(once ? {} : {shown:b.tag === "Equation" ? b.mark : seen.slice(0,4000)})});
+        path = b.path;
+        continue;
+      }
       let found = !part.collapsed && notation.selection(b.node,wording(b),part);
       if (!found) {
         if (!part.toString().trim()) continue;
@@ -170,7 +190,7 @@ function makeComments(reader) {
 
   /* ---------- The comment window ---------- */
 
-  const quoteOf = c => c.parts.map(p => p.text.replace(/\s+/g," ").trim()).join(" ¶ ");
+  const quoteOf = c => c.parts.map(p => (p.shown || p.text).replace(/\s+/g," ").trim()).join(" ¶ ");
   function excerpt(text, limit) {
     const part = notation.excerpt(text,limit);
     return ["“",...notation.parts(part),part.length < text.length ? "…”" : "”"];

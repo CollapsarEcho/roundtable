@@ -1084,8 +1084,8 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .book-line:not(.led):has(> [hidden]) { display: none; }
 /* The title of a \paragraph begins the first line, and the text goes on beside it. A formula does not make
    its line taller, or the second line of the text would give way to it. */
-.led { margin-top: 1.15em; }
-.led > .run-in.run-in { float: left; margin: 0 .75em 0 0; padding: 0 0 0 var(--text-inset); font-size: 1em; line-height: inherit; }
+.led:has(> .run-in) { margin-top: 1.15em; }
+.led > .run-in.run-in { float: left; margin: 0 calc(.75em - var(--text-inset)) 0 0; padding: 0; font-size: 1em; line-height: inherit; }
 #book-pages .led > .run-in .tex-preview { display: inline-block; height: 1em; line-height: 1; overflow: visible; vertical-align: baseline; }
 .led:has(> .book-para[hidden]) { display: flow-root; }
 .led:has(> .book-para[hidden]) > .book-number { display: none; }
@@ -1100,12 +1100,22 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 @media (hover: hover) { .book-number:hover { color: var(--user); } .book-number:hover::before { content: attr(data-number) " · Edit"; } }
 .editing > .book-number, .unsaved > .book-number { color: var(--user); font-weight: 650; }
 .unsaved > .book-number::before { content: attr(data-number) " · Unsaved"; }
-.editing > .book-para { position: absolute; visibility: hidden; width: 100%; } /* Still there to be measured. */
+.editing > :is(.book-para, .titled) { position: absolute; visibility: hidden; width: 100%; } /* Still there to be measured. */
 textarea.by-hand {
   display: block; width: 100%; min-height: 0; margin: 0; padding: 0 var(--text-inset); border: 0; border-radius: 3px; outline: 0; resize: none; overflow: hidden; field-sizing: content;
   background: color-mix(in srgb, var(--user) 7%, var(--paper)); box-shadow: 0 0 0 1px var(--user-mark); color: var(--ink); caret-color: var(--user); font: inherit; line-height: inherit;
 }
 @media (hover: none) and (pointer: coarse) { textarea.by-hand { font-size: max(16px, 1em); } } /* Smaller text would make Safari zoom in. */
+textarea.by-hand.title { font-weight: 700; margin-bottom: 1px; }
+textarea.by-hand.tex { font: .82em/1.6 var(--mono); white-space: pre-wrap; tab-size: 2; }
+/* An equation, a table or a box: drawn as in print, edited as its source. */
+.book-para.source { padding: 0; cursor: auto; }
+.titled:not(.run-in) > .book-para { margin-inline: calc(-1*var(--text-inset)); } /* It begins where the text begins. */
+.book-line > .source > :is(.book-equation, .book-source) { margin-top: 0; }
+.book-line > .source > .book-float { margin: .3em 0 1.4em; }
+.book-float .book-line:has(> .source) { margin-inline: calc(-1*var(--text-inset)); }
+.book-float .source { padding-inline: var(--text-inset); }
+.source-diff { margin: .4em var(--text-inset) .9em; padding: .7em .9em; border-radius: var(--r-m); background: var(--rail); font: .8em/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Cancel and Save stand at the right of the number. In a long paragraph the line stays below the top bar, or at the top
    of what the keyboard leaves on screen. */
 .book-view { --hand: 38px; }
@@ -1150,6 +1160,8 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .book-float .book-number { padding-right: 12px; margin-bottom: -1px; }
 .book-float .book-number::before { font: 600 1rem/1.2 var(--manuscript); font-size: inherit; }
 .book-float .book-number:not(:has(+ .fixed)) { color: var(--ink); }
+.book-float .book-number:has(+ .source)::before { font-size: var(--xs); font-weight: inherit; } /* Not a number as in print. */
+.book-float .book-number:has(+ .source:not(.fixed)):not(:hover) { color: var(--soft); }
 .book-float > figcaption:not(.book-line) { padding-inline: var(--text-inset); }
 .book-float small { font-size: inherit; color: var(--soft); }
 .book-image { display: block; width: 100%; margin-inline: auto; padding: 0; border: 0; border-radius: var(--r-s); background: #fff; cursor: zoom-in; }

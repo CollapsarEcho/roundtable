@@ -21,6 +21,7 @@ SKIP = {"archive", "backup", "build", "data", "executions", "node_modules", "sna
 HEADING = re.compile(r"\\(chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?"
                      r"\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})+)\}(?:\\label\{[^}]*\})?$")
 LEVELS = ("chapter", "section", "subsection", "subsubsection", "paragraph")
+EQUATIONS = {"equation", "align", "gather", "multline", "subequations", "eqnarray", "displaymath", "math"}
 SETUP = re.compile(r"\\(?:label|markright|markboth|begingroup|endgroup|clubpenalty|widowpenalty|brokenpenalty|addvspace|noindent$|"
                    r"raggedbottom|small$|clearpage|newpage|FloatBarrier|setlength|renewcommand|addcontentsline)\b")
 CHANGED = "The chapter changed. Reopen the reader and check the text before continuing."
@@ -71,9 +72,78 @@ def captions(plain, start, end):
     return found
 
 
+def grids(plain, start, end):
+    """Where the cells of the tables in a float are. A table inside another one belongs to it."""
+    found, depth, first = [], 0, 0
+    for m in re.compile(r"\\(begin|end)\{tabular[*xy]?\}").finditer(plain, start, end):
+        if m[1] == "begin":
+            first = first if depth else m.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if not depth:
+                found.append((first, m.end()))
+    return found
+
+
 def mark(b):
-    """How a paragraph is called. A caption goes by the name of its figure or table."""
-    return b["number"] if "caption" in b else "¶" + b["number"]
+    """How a paragraph is called. A caption goes by the name of its figure or table, a title by its own words."""
+    return b["number"] if alone(b) else "¶" + b["number"]
+
+
+def alone(b):
+    """The words of a caption or title, or the source of an equation, table or box. They stay inside their command, so they
+    cannot be joined, split or deleted."""
+    return "caption" in b or "lead" in b or "source" in b
+
+
+def fits(b, text):
+    """Whether the new words of such a place still fit their command. Returns what is wrong, or None."""
+    if "lead" in b:
+        return None if fits_title(text) else "A title stays in one line. Check { }, $ and %."
+    if "caption" in b:
+        return None if text.strip() and len(fragments(text.strip())) == 1 else "A caption stays one paragraph."
+    if "source" in b:
+        return None if fits_source(b["text"], text) else "Keep the first and last command and check { }, \\begin and \\end."
+    return None
+
+
+def fits_source(before, after):
+    """The same environment as before, with everything closed that is opened in it."""
+    bare = lambda text: "\n".join(map(code, text.strip().split("\n")))
+    old, new = bare(before), bare(after)
+    ends = lambda text: re.match(r"\\begin\{[^}]*\}|\\\[|\\IfFileExists\b|", text)[0]
+    start = ends(old)
+    stop = {r"\[": r"\]", r"\IfFileExists": "}"}.get(start, start.replace("begin", "end"))
+    if not (new.startswith(start) and new.endswith(stop)) or len(fragments(after.strip())) > len(fragments(before.strip())):
+        return False
+    depth, dollars, opened = 0, 0, []
+    for m in re.finditer(r"\\(begin|end)\{([^{}]*)\}|\\.|[{}$]", new, re.S):
+        if m[1] == "begin":
+            opened.append(m[2])
+        elif m[1] == "end":
+            if not opened or opened.pop() != m[2]:
+                return False
+            if not opened and start.startswith(r"\begin") and m.end() != len(new):
+                return False  # Something new behind it.
+        else:
+            depth += {"{": 1, "}": -1}.get(m[0], 0)
+            dollars += m[0] == "$"
+            if depth < 0:
+                return False
+    return not depth and not opened and not dollars % 2
+
+
+def environment(text):
+    """The kind of a source block, as in chapter(). None for any other text."""
+    m = re.match(r"\s*(?:\\begin\{([^}]+)\}|(\\\[)|(\\IfFileExists)\b)", text)
+    return m and (m[1] or ("equation" if m[2] else "TeX"))
+
+
+def fits_title(text):
+    """A title stays on the one line of its command."""
+    found = HEADING.fullmatch(code(r"\paragraph{" + text + "}"))
+    return "\n" not in text and bool(text.strip()) and bool(found) and found[2] == text and safe_fragments([text])
 
 
 def is_file(project, path):
@@ -319,8 +389,27 @@ def paper_prefix(project, path):
     return "" if not n else "S" if is_supplement(path) and not any(map(is_supplement, files[:n])) else chr(64+n)
 
 
-def chapter(project, path, refs=None):
+def listing(project):
+    """How deep the printed contents go, and whether there are any. A heading below that is part of the text."""
+    source = "\n".join(preambles(project))
+    for main in mains(project)[:1]:
+        text = "\n".join(map(code, passage.read_text(project, main).splitlines()))
+        printed = r"\tableofcontents" in text
+        name = re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", text)
+        try:
+            source = passage.read_text(project, posixpath.join(posixpath.dirname(main), name[1] + ".cls")) + "\n" + source if name else source
+        except ValueError:
+            pass  # A class that comes with TeX.
+        if depth := re.findall(r"\\setcounter\s*\{tocdepth\}\s*\{(-?\d+)\}", source):
+            return max(0, int(depth[-1])), printed
+        book = any(re.search(r"(?m)^[ \t]*\\chapter\b", passage.read_text(project, path)) for path in contents(project))
+        return (2 if book else 3), printed
+    return 3, False
+
+
+def chapter(project, path, refs=None, listed=None):
     raw = passage.read_text(project, path)
+    depth, printed = listed or listing(project)
     refs = crossrefs(project) if refs is None else refs
     # The same text with its comments blanked out, so that positions stay the same.
     plain_raw = re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", lambda m: m[1] + " " * (len(m[0]) - len(m[1])), raw)
@@ -354,7 +443,7 @@ def chapter(project, path, refs=None):
             fields.update(first=ordinal, last=ordinal, number=str(ordinal), end_line=b)
             if paper:
                 fields.update(number=prefix + str(ordinal), prefix=prefix, section=section or title)
-        if kind == "prose" and blocks and blocks[-1]["kind"] == "prose" and "caption" not in blocks[-1]:
+        if kind == "prose" and blocks and blocks[-1]["kind"] == "prose" and not alone(blocks[-1]):
             prev = blocks[-1]
             end_line = prev["end_line"]
             gap = "\n".join(lines[end_line:a])
@@ -362,19 +451,34 @@ def chapter(project, path, refs=None):
             if (a > end_line and not gap.strip() and not PAR_END.search(prev["text"])
                     and not RECORD.match(prev["text"]) and not RECORD.match(text)):
                 fields["gap"] = "\n" + gap + "\n"
-        blocks.append(dict(key=key, kind=kind, text=text, line=a+1, **fields))
         name = kind == "tex" and re.search("figure|table", fields["title"])
+        if kind == "tex" and not name and len(text) <= passage.LIMIT and not re.match(r"\s*\\(?!IfFileExists\b|begin\b|\[)", text):
+            env = fields.pop("title")
+            math = env.rstrip("*") in EQUATIONS
+            tag = "Equation" if math else "Figure" if env == "TeX" else "Table" if env.startswith("tabular") else "Box"
+            numbers = [refs[k] for k in re.findall(r"\\label\s*\{([^{}]+)\}", "\n".join(map(code, text.split("\n")))) if k in refs]
+            fields.update(source=env, tag=tag, number=" ".join([tag, *numbers[:1]]), end_line=b, **({"section": section or title} if paper else {}))
+            if len(set(numbers)) > 1 and math and not numbers[-1].startswith(numbers[0]):
+                fields["number"] = f"Equation {numbers[0]}–{numbers[-1]}"
+            kind = "prose"
+        blocks.append(dict(key=key, kind=kind, text=text, line=a+1, **fields))
         if name:
             add_captions(key, name[0].capitalize(), starts[a], starts[b])
 
     def add_captions(owner, name, start, end):
         """A caption is a paragraph of its own. It cannot be joined, split or deleted, and does not count."""
         found = captions(plain_raw, start, end)
-        for n, (at, a, b) in enumerate(found):
+        cells = grids(plain_raw, start, end)
+        for a, b, n, at in sorted([(a, b, n, at) for n, (at, a, b) in enumerate(found)] + [(a, b, n, None) for n, (a, b) in enumerate(cells)]):
             text = raw[a:b]
-            if text != plain_raw[a:b]:
+            grid = at is None
+            if grid and len(text) > passage.LIMIT:
+                continue
+            if grid:
+                at = start
+            elif text != plain_raw[a:b]:
                 continue  # A comment inside belongs to the source only.
-            following = found[n+1][0] if n+1 < len(found) else end
+            following = end if grid or n+1 >= len(found) else found[n+1][0]
             labels = re.findall(r"\\label\s*\{([^{}]+)\}", plain_raw[at:following] + plain_raw[start:end])
             number = next((refs[k] for k in labels if k in refs), "")
             line = raw.count("\n", 0, a)
@@ -383,9 +487,25 @@ def chapter(project, path, refs=None):
             if key in used:
                 key += "-" + str(line)
             used.add(key)
-            blocks.append(dict(key=key, kind="prose", caption=n, float=owner, text=text, line=line+1, end_line=last+1,
-                               number=(name + " " + number).strip(), around=[raw[starts[line]:a], raw[b:starts[last+1]-1]],
+            kind = dict(source=re.match(r"\\begin\{([^}]+)", text)[1], cells=n, tag="Cells") if grid else dict(caption=n)
+            blocks.append(dict(key=key, kind="prose", float=owner, text=text, line=line+1, end_line=last+1, **kind,
+                               number=(name + " " + number).strip() + (" cells" if grid else ""), around=[raw[starts[line]:a], raw[b:starts[last+1]-1]],
                                **({"section": section or title} if paper else {})))
+
+    def add_lead(i, heading):
+        """A title that the printed contents leave out belongs to the text, so its words can be changed like any others."""
+        line, text = lines[i], heading[2]
+        a = line.index(heading[0]) + heading.start(2)
+        base = key = digest(path + "\0" + text)
+        n = 1
+        while key in used:
+            n += 1
+            key = f"{base}-title{n}"
+        used.add(key)
+        name = plain(re.sub(r"(?<!\\)[_^]", "", text)).rstrip(".")
+        blocks[-1]["titled"] = True  # The contents of the reader leave it out as well.
+        blocks.append(dict(key=key, kind="prose", lead=True, text=text, line=i+1, end_line=i+1, number=name if len(name) <= 48 else name[:47].rstrip() + "…",
+                           around=[line[:a], line[a+len(text):]], **({"section": section or title} if paper else {})))
 
     def flush(i):
         nonlocal start
@@ -441,6 +561,10 @@ def chapter(project, path, refs=None):
                 if level == 0:
                     title = heading[2]
                 add("heading", i, i+1, level=level, title=heading[2])
+                rank = LEVELS.index(heading[1])
+                entered = next((code(l) for l in lines[i+1:] if code(l)), "").startswith(r"\addcontentsline")
+                if rank > depth or rank and printed and s.startswith("\\" + heading[1] + "*") and not entered:
+                    add_lead(i, heading)
             elif opening or s.startswith(r"\["):
                 env = opening[1] if opening else "equation"
                 if env in ("samepage", "document", "otherlanguage"):
@@ -469,9 +593,9 @@ def plain(title):
 def load(project):
     chapters = []
     size = 0
-    refs = crossrefs(project)
+    refs, listed = crossrefs(project), listing(project)
     for path in contents(project):
-        ch = chapter(project, path, refs)
+        ch = chapter(project, path, refs, listed)
         size += sum(len(b.get("text", "")) for b in ch["blocks"])
         if size > 3_000_000 or len(chapters) >= 80:
             raise ValueError("This manuscript is too large to open.")
@@ -494,7 +618,7 @@ def number_paragraphs(blocks):
     """Source numbers stay stable. Fragments of the same range get a local suffix."""
     groups = {}
     for b in blocks:
-        if b["kind"] == "prose" and "caption" not in b:
+        if b["kind"] == "prose" and not alone(b):
             groups.setdefault((b["first"], b["last"]), []).append(b)
     for (first, last), group in groups.items():
         number = group[0].get("prefix", "") + (str(first) if first == last else f"{first}–{last}")
@@ -669,7 +793,7 @@ def reviewable(project, drafts):
 
 def scope(ch, key):
     """Resolve a clicked heading to all its prose, excluding subtrees outside it."""
-    paragraphs = [b for b in ch["blocks"] if b["kind"] == "prose" and not b.get("deleted")]
+    paragraphs = [b for b in ch["blocks"] if b["kind"] == "prose" and not b.get("deleted") and (b["key"] == key or not ("lead" in b or "source" in b))]
     if isinstance(key, str) and key.startswith("range:"):
         ids = [b["key"] for b in paragraphs]
         ends = key.split(":")[1:]
@@ -685,7 +809,7 @@ def scope(ch, key):
             break
         if b["key"] == key:
             target = b
-        if target and b["kind"] == "prose" and not b.get("deleted"):
+        if target and b["kind"] == "prose" and not b.get("deleted") and (b is target or not ("lead" in b or "source" in b)):
             selected.append(b)
             if target["kind"] == "prose":
                 break
@@ -950,7 +1074,7 @@ def applied(book, paragraphs, saved, values, seed):
         group = paragraphs[i:j]
         for b in group:
             before[b["key"]] = wording_now(b, saved)
-        parts = fragments(values[i])
+        parts = [values[i]] if len(group) == 1 and alone(group[0]) else fragments(values[i])
         if len(group) == len(parts) == 1:
             changes[group[0]["key"]] = values[i]
             continue
@@ -1007,10 +1131,10 @@ def edit_paragraph(project, body, drafts):
     b, now = paragraphs[first], wording_now(paragraphs[first], saved)
     if book["keys"] != [key] or body.get("was") != now:
         raise ValueError("This paragraph changed in the meantime. Compare the two before you save.")
-    new = rewrap(now, text.replace("\r\n", "\n"))
-    if "caption" in b and len(fragments(new.strip())) + (not new.strip()) > 1:
-        raise ValueError("A caption stays one paragraph.")
-    if new.strip() and safe_fragments([now]) and not safe_fragments(fragments(new.strip())):
+    new = text.replace("\r\n", "\n") if "source" in b else rewrap(now, text.replace("\r\n", "\n"))
+    if wrong := fits(b, new):
+        raise ValueError(wrong)
+    if "source" not in b and new.strip() and safe_fragments([now]) and not safe_fragments(fragments(new.strip())):
         raise ValueError("Check { }, $ and commands such as \\begin or \\section.")
     before, changes = applied(book, [b], saved, [new if new.strip() else ""], uuid.uuid4().hex)
     return dict(book=book, writing="decision", hand=True, previous=before, revisions=changes, text=book["label"] + " · Edited by hand")
@@ -1074,11 +1198,11 @@ def handoff(project, messages, base, drafts):
                 continue
             # Siblings from a split (even after other joins) must replace their
             # shared source only once. Adjacent independent edits stay separate.
-            if ranges and "caption" not in b and ranges[-1][0] <= b["line"] <= ranges[-1][1]:
+            if ranges and not alone(b) and ranges[-1][0] <= b["line"] <= ranges[-1][1]:
                 ranges[-1][1] = max(ranges[-1][1], b["end_line"])
                 ranges[-1][2].append(m["revisions"][k])
             else:
-                before, after = b.get("around", ("", ""))  # A caption shares its lines with the command around it.
+                before, after = b.get("around", ("", ""))  # The words of a caption or title share their lines with the command around them.
                 ranges.append([b["line"], b["end_line"], [before + m["revisions"][k] + after]])
         if ranges:
             raw = passage.read_text(project, ch["path"])

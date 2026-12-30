@@ -67,3 +67,30 @@ boxFor("manuscript").click(); click($("journal-actions"),"Open");
 await until(()=>book.active() && !modal.open && doc.querySelector(".book-para"),"paper did not open");
 atRest();
 await checkEditing(paraList);
+
+{ // Everything that the printed contents leave out can be changed: a title with its text, an equation and the cells of a table.
+  const own=$("book-pages"), fields=()=>[...own.querySelectorAll("textarea.by-hand")], put=(f,text)=>{ f.value=text; f.dispatchEvent(new Event("input")); }, save=()=>click(own.querySelector(".hand-acts"),"Save");
+  const led=()=>own.querySelector(".run-in").closest(".book-line"), text=()=>led().querySelector(":scope > .book-para");
+  const formula=()=>[...own.querySelectorAll(".source")].find(n=>n.querySelector(".book-equation")), cells=()=>own.querySelector(".book-float .source"), open=n=>n.closest(".book-line").querySelector(":scope > .book-number").click();
+  const done=async(what,ok)=>{ save(); await until(()=>!fields().length && ok(),what+" not saved "+$("toast").textContent); };
+  led().scrollIntoView({block:"center"}); await tick();
+  open(text()); check(fields().map(f=>f.value).join("|")==="Fit of $x_2$.|The text goes on beside its title." && fields()[0].matches(".title"),"title and text "+fields().map(f=>f.value));
+  check(fields()[0].getBoundingClientRect().bottom<=fields()[1].getBoundingClientRect().top+1 && !led().querySelector(".run-in").checkVisibility({visibilityProperty:true}),"the fields overlap, or the old title shows");
+  put(fields()[0]," "); check(own.querySelector(".hand-acts").lastElementChild.disabled,"a title can be emptied");
+  put(fields()[0],"Bias of $x_2$."); put(fields()[1],"The text goes on."); await book.sync(true);
+  check(fields().map(f=>f.value).join("|")==="Bias of $x_2$.|The text goes on.","reloading lost the title");
+  await done("title and text",()=>led().querySelector(".run-in").textContent.startsWith("Bias of") && text().textContent==="The text goes on.");
+  led().querySelector(".run-in .book-para").click(); await tick(); if(fields().length) click(own.querySelector(".hand-acts"),"Cancel");
+  open(formula()); check(fields().length===1 && fields()[0].value==="\\begin{equation}\na=b\n\\end{equation}","source of the equation");
+  put(fields()[0],"\\begin{equation}\na=b"); save(); await until(()=>$("toast").textContent.startsWith("Keep the first"),"a broken equation was accepted"); check(fields().length===1,"its words are gone");
+  put(fields()[0],"\\begin{equation}\na=\\frac{c}{d}\n\\end{equation}"); await done("the equation",()=>formula().querySelector("mfrac"));
+  $("book-menu").click(); await until(()=>pages.querySelector(".draft-head"),"no drafts"); [...pages.querySelectorAll(".draft-head")].find(h=>h.textContent.includes("Equation")).click(); await settled(); // Drawn, with its source below.
+  check(formula()?.querySelector("mfrac") && formula().querySelector(".source-diff ins")?.textContent.includes("frac") && !/false|undefined/.test($("book-actions").textContent),"the changed equation "+$("book-actions").textContent); click($("book-actions"),"Done"); await settled(); check(!formula().querySelector(".source-diff"),"the comparison stays");
+  open(cells()); check(fields()[0].value.startsWith("\\begin{tabular}{lr}"),"source of the table"); put(fields()[0],fields()[0].value.replace("27","31")); await done("the table",()=>cells().querySelector("table")?.textContent.includes("31"));
+  // A comment on what is printed there reaches the source.
+  const words=(node,word)=>{ const walk=document.createTreeWalker(node,NodeFilter.SHOW_TEXT), range=document.createRange(); for(let n; n=walk.nextNode();) if(n.data.includes(word)){ range.setStart(n,n.data.indexOf(word)); range.setEnd(n,n.data.indexOf(word)+word.length); return range; } };
+  const one=book.comments.pick(words(cells(),"Raw")).parts, all=book.comments.pick(words(formula(),"c")).parts, title=book.comments.pick(words(led().querySelector(".run-in"),"Bias")).parts;
+  check(one.length===1 && one[0].text==="Raw" && !one[0].shown,"words in a table "+JSON.stringify(one)); check(all.length===1 && all[0].shown==="Equation" && all[0].text.includes("\\frac"),"an equation "+JSON.stringify(all));
+  check(title.length===1 && title[0].text==="Bias","words in a title "+JSON.stringify(title));
+  $("book-index").click(); await until(()=>pages.querySelector(".book-list"),"no contents"); check(![...pages.querySelectorAll(".book-list button")].some(b=>b.textContent.includes("Bias")) && [...pages.querySelectorAll(".book-list button")].some(b=>b.textContent.includes("Data")),"the contents go deeper than in print");
+}

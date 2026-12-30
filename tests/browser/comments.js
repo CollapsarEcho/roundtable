@@ -320,7 +320,7 @@ const checkComments=async paras=>{
   typed.value=""; box("supplement").click(); box("manuscript").click(); open().click();
   await until(()=>book.active() && !modal.open,"paper did not open");
   const paras=()=>[...doc.querySelectorAll(".book-para")], text=doc.textContent;
-  check(paras().length===18 && !/Hidden|author/.test(text) && text.includes("Extra detail"),"paper content "+paras().length);
+  check(paras().length===23 && !/Hidden|author/.test(text) && text.includes("Extra detail"),"paper content "+paras().length);
   const own=paras()[0], wide=document.createRange(); wide.selectNodeContents(own);
   await until(()=>!own.textContent.includes("$"),"unit not drawn");
   check(own.querySelector("strong").textContent.startsWith("Aim.") && !/lead|speed/.test(own.textContent),"own commands "+own.textContent);
@@ -337,12 +337,12 @@ const checkComments=async paras=>{
   $("journal-close").click();
   // Reopening goes straight to the paper. Drafts can change it.
   leaveReader(); await start();
-  await until(()=>book.active() && paras().length===18,"choice not remembered");
+  await until(()=>book.active() && paras().length===23,"choice not remembered");
   check(!modal.open,"asked again");
   $("book-menu").click(); click(pages,"Change manuscript");
   await until(()=>$("journal-title").textContent==="Choose manuscript" && box("supplement").checked,"change manuscript");
   box("supplement").click(); open().click();
-  await until(()=>!modal.open && paras().length===17,"single paper");
+  await until(()=>!modal.open && paras().length===22,"single paper");
   $("book-index").click();
   const rows=[...pages.querySelectorAll(".book-list button")].map(b=>b.textContent);
   check(rows.join("|")==="Abstract|Purpose|Introduction|Methods|Data" && fits(),"sections first "+rows.join("|"));
@@ -352,7 +352,7 @@ const checkComments=async paras=>{
   room.messages.push({id:"stand-in",who:"gpt",status:"ok",stage:"answer",text:"Shorten the opening.",ts:1}); setQuote("stand-in",true);
   book.close(); check(quotes.size===1 && !attachedQuote() && $("reply-preview").hidden && !$("who").hidden,"feedback without the text "+[quotes.size,!!attachedQuote(),$("reply-preview").hidden,$("who").hidden,book.active(),room.busy,input.value]);
   // Leaving keeps the comments for the next time.
-  await start(); await until(()=>book.active() && paras().length===17,"paper not reopened");
+  await start(); await until(()=>book.active() && paras().length===22,"paper not reopened");
   check(using()==="stand-in" && !$("reply-preview").hidden && $("book-notes").classList.contains("off") && room.comments.length===1,"feedback did not come back with the text");
   setQuote(null); room.messages.pop(); check(book.about()==="comments" && !$("book-notes").classList.contains("off"),"comments did not come back with the text");
   check(room.comments.length===1 && $("book-notes").textContent==="1 comment","comments lost when leaving "+$("book-notes").textContent);

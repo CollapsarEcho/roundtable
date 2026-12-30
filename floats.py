@@ -386,21 +386,35 @@ class Reader:
                 "parts": self.read(text[start:closing(text, env, start)[0]], True)}
 
 
+def drawn(reader, env, text):
+    """How the page shows this source. The browser draws equations itself, but not their numbers."""
+    try:
+        block = dict(title=env, text=text)
+        if re.fullmatch(r"(?:equation|align|gather|subequations)\*?", env):
+            return dict(labels=reader.labels(block))
+        return dict(view=reader.show(block))
+    except (ValueError, AttributeError, IndexError, RecursionError):
+        return {}  # The reader shows the source.
+
+
 def attach(project, chapters):
-    """Add what to show to every figure, table and box. The browser draws equations from their source."""
+    """Add what to show to every figure, table and box, and to every equation the numbers of its lines."""
     reader = Reader(project)
     for ch in chapters:
         for block in ch["blocks"]:
-            if block["kind"] == "tex" and not re.match(r"\s*\\(?:newcommand|providecommand)\b", block["text"]):
-                try:
-                    if re.fullmatch(r"(?:equation|align|gather|subequations)\*?", block["title"]):
-                        block["labels"] = reader.labels(block)
-                    else:
-                        block["view"] = reader.show(block)
-                except (ValueError, AttributeError, IndexError, RecursionError):
-                    pass  # The reader shows the source.
+            if block["kind"] == "tex" and not re.match(r"\s*\\(?:newcommand|providecommand)\b", block["text"]) or "source" in block:
+                block.update(drawn(reader, block.get("source") or block["title"], block["text"]))
     FILES[str(project)] = reader.files
     return chapters
+
+
+def redraw(project, sources):
+    """The same for sources that the author or a model changed, by their text."""
+    reader = Reader(project) if sources else None
+    result = {text: drawn(reader, env, text) for env, text in sources}
+    if sources:
+        FILES.setdefault(str(project), {}).update(reader.files)
+    return result
 
 
 def content(project, path):
