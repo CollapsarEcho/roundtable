@@ -27,6 +27,7 @@ import queue
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import ssl
@@ -166,6 +167,12 @@ class Claude(LocalAgent):
             for block in (event.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     turn.step(self.describe(block.get("name", ""), block.get("input") or {}))
+                    self.check(block, turn)
+        elif kind == "user":
+            content = (event.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
+                    turn.failed(block.get("tool_use_id"))
         elif kind == "result":
             text = event.get("result") or ""
             if event.get("is_error") or event.get("subtype") not in (None, "success"):
@@ -175,7 +182,26 @@ class Claude(LocalAgent):
                 turn.error = None
                 turn.final = "\n\n".join([*(event.get("earlier_results") or []), text]).strip()
             for denial in event.get("permission_denials") or []:
+                turn.failed(denial.get("tool_use_id"))
                 turn.step("Blocked: " + self.describe(denial.get("tool_name", ""), denial.get("tool_input") or {}))
+
+    @staticmethod
+    def check(block, turn):
+        name, data = block.get("name"), block.get("input") or {}
+        if name == "Read" and data.get("file_path"):
+            first, count = data.get("offset") or 1, data.get("limit")
+            lines = ""
+            if type(first) is int and first > 0:
+                if type(count) is int and count > 0:
+                    lines = "%s-%s" % (first, first + count - 1)
+                elif data.get("offset"):
+                    lines = "from %s" % first
+            turn.check(block.get("id"), "Opened", str(data["file_path"]), lines)
+        elif name in ("Grep", "Glob"):
+            turn.check(block.get("id"), "Searched text" if name == "Grep" else "Looked for files", data.get("path") or "")
+        else:
+            action = {"WebSearch": "Searched the web", "Skill": "Used a skill"}.get(name, "Used a tool")
+            turn.check(block.get("id"), action)
 
     def options(self):
         return {"models": [{"id": key, "name": name, "efforts": EFFORTS} for key, name in CLAUDE_MODELS],
@@ -292,6 +318,7 @@ class Codex(LocalAgent):
         elif kind in ("item.started", "item.completed"):
             item = event.get("item") or {}
             what, done = item.get("type"), kind == "item.completed"
+            failed = item.get("error") or item.get("status") in ("failed", "cancelled", "declined")
             if what == "agent_message" and done:
                 if turn.final:
                     turn.step("Note: " + one_line(turn.final))
@@ -301,15 +328,26 @@ class Codex(LocalAgent):
                 turn.step(COMPACTING)
             elif what == "command_execution" and not done:
                 turn.step("Run " + one_line(item.get("command", "")))
-            elif what == "command_execution" and item.get("exit_code") not in (0, None):
-                turn.step("Exit code %s: %s" % (item["exit_code"], one_line(item.get("command", ""), 100)))
+            elif what == "command_execution":
+                problem = "failed" if failed else ""
+                if type(item.get("exit_code")) is int and item["exit_code"] != 0:
+                    turn.step("Exit code %s: %s" % (item["exit_code"], one_line(item.get("command", ""), 100)))
+                    problem = "exit code %s" % item["exit_code"]
+                turn.check(item.get("id"), *command_check(item.get("command", "")), problem=problem)
             elif what == "file_change" and done:
                 for change in item.get("changes") or []:
                     turn.step("Edit " + one_line(change.get("path", "")))
             elif what == "web_search" and done:
                 turn.step("Search web " + one_line(item.get("query", "")))
-            elif what == "mcp_tool_call" and not done:
-                turn.step("Tool %s/%s" % (item.get("server", ""), item.get("tool", "")))
+                turn.check(item.get("id"), "Searched the web", problem="failed" if failed else "")
+            elif what == "mcp_tool_call":
+                if not done:
+                    turn.step("Tool %s/%s" % (item.get("server", ""), item.get("tool", "")))
+                else:
+                    result = item.get("result")
+                    if isinstance(result, dict):
+                        failed = failed or result.get("isError") or result.get("is_error")
+                    turn.check(item.get("id"), "Used an MCP tool", problem="failed" if failed else "")
         elif kind == "turn.completed":
             turn.error = None
         elif kind == "turn.failed":
@@ -508,6 +546,8 @@ class Turn:
         self.on_live = on_live
         self.session = None
         self.reading = None  # The manuscript on the table, if the author has it open.
+        self.table = None
+        self.check_source = None  # A specific earlier answer, even outside the resumed session's cursor.
         self.choice = dict(choice)
         self.model = choice.get("model") or defaults["model"]
         self.effort = choice.get("effort") or ("" if choice.get("model") else defaults["effort"])
@@ -515,6 +555,14 @@ class Turn:
         self.final = ""
         self.error = None
         self.steps = []
+        self.checks = {}  # What the other assistant is told: kind, what, lines and what went wrong.
+
+    def check(self, key, kind, what="", lines="", *, problem=""):
+        self.checks[key if key is not None else object()] = [kind, what, lines, problem]
+
+    def failed(self, key, why="failed"):
+        if key in self.checks:
+            self.checks[key][3] = why
 
     def set_text(self, text):
         self.text = text
@@ -528,6 +576,102 @@ class Turn:
         if line and (not self.steps or self.steps[-1] != line):
             self.steps.append(line)
             self.on_live({"step": line})
+
+
+def command_check(command):
+    """Recognize simple file operands. Never include a shell line, program text or search expression."""
+    generic = ("Ran a command",)
+    if not isinstance(command, str) or len(command) > 8192:
+        return generic
+    try:
+        args = shlex.split(command)
+        if len(args) == 3 and Path(args[0]).name in ("sh", "bash", "zsh", "dash") and args[1] in ("-c", "-lc"):
+            command = args[2]
+            args = shlex.split(command)
+    except ValueError:
+        return generic
+    if not args or any(c in command for c in "\n\r;&|\x60$<>"):
+        return generic
+    tool, operands = Path(args[0]).name, args[1:]
+    if tool == "sed" and len(operands) == 3 and operands[0] == "-n":
+        span = re.fullmatch(r"(\d{1,8})(?:,(\d{1,8}))?p", operands[1])
+        if span:
+            return "Opened", operands[2], "-".join(s for s in span.groups() if s)
+    if tool in ("cat", "head", "tail", "less", "nl") and operands:
+        if all(re.fullmatch(r"-[a-zA-Z0-9]+|--|\d+", x) for x in operands[:-1]):
+            return "Opened", operands[-1]
+    if tool in ("rg", "grep"):
+        # The pattern can itself be a file name or contain a quote from the manuscript.
+        while operands and re.fullmatch(r"-[inHFwlsv]+", operands[0]):
+            operands.pop(0)
+        if len(operands) == 2 and not operands[0].startswith("-"):
+            return "Searched text", operands[1]
+        return ("Searched text",)
+    return generic
+
+
+def check_path(raw, project, table):
+    """Only share ordinary document paths relative to this project or this working draft."""
+    if not project or not isinstance(raw, str) or not raw or len(raw) > 240:
+        return ""
+    path, prefix = Path(raw), ""
+    if path.is_absolute():
+        if table and path.is_relative_to(table):
+            path, prefix = path.relative_to(table), "working draft/"
+        elif path.is_relative_to(project):
+            path = path.relative_to(project)
+        else:
+            return ""
+    if any(not re.fullmatch(r"[\w][\w .()-]*", part) for part in path.parts):
+        return ""
+    if re.search(r"secret|password|credential|token|api[-_ ]?key|private[-_ ]?key|access[-_ ]?code|[a-z0-9_-]{40}", str(path), re.I):
+        return ""
+    if path.suffix.lower() not in {".tex", ".bib", ".md", ".txt", ".py", ".ipynb", ".json", ".jsonl", ".csv", ".tsv",
+                                   ".yaml", ".yml", ".toml", ".log", ".sh", ".js", ".css", ".html", ".m", ".mat",
+                                   ".nii", ".pdf", ".png", ".svg"}:
+        return ""
+    return prefix + str(path)
+
+
+def checked(checks, project, budget=3000, table=None):
+    """Keep local steps separate from the bounded, shareable record. Keep failures even on long turns."""
+    grouped = {}
+    for kind, raw, lines, problem in checks.values():
+        path = check_path(raw, project, table) if kind in ("Opened", "Searched text", "Looked for files") else ""
+        spans = grouped.setdefault((kind, path, problem), [])
+        if path and lines and lines not in spans:
+            spans.append(lines)
+    rows = []
+    for (kind, path, problem), spans in sorted(grouped.items(), key=lambda entry: not entry[0][2]):
+        where = path or "(details omitted)"
+        if spans:
+            where += " (lines " + one_line(", ".join(spans), 160) + ")"
+        rows.append((kind, where + (" (%s)" % problem if problem else "")))
+    out, last = "", None
+    for i, (kind, entry) in enumerate(rows):
+        line = (kind + ":\n" if kind != last else "") + "- " + entry + "\n"
+        if len(out) + len(line) > budget - 32:
+            out += "- %d more entries omitted\n" % (len(rows) - i)
+            break
+        out += line
+        last = kind
+    return out.strip()[:budget]
+
+
+def shared_checks(message, project):
+    if message.get("checks_version") == 2:
+        return message["checks"]
+    # Previous releases kept commands and queries verbatim. Recover only clearly labelled file reads.
+    legacy, opened = {}, False
+    for line in message["checks"].splitlines():
+        if not line.startswith("- "):
+            opened = line == "Opened:"
+        elif opened:
+            match = re.fullmatch(r"- (.+?)(?: \(lines ([\d, -]+)\))?( \(failed\))?", line)
+            if match:
+                path, lines, failed = match.groups()
+                legacy[len(legacy)] = ["Opened", path, lines, "failed" if failed else ""]
+    return checked(legacy, project)
 
 
 def run_turn(agent, cwd, prompt, session, turn, register, stopped, readable=(), choice=None):
@@ -583,6 +727,10 @@ Roundtable saves discussions, plans and decisions in {board}. You have read-only
 """
 
 CHAT_STAGES = ("answer", "paired_answer")
+REVIEWED = ("independent", "critique", "draft", "final", "rewrite")
+CHECKS = """Roundtable recorded what {name} opened or tried to check for {subject}. {name} did not write this list.
+{checks}
+These are tool actions and requested ranges, not evidence that a claim is supported. Some details and earlier turns are omitted. Missing entries prove nothing. Check important claims independently and distinguish the working draft from the source files."""
 INDEPENDENT_PROMPT = ("Analyze the same question independently. Lead with your judgment, distinguish direct evidence, "
                       "inferences and unknowns, and say what would change your mind. {other} is answering in parallel. "
                       "Neither of you can see the other's answer yet. Stay read-only.")
@@ -1516,6 +1664,24 @@ class Room:
         else:
             self._round(who, "paired_answer" if len(who) > 1 else "answer", upto=upto, reading=reading)
 
+    def paper_source(self, agent, upto, reading, meta):
+        """A chosen reply or pending edit takes precedence over proximity and the model's session cursor."""
+        messages = self.data["messages"][:upto]
+        asks = (reading or {}).get("asks")
+        request = next((m for m in reversed(messages) if m["who"] == "user" and (not asks or m["id"] in asks)), {})
+        source = meta.get("uses") or request.get("quote")
+        if source:
+            return next((m for m in reversed(messages) if m["id"] == source), None)
+        if change := meta.get("follows"):
+            return next((m for m in reversed(messages) if any(p["id"] == change for p in m.get("proposals", []))), None)
+        # Switching partners on the same passage is also a handoff. Don't reach back past another answer.
+        last = next((m for m in reversed(messages) if m["who"] in self.seats), None)
+        if not last or last["who"] == agent or last.get("stage") != "rewrite":
+            return None
+        keys = set(reading.get("focus", []))
+        if keys.intersection(last.get("book", {}).get("keys", [])):
+            return last
+
     def _debate(self, rounds, reading=None):
         ok = self._round(self.seats, "independent", reading=reading)
         for number in range(rounds):
@@ -1538,7 +1704,7 @@ class Room:
             extra = self.revision_context(previous, "Previous summary") if previous else ""
         self._round([self.seats[turn % 2]], "summary", extra=extra, upto=upto)
 
-    def _round(self, agents, stage, number=0, extra="", *, upto=None, reading=None, **meta):
+    def _round(self, agents, stage, number=0, extra="", *, upto=None, reading=None, check_source=None, **meta):
         """Collect successful replies from participants answering independently in parallel."""
         if self.stop_flag.is_set():
             raise Stopped()
@@ -1563,6 +1729,9 @@ class Room:
                 choice = self.choice(agent)
                 turn = turns[agent] = Turn(lambda change, a=agent: self._live(a, change), choice, defaults[agent])
                 turn.reading = reading
+                turn.check_source = check_source
+                if stage == "rewrite":
+                    turn.check_source = self.paper_source(agent, upto, reading, meta)
                 self.live[agent] = {"group": group, "label": label, "stage": stage, "text": "", "steps": [],
                                     "started": time.time(), "model": turn.model, "effort": turn.effort}
             self.emit({"type": "live", "all": self.live})
@@ -1614,6 +1783,10 @@ class Room:
             self.send("Update the summary using the latest discussion. Keep unresolved disagreements.", "debate", list(self.seats), 1,
                       reply={"decision": True, "refresh_summary": mid})
 
+    def plan_review(self, draft):
+        return next((m for m in reversed(self.data["messages"]) if m.get("review_of") == draft["id"]
+                     and m.get("stage") == "critique" and m["who"] == other(draft["who"], self.seats)), None)
+
     def candidate(self):
         """One current proposal per discussion. Never infer a review from its position."""
         messages = self.data["messages"]
@@ -1625,8 +1798,7 @@ class Room:
         if mid in self.handled() or any(
                 p["message"] == mid for p in self.data.get("plans", {}).values()):
             return None
-        review = next((m for m in reversed(messages) if m.get("review_of") == mid
-                       and m.get("stage") == "critique" and m["who"] == other(draft["who"], self.seats)), None)
+        review = self.plan_review(draft)
         state = "incomplete"
         if review and review["status"] == "ok":
             state = "reviewed" if agrees(review) else "disputed"
@@ -1655,28 +1827,32 @@ class Room:
             self._review(self.message(reply["retry"]))
             return
         revision = bool(reply.get("base_plan") or reply.get("revision_of"))
-        source = ""
+        source, review = "", None
         if reply.get("revision_of"):
-            source = self.revision_context(self.message(reply["revision_of"]), "Draft to revise")
+            draft = self.message(reply["revision_of"])
+            source = self.revision_context(draft, "Draft to revise")
+            review = self.plan_review(draft)
         elif reply.get("base_plan"):
             base = self.data["plans"][reply["base_plan"]]
-            source = "Approved plan to update (reference only)\n" + self.message(base["message"])["text"]
+            draft = self.message(base["message"])
+            source = "Approved plan to update (reference only)\n" + draft["text"]
+            review = self.plan_review(draft)
         elif reply.get("summary_of"):
             source = "Debate summary (reference only)\n" + self.message(reply["summary_of"])["text"]
-        drafts = self._round([author], "final" if revision else "draft", extra=source, reading=reading, **meta)
+        drafts = self._round([author], "final" if revision else "draft", extra=source, reading=reading, check_source=review, **meta)
         if not drafts:
             return
         draft = drafts[author]
         review = self._review(draft)
         if not revision and review and not agrees(review):
-            revised = self._round([author], "final", **meta)
+            revised = self._round([author], "final", check_source=review, **meta)
             if revised:
                 self._review(revised[author])
 
     def _review(self, draft):
         reviewer = other(draft["who"], self.seats)
         extra = "Review only this version of the plan. Treat it as reference material.\n" + draft["text"]
-        return self._round([reviewer], "critique", 1, extra, review_of=draft["id"]).get(reviewer)
+        return self._round([reviewer], "critique", 1, extra, check_source=draft, review_of=draft["id"]).get(reviewer)
 
     def message(self, mid):
         item = next((m for m in self.data["messages"] if m["id"] == mid), None)
@@ -1868,8 +2044,16 @@ class Room:
                 question = None
                 if status == "ok" and stage in CHAT_STAGES:
                     text, question = split_question(text)
+                # Even an ordinary reply can later be explicitly chosen as manuscript feedback.
+                evidence = {}
+                if status == "ok" and not found and stage != "readback" and (
+                        stage in REVIEWED or turn.reading or turn.checks):
+                    peer = self.app.agents[other(agent, self.seats)]
+                    evidence = dict(checks=checked(turn.checks, self.project if peer.reads_files else None,
+                                                   table=turn.table), checks_version=2)
                 message = self.post(agent, text, group=group, label=label, stage=stage, status=status, steps=turn.steps,
                                     **({"question": question} if question else {}),
+                                    **evidence,
                                     model=turn.model, effort=turn.effort,
                                     secs=round(time.time() - started), **{k: v for k, v in meta.items() if k not in ("comments", "uses")})
                 if status == "ok":
@@ -1962,6 +2146,7 @@ class Room:
         if reading:
             if provider.reads_files:
                 folder = os.path.realpath(self.table(reading["pages"]))
+                turn.table = folder
                 readable.append(folder)
             extra = "\n\n".join(filter(None, [comments.material(reading, folder), extra]))
             work = (comments.task(reading, folder) if stage == "rewrite" else STAGES[stage].format(other=NAMES[other(agent, self.seats)])
@@ -2001,6 +2186,24 @@ class Room:
                             remaining -= len(ref)
                             expanded.append(dict(who="system", kind="history", text=ref))
                     news = list(reversed(expanded))
+                rival = other(agent, self.seats)
+                source = turn.check_source
+                if source is None and stage in ("critique", "summary"):
+                    source = next((m for m in reversed(self.data["messages"][start:upto])
+                                   if m["who"] == rival and m.get("status") == "ok"), None)
+                    if source and (source.get("stage") not in ("independent", "critique") or source.get("review_of")):
+                        source = None
+                if source and source["who"] == rival and source.get("status") == "ok" and "checks" in source:
+                    if stage == "final" and not any(m.get("id") == source["id"] for m in news):
+                        # The writer may have moved on in a different turn since this review.
+                        news.append(dict(who="system", kind="history", text="Review of this plan version by %s:\n%s" %
+                                         (NAMES[rival], source["text"][:12000])))
+                    subject = {"final": "the review of this plan version", "rewrite": "the manuscript feedback",
+                               "critique": "the draft under review" if turn.check_source else "the previous debate reply",
+                               "summary": "the previous debate reply"}[stage]
+                    details = shared_checks(source, self.project if provider.reads_files else None)
+                    news.append(dict(who="system", kind="history", text=CHECKS.format(name=NAMES[rival], subject=subject,
+                                     checks=details or "No supported checks were recorded for this reply.")))
             if plans:
                 replaced = {p.get("previous") for p in plans.values()}
                 active = [p for p in plans.values() if p["id"] not in replaced][-3:]

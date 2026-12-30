@@ -1,4 +1,10 @@
 // The author changes a paragraph by hand: in place, without a model, and out of the chat's way.
+if(!narrow.matches){ // A folded sidebar is remembered. The next visit starts with it, before the page is shown.
+  if(!sessionStorage.getItem("again")){ sessionStorage.setItem("again","1"); localFlag("folded",true); location.reload(); await new Promise(()=>{}); }
+  await until(()=>main.offsetWidth,"the page did not open with a folded sidebar");
+  check($("app").matches(".side-closed") && !$("app").matches(".side-moving"),"the sidebar was not folded at the start");
+  localFlag("folded",false); showSide(true); await checkSide(true); await until(()=>!sideMove.length,"the sidebar did not unfold");
+}
 // Exercise the fallback in one phone profile, with native sizing in the others.
 if (reduced) {
   still.insertRule("textarea.by-hand { field-sizing: fixed !important; }");

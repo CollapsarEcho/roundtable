@@ -1391,6 +1391,103 @@ class Comments(Base):
         self.ask("Done.\n```edits\n" + self.edit("C1", 3, "noise", "scatter") + "```", three)
         self.assertEqual((self.held()[three]["state"], self.held()[three]["note"]), ("open", r.comments.UNFIT))
 
+    def test_selected_feedback_beats_newer_checks_and_session_cursor(self):
+        seen = [self.blocks[0]["key"]] * 2
+        prompts = []
+        def answer(provider, cwd, prompt, session, turn, *args):
+            prompts.append(prompt)
+            turn.session = provider.key + "-local"
+            if len(prompts) == 1:
+                turn.check("a", "Opened", str(Path(turn.table) / self.INTRO), "12-20")
+                turn.check("b", "Opened", str(self.p / self.INTRO), "3-7")
+                return "Explain the limits of this result."
+            if len(prompts) == 4:
+                return "Adjusted.\n```edits\n" + self.edit("C1", 1, "is large", "is high") + "```"
+            turn.check("c", "Opened", "later-%s.csv" % len(prompts))
+            return "This looks clear."
+
+        def send(agent, **options):
+            self.room.paper("book-send", dict(agent=agent, seen=seen, draft=self.room.drafts.version, **options))
+            self.room.worker.join(10)
+            msg = self.room.data["messages"][-1]
+            self.assertEqual(msg.get("status"), "ok", msg)
+            return msg
+
+        with patch.object(r, "run_turn", side_effect=answer):
+            old = send("claude", text="What should I clarify?")
+            send("gpt", text="Do you agree?")
+            self.assertIn("working draft/" + self.INTRO, prompts[1])
+            send("claude", text="Do you see the issue?")
+            self.assertIn("later-2.csv", prompts[2])
+            self.restart()
+            msg = send("gpt", text="Only the first point.", feedback=old["id"])
+            self.assertIn("Explain the limits of this result.", prompts[3])
+            self.assertIn("working draft/" + self.INTRO + " (lines 12-20)", prompts[3])
+            self.assertIn("- " + self.INTRO + " (lines 3-7)", prompts[3])
+            self.assertNotIn("later-3.csv", prompts[3])
+            self.assertEqual(prompts[3].count("Roundtable recorded what"), 1)
+            self.assertIn("Only the first point.", prompts[3])
+            self.assertEqual(msg["proposals"][0]["edits"][0]["new"], "is high")
+            self.assertEqual(self.current(), {})
+            self.decide(True, msg["proposals"][0]["id"])
+            self.assertIn("is high", self.current()[0])
+            self.assertNotIn("is high", (self.p/self.INTRO).read_text())
+            send("gpt", quote=old["id"], text="Does this address it?")
+            self.assertIn("working draft/" + self.INTRO, prompts[-1])
+            send("claude", feedback=old["id"], text="Check your own point.")
+            self.assertNotIn("Roundtable recorded what", prompts[-1])
+
+    def test_pending_change_uses_its_own_checks_and_different_passages_stay_separate(self):
+        prompts = []
+        def answer(provider, cwd, prompt, session, turn, *args):
+            prompts.append(prompt)
+            turn.check("a", "Opened", "step-%s.tex" % len(prompts))
+            if len(prompts) == 1:
+                return "Done.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```"
+            return "No further change."
+        def send(agent, paragraph, **opts):
+            self.room.paper("book-send", dict(agent=agent, seen=[self.blocks[paragraph]["key"]]*2,
+                                              draft=self.room.drafts.version, text="Check this.", **opts))
+            self.room.worker.join(10)
+        with patch.object(r, "run_turn", side_effect=answer):
+            send("gpt", 0)
+            change = self.room.data["messages"][-1]["proposals"][0]["id"]
+            send("claude", 3)
+            self.assertNotIn("Roundtable recorded what", prompts[-1])
+            send("gpt", 3)
+            send("claude", 0, change=change)
+            self.assertIn("step-1.tex", prompts[-1])
+            self.assertNotIn("step-3.tex", prompts[-1])
+            self.run_it("ask", ["gpt"])
+            self.assertNotIn("Roundtable recorded what", prompts[-1])
+
+    def test_independent_readers_share_only_the_selected_feedback_on_comments(self):
+        prompts = {}
+        def answer(provider, cwd, prompt, session, turn, *args):
+            prompts.setdefault(provider.key, []).append(prompt)
+            turn.check("a", "Opened", provider.key + "-only.bib")
+            return "Check the citation."
+        comment = self.add("Is there a reference?", self.part(0, "noise"))
+        with patch.object(r, "run_turn", side_effect=answer):
+            self.room.paper("book-send", dict(targets=["claude", "gpt"], comments=[comment]))
+            self.room.worker.join(10)
+            self.assertTrue(all("Roundtable recorded what" not in p[0] for p in prompts.values()))
+            choice = next(m for m in self.room.data["messages"] if m["who"] == "gpt")
+            self.room.paper("book-send", dict(agent="claude", comments=[comment], feedback=choice["id"]))
+            self.room.worker.join(10)
+            self.assertIn("gpt-only.bib", prompts["claude"][-1])
+            self.assertNotIn("claude-only.bib", prompts["claude"][-1])
+
+    def test_follow_up_can_have_the_edited_paragraph_in_the_middle_of_the_screen(self):
+        middle = self.blocks[1]["key"]
+        self.room.post("gpt", "Here is the proposed change.", stage="rewrite", status="ok",
+                       book={"keys": [middle]}, checks="Opened:\n- middle.tex")
+        with patch.object(r, "run_turn", return_value="Checked.") as run:
+            self.room.paper("book-send", dict(agent="claude", seen=[self.blocks[0]["key"], self.blocks[2]["key"]],
+                                              draft=self.room.drafts.version, text="Does that read clearly?"))
+            self.room.worker.join(10)
+            self.assertIn("middle.tex", run.call_args.args[2])
+
     def test_both_discuss_the_open_text_and_one_can_change_it(self):
         seen = [self.blocks[0]["key"], self.blocks[1]["key"]]
         self.room.paper("book-send", dict(targets=["claude", "gpt"], text="Is this clear?", seen=seen))
@@ -3530,6 +3627,27 @@ print(json.dumps({"text":"reviewed diff" if "diff" in prompt else "Gemini answer
         self.assertNotIn(str(other), run.call_args.args[2])
         self.assertEqual([], run.call_args.args[7])
 
+    def test_text_only_reviewer_gets_actions_without_files_or_arguments(self):
+        prompts = []
+        def answer(provider, cwd, prompt, session, turn, *args):
+            if provider.key == "gemini":
+                prompts.append(prompt)
+                return r.AGREED
+            for n, command in enumerate(("cat project-notes.md", "rg -n 'unpublished words' /outside/other.tex",
+                                         "python -c 'print(123)' --key test-value")):
+                for event in ("item.started", "item.completed"):
+                    provider.parse(dict(type=event, item=dict(id=str(n), type="command_execution", command=command,
+                                        exit_code=1, aggregated_output="local output")), turn)
+            return "# A plan"
+        with patch.object(r, "run_turn", side_effect=answer):
+            self.run_it("plan", ["gpt"])
+        self.assertEqual(len(prompts), 1)
+        draft = next(m for m in self.room.data["messages"] if m.get("stage") == "draft")
+        for text in (prompts[0], draft["checks"]):
+            self.assertIn("exit code 1", text)
+            for private in ("unpublished words", "other.tex", "project-notes.md", "test-value", "local output", "print(123)"):
+                self.assertNotIn(private, text)
+
     def test_debate_and_plan(self):
         self.run_it(mode="debate", who=("gemini", "gpt"))
         self.assertEqual("summary", self.room.data["messages"][-1]["stage"])
@@ -3714,6 +3832,173 @@ class Access(Base):
         status, cookie = ask(good, "https://" + good, "/api/login", code)
         self.assertEqual(200, status); self.assertIn("Secure", cookie)
         self.assertNotIn("Secure", ask("localhost:8765", "http://localhost:8765", "/api/login", code)[1])
+
+
+
+class Checks(Base):
+    """What one assistant opened and searched goes to the other, with the answer it belongs to."""
+    @staticmethod
+    def turn():
+        return r.Turn(lambda change: None, {}, {"model": "m", "effort": ""})
+
+    def test_claude_checks_have_places_lines_and_failures(self):
+        turn, claude, p = self.turn(), r.Claude(), str(self.p)
+        def use(key, name, **data):
+            claude.parse({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": key, "name": name, "input": data}]}}, turn)
+        use("a", "Read", file_path=p + "/methods.tex", offset=10, limit=20)
+        use("b", "Read", file_path=p + "/methods.tex", offset=100, limit=5)
+        use("c", "Grep", pattern="SNR", path=p + "/latex", glob="*.tex")
+        use("d", "WebSearch", query="Rician bias")
+        use("e", "Read", file_path=p + "/gone.md")
+        use("f", "Glob", pattern="**/exp1*")
+        claude.parse({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "e", "is_error": True}]}}, turn)
+        claude.parse({"type": "result", "result": "Done", "permission_denials": [{"tool_name": "Glob", "tool_use_id": "f", "tool_input": {"pattern": "**/exp1*"}}]}, turn)
+        shared = r.checked(turn.checks, p)
+        for expected in ("methods.tex (lines 10-29, 100-104)", "gone.md (failed)", "Searched text:",
+                         "Searched the web:", "Looked for files:\n- (details omitted) (failed)"):
+            self.assertIn(expected, shared)
+        for private in (p, "SNR", "Rician bias", "**/exp1*"):
+            self.assertNotIn(private, shared)
+
+    def test_codex_shares_file_locations_but_never_command_bodies(self):
+        turn, codex, p = self.turn(), r.Codex(), str(self.p)
+        def item(kind="item.completed", **data):
+            codex.parse({"type": kind, "item": data}, turn)
+        long = "echo '%s'; cat latex/late.tex" % ("x" * 500)
+        for n, command in enumerate(("sed -n '3,9p' %s/a.tex" % p, "rg -n nothing docs", long)):
+            wrapped = r.shlex.join(["/bin/bash", "-lc", command])
+            item("item.started", id=str(n), type="command_execution", command=wrapped)
+            item(id=str(n), type="command_execution", command=wrapped, exit_code=1 if n == 1 else 0)
+        item(id="w1", type="web_search", query="noise floor")
+        item(id="w2", type="web_search", query="", action={"type": "open_page", "url": "https://example.org/a"})
+        item(id="w3", type="web_search", query="", action={"type": "other"})
+        item(id="s", type="command_execution", command="rg -n 'unpublished words' 'My draft/text.tex'", exit_code=0)
+        item(id="m", type="mcp_tool_call", server="private-name", tool="get", arguments={"id":"user_id"}, status="failed")
+        shared = r.checked(turn.checks, p)
+        for expected in ("a.tex (lines 3-9)", "Searched text:", "My draft/text.tex", "(exit code 1)",
+                         "Searched the web:", "Used an MCP tool:\n- (details omitted) (failed)", "Ran a command:"):
+            self.assertIn(expected, shared)
+        for private in (p, "sed -n", "unpublished words", "nothing", "noise floor", "example.org", "late.tex", "private-name", "user_id"):
+            self.assertNotIn(private, shared)
+
+    def test_only_safe_paths_and_never_legacy_commands(self):
+        private = ("../archive/private.tex", "/elsewhere/test.doc", "/elsewhere/file.md", ".config/auth.json",
+                   "https://example.org/a.tex", "notes/secrets.txt", "log\n- text.md", "old/api_key.txt", "C:\\doc\\file.tex")
+        turn = self.turn()
+        for n, path in enumerate(private):
+            turn.check(n, "Opened", path)
+        self.assertEqual("Opened:\n- (details omitted)", r.checked(turn.checks, self.p))
+        old = {"checks": "Ran:\n- cat /elsewhere/test.md\nOpened:\n- methods.tex (lines 2-7)\n- ~/other.tex\n"
+                         "Searched text:\n- unpublished words\nSearched the web:\n- confidential search"}
+        self.assertEqual("Opened:\n- methods.tex (lines 2-7)\n- (details omitted)", r.shared_checks(old, self.p))
+        self.assertNotIn("methods.tex", r.shared_checks(old, None))
+
+    def test_errors_are_kept_even_without_tool_ids_or_with_an_mcp_error_result(self):
+        turn, codex = self.turn(), r.Codex()
+        for item in [dict(type="command_execution", command="cat text.tex", exit_code=2),
+                     dict(type="web_search", status="failed", query="private"),
+                     dict(type="mcp_tool_call", status="completed", result={"isError": True, "content": "private"})]:
+            codex.parse({"type": "item.completed", "item": item}, turn)
+        shared = r.checked(turn.checks, self.p)
+        self.assertIn("text.tex (exit code 2)", shared)
+        self.assertEqual(shared.count("(failed)"), 2)
+        self.assertNotIn("private", shared)
+
+    def test_refreshing_consensus_does_not_attach_an_ordinary_answer_as_debate_checks(self):
+        self.room.post(self.room.seats[0], "Separate chat.", stage="answer", status="ok", checks="Opened:\n- unrelated.tex")
+        with patch.object(r, "run_turn", return_value="Summary.") as run:
+            self.room._summarize()
+            self.assertNotIn("unrelated.tex", run.call_args.args[2])
+
+    def test_review_and_checks_stay_together_when_writer_already_saw_the_review(self):
+        draft = self.room.post("gpt", "# Proposal", stage="draft", status="ok")
+        review = self.room.post("claude", "Confirm the reference.", stage="critique", status="ok",
+                                review_of=draft["id"], checks="Opened:\n- sources.bib")
+        self.room.data["sessions"]["gpt"] = "resume"
+        self.room.data["seen"]["gpt"] = len(self.room.data["messages"])
+        with patch.object(r, "run_turn", return_value="# Proposal two") as run:
+            self.room._round(["gpt"], "final", check_source=review)
+            prompt = run.call_args.args[2]
+            self.assertIn("Confirm the reference.", prompt)
+            self.assertIn("sources.bib", prompt)
+
+    def test_a_revision_sees_the_review_of_that_version_only(self):
+        prompts = []
+        def answer(provider, cwd, prompt, session, turn, *args):
+            prompts.append(prompt)
+            turn.session = provider.key + "-local"
+            turn.check("a", "Opened", "source-%s.md" % len(prompts))
+            return ["# Original", "Check the methods.", "# Revision", "Check the sample size.",
+                    "# Revision two", r.AGREED, "# Updated", r.AGREED][len(prompts)-1]
+        with patch.object(r, "run_turn", side_effect=answer):
+            self.run_it("plan", ["gpt"])
+            first = self.room.candidate()["message"]
+            self.room.post("claude", "Unrelated.", stage="answer", status="ok", checks="Opened:\n- unrelated.md")
+            self.room.respond(first, None, "Use only the second objection.")
+            self.room.worker.join(10)
+            self.assertEqual(self.room.candidate()["state"], "reviewed")
+            self.room.approve(self.room.candidate()["message"])
+            plan = next(iter(self.room.data["plans"]))
+            self.room.update_plan(plan, "Check once more.")
+            self.room.worker.join(10)
+        self.assertEqual(len(prompts), 8)
+        self.assertIn("Check the methods.", prompts[2])
+        self.assertIn("Check the sample size.", prompts[4])
+        for n, prompt in enumerate(prompts):
+            self.assertNotIn("unrelated.md", prompt)
+            self.assertEqual(re.findall(r"source-(\d+)\.md", prompt), [str(n)] if n else [])
+            self.assertEqual(prompt.count("Roundtable recorded what"), int(n > 0))
+
+    def test_long_lists_stay_short_and_say_what_is_missing(self):
+        many = {n: ["Opened", "docs/n%03d/chapter-on-analysis-and-results.md" % n, "", ""] for n in range(90)}
+        many["last"] = ["Opened", "missing.tex", "", "failed"]
+        text = r.checked(many, self.p)
+        self.assertLessEqual(len(text), 3000)
+        self.assertIn("missing.tex (failed)", text)
+        self.assertRegex(text, r"- \d+ more entries omitted")
+        self.assertEqual("", r.checked({}, self.p))
+
+    def debate(self, looked):
+        def answer(agent, cwd, prompt, session, turn, *rest):
+            prompts.append((agent.key, prompt))
+            for n, name in enumerate(looked(agent.key, len(prompts))):
+                turn.check(str(n), "Opened", str(self.p / name))
+            return "Reply."
+        prompts = []
+        with patch.object(r, "run_turn", side_effect=answer):
+            self.run_it("debate", self.app.seats)
+        return prompts
+
+    def test_each_side_of_a_debate_sees_what_the_other_checked(self):
+        prompts = self.debate(lambda who, n: [who + ("-first.md" if n <= 2 else "-second.md")])
+        self.assertEqual(5, len(prompts))
+        for who, prompt in prompts[:2]:
+            self.assertNotIn("Roundtable recorded what", prompt)  # They answer independently.
+        for who, prompt in prompts[2:4]:
+            rival = r.other(who, self.app.seats)
+            self.assertIn("Roundtable recorded what %s opened" % r.NAMES[rival], prompt)
+            self.assertIn("- %s-first.md" % rival, prompt)
+            self.assertNotIn(who + "-first.md", prompt)
+            self.assertRegex(prompt, r"=== \w+ Roundtable history \(reference only\) ===\nRoundtable recorded")
+        who, prompt = prompts[4]
+        self.assertIn("- %s-second.md" % r.other(who, self.app.seats), prompt)
+        self.assertNotIn("-first.md", prompt)
+        self.restart()
+        self.assertEqual(5, sum("checks" in m for m in self.room.view()["messages"]))  # The summary can become feedback.
+
+    def test_an_answer_without_checks_says_so_and_old_answers_say_nothing(self):
+        prompts = self.debate(lambda who, n: [])
+        self.assertTrue(all("No supported checks were recorded for this reply." in p for _, p in prompts[2:]))
+        with patch.object(r, "run_turn", return_value="Fine.") as run:
+            draft = self.room.post("gpt", "# Plan", stage="draft", status="ok")  # From before Roundtable kept the list.
+            self.room._review(draft)
+            self.assertNotIn("Roundtable recorded", run.call_args.args[2])
+            draft = self.room.post("gpt", "# Plan two", stage="draft", status="ok", checks="Opened:\n- plan.md")
+            self.room._review(draft)
+            self.assertIn("Opened:\n- plan.md", run.call_args.args[2])
+            self.room._finish()
+            self.run_it("ask", ["claude"])
+            self.assertNotIn("Roundtable recorded", run.call_args.args[2])
 
 
 if __name__ == "__main__":

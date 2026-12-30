@@ -331,7 +331,7 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=()):
     book = dict(path=placed[0][0]["path"], stamp=next(ch["stamp"] for ch in text.chapters if ch["path"] == placed[0][0]["path"]),
                 at="comments", keys=keys, label=f"{count} comment" + "s" * (count > 1) if count else label(text, keys, ""))
     extra = dict(asked=[{k: c[k] for k in ("id", "text")} for c, _, _ in placed], notes="\n\n".join(notes),
-                 listed=count, near=around(text, numbers, keys_near, bool(chosen)), pages=pages, whole=whole,
+                 listed=count, focus=keys_near, near=around(text, numbers, keys_near, bool(chosen)), pages=pages, whole=whole,
                  titles={ch["path"]: ch["title"] for ch in text.chapters}, places={n: k for k, n in numbers.items()},
                  paths={k: text.blocks[k][0]["path"] for k in numbers}, words={k: text.words(k) for k in numbers},
                  stamps={ch["path"]: ch["stamp"] for ch in text.chapters},

@@ -3149,7 +3149,7 @@ document.addEventListener("keydown", (event) => {
 $("scroll").addEventListener("scroll", () => {
   const box = $("scroll");
   stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight && !chatRoom.matches(".text-only,.chat-low")) drawEarlier();
+  if (room && undrawn.length && box.clientHeight && box.scrollTop < 1.5*box.clientHeight && !chatRoom.matches(".text-only,.chat-low")) drawEarlier();
 });
 // A late font swap can change line wrapping. Leave readers of older messages in place.
 document.fonts?.addEventListener("loadingdone", () => {

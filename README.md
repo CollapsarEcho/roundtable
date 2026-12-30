@@ -29,10 +29,14 @@ Check the connection status below the picker and follow any sign-in instructions
 
 Swipe sideways on a wide table or equation to see the rest. The reader includes [XCharter Math](web/XCharter-Math-LICENSE.txt) and keeps the original TeX when you select a formula.
 
-For discussion, use `/debate` to compare views or `/plan` to draft a proposal.
+To have one assistant act on the other's advice, choose **Use feedback** on the reply you want. The next assistant gets that reply's recorded checks, even if you have since discussed something else. Quoting a reply, following up on a pending change or switching assistants on the same passage also carries the relevant checks.
+
+Use `/debate` to compare independent views or `/plan` to draft a proposal. Debate reviews and summaries include the other assistant's recent checks. Plan revisions use the review of the specific version you are updating.
 
 ## Privacy and updates
 
 Roundtable runs locally and sends model requests to your providers. Only add projects you can share with them. Keep your login link private.
+
+The shared list identifies actions, failures and recognizable project files and line ranges. Working draft files are marked separately. The list omits command text, search terms, URLs, external paths and tool outputs. Gemini receives only action types and status. Local step details, messages and manuscript text are separate from this list. An empty list means no supported checks were recorded.
 
 Before updating, stop the app and back up `~/.local/share/roundtable` and your board folder. Extract the latest ZIP into a new folder or run `git pull --ff-only` in a Git checkout. Restart with the same command.
