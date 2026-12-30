@@ -143,6 +143,15 @@ const heading=document.querySelector(".heading");
   check(overview.threads.map(t=>t.id).join()===order,"archiving changed the order");
   if(narrow.matches){ showSide(false); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
 }
+{ // The name in the sidebar leads to the start page. Words not sent yet wait in their chat.
+  const home=$("home"), heard=events, type=text=>{ input.value=text; input.dispatchEvent(new Event("input")); }; type("Half a thought"); if(narrow.matches){ showSide(true); await Promise.all($("side").getAnimations().map(x=>x.finished)); }
+  const r=home.getBoundingClientRect(); check(r.height>=44 && home.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)) && r.right<=$("side").getBoundingClientRect().right,"the name cannot be tapped");
+  home.click(); await tick(); if(narrow.matches) await until(()=>!drawerOpen(),"the sidebar stayed open"); await Promise.all($("side").getAnimations().map(x=>x.finished));
+  check(!room && !location.hash && heard.readyState===2 && !$("empty").hidden && $("empty").querySelector("h3")?.textContent==="Choose a chat, or start a new one" && !$("log").childElementCount && $("composer").hidden && $("plans").hidden &&
+    !$("title").textContent && document.title==="Roundtable" && !document.querySelector('.side-list [aria-current="true"]'),"not the start page "+[$("empty").textContent,$("title").textContent,document.title,location.hash]);
+  home.click(); await refresh(); check(!room && !$("empty").hidden,"a second tap changed the start page");
+  openThread(ids[0]); await wait(ids[0]); check(input.value==="Half a thought" && location.hash==="#"+ids[0],"the words did not wait"); type("");
+}
 { // One plan waits. Its number stays on the screen and off the icon of the next button.
   const badge=$("plan-count").getBoundingClientRect(), sign=$("plans").querySelector("svg").getBoundingClientRect();
   check($("title").textContent===room.title && $("plans").offsetWidth===knob && getComputedStyle($("plans")).color===getComputedStyle($("plan-count")).backgroundColor && $("plan-count").textContent==="1" && badge.right<=innerWidth-1 && badge.left>sign.left+sign.width/2 && badge.top>=0 && !$("chat-hide").offsetWidth,

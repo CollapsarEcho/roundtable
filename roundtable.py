@@ -1212,6 +1212,8 @@ class Room:
                         return snapshot
                 with self.lock, self.drafts.lock:
                     messages = self.data["messages"]
+                    if action == "book-send" and body.get("comment"):
+                        return self.send_at_once(body)
                     if action == "book-send" and (self.busy or not (body.get("comments") or body.get("change"))):
                         return self.send_comments(body)  # The words count, not the version of the draft on screen.
                     if action == "book-edit":  # The words count here too. A model that is answering does not get in the way.
@@ -1278,6 +1280,8 @@ class Room:
                 raise UserError("Remove some comments first. A manuscript holds up to %d." % comments.MOST)
             new = dict(old or {}, id=ident, ts=time.time(), state="open", **comments.checked(self.project, body))
             new.pop("note", None)
+            if not body.get("ask"):
+                new.pop("ask", None)  # The author has written something else since.
             self.app.keep_comments(self, [new if c is old else c for c in items] if old else [*items, new])
             return {"id": ident}
 
@@ -1308,6 +1312,19 @@ class Room:
                     change["comments"] += [c["id"]] if c["id"] not in change["comments"] else []
         return moved
 
+    def send_at_once(self, body):
+        """Save one comment and send it alone, in one step. If it cannot go, the comments stay as they were."""
+        before = self.app.comments.get(self.data["project"], [])
+        if not isinstance(body["comment"], dict) or body["comment"].get("remove"):
+            raise UserError("Unknown comment.")
+        try:
+            ident = self.comment(body["comment"])["id"]
+            self.send_comments({k: body.get(k) for k in ("targets", "agent", "seen", "locale")} | {"comments": [ident]})
+        except Exception:
+            self.app.keep_comments(self, before)
+            raise
+        return {"id": ident}
+
     def send_comments(self, body):
         """A message while the manuscript is open, with or without comments."""
         wanted, mode, quote = body.get("comments") or [], body.get("mode", "ask"), body.get("quote")
@@ -1317,6 +1334,8 @@ class Room:
             raise UserError("Choose who should answer.")
         if not isinstance(wanted, list) or len(chosen) != len(wanted) or any(c["state"] == "sent" for c in chosen):
             raise UserError("The comments changed. Check them before sending.")
+        if len(targets) > 1 and len(chosen) == 1 and chosen[0].get("ask"):
+            raise UserError("Choose one of them to change the text.")
         note = str(body.get("text") or "").strip()
         message = {k: body.get(k) for k in ("seen", "change")}
         source = None
@@ -1333,6 +1352,8 @@ class Room:
             raise UserError("Choose one of them to change the text.")
         reply = comments.prepare(self.project, chosen, self.drafts, dict(message, text=note, chat=self.data["id"]),
                                  attach=not all(self.app.agents[a].reads_files for a in targets))
+        if chosen and all(c.get("ask") for c in chosen):  # The button is in English, the author may not be.
+            reply["extra"]["language"] = self.author_language(body)
         reading, note = reply.pop("extra"), passage.check_text(
             note or ("Please give your feedback on these comments." if len(targets) > 1 else "Please address these comments."))
         if self.busy and not (chosen or writes):
@@ -1373,6 +1394,8 @@ class Room:
                 self.post("system", str(exc), status="error")
             return False
         reading = dict(reply.pop("extra"), asks=[sent["id"] for sent in group])
+        if all(c.get("ask") for c in chosen):
+            reading["language"] = self.author_language({})
         self._answer(targets, upto, reading, reply if len(targets) == 1 else {})
         return True
 
@@ -1515,7 +1538,8 @@ class Room:
                 return
             rename = self.data["title"] == "New chat" and not self.data.get("named")
             if rename:
-                self.data["title"] = one_line(fields["comments"][0]["text"] if fields.get("bare") else text, 24)
+                self.data["title"] = one_line(fields["comments"][0]["quote" if fields["comments"][0].get("ask") else "text"]
+                                              if fields.get("bare") and fields.get("comments") else text, 24)
             sent = self.post("user", text, **fields)
             if reading and fields.get("comments"):
                 reading = dict(reading, asks=[sent["id"]])  # Others may write before the answer comes.

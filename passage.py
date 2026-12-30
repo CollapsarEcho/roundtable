@@ -77,7 +77,7 @@ def author_language(messages):
             continue
         if not m.get("bare") and text not in AUTOMATIC and (code := languages.detect(text)):
             return code
-        if m.get("comments") and (code := languages.detect("\n".join(c["text"] for c in m["comments"]))):
+        if m.get("comments") and (code := languages.detect("\n".join(c["text"] for c in m["comments"] if not c.get("ask")))):
             return code
 
 

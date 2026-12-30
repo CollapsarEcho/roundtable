@@ -17,6 +17,27 @@ SILENT = "The reply does not mention this comment. It is open again."
 CUT = "The reply broke off before this comment was done. It is open again."
 
 
+# The buttons of the comment window. The author adds no words, so each one says exactly how far it goes.
+ONLY = " Change only the marked text. If something in it looks wrong, say so in your reply and leave it as it is."
+ASKS = {
+    "polish": "Polish the marked text. This is a light edit of a passage whose content is settled. Improve wording, grammar and the flow from "
+              "sentence to sentence. Keep the meaning, every statement and its strength, the order of the argument, the terms and "
+              "abbreviations, numbers, citations and about the same length. Add nothing and leave nothing out, even if you would argue "
+              "differently. The author may just have rewritten these words by hand, so what they say is intended. Leave sentences alone "
+              "that already read well." + ONLY,
+    "shorten": "Shorten the marked text. Remove repetition, asides and detail that the reader does not need at this point, and say the rest in "
+               "fewer words. Keep the main statements, the reasoning that connects them, the numbers and conditions they rest on, and the "
+               "citations of what stays. Add nothing new. Name in your reply what you left out." + ONLY,
+    "connect": "Connect the marked text to what comes directly before it. Read the text before it and make clear why this follows. Take up the "
+               "last thought, change the opening, or add a short link where a step is missing. Do not repeat what the reader has just read, "
+               "and avoid empty transitions. Do not add aims, reasons or claims that the text does not already contain. If the link belongs at the end of the text before, you may change that sentence instead. "
+               "Leave everything else as it is.",
+    "merge": "Merge the marked paragraphs into one. Bring together what belongs together, say only once what they repeat, and smooth the joins. "
+             "Keep every other statement, number and citation, and add nothing new. If a heading or a figure stands between them, leave the "
+             "text as it is and say so." + ONLY,
+}
+
+
 def checked(project, body):
     """A comment from the reader, with one part for each paragraph it touches."""
     text, path, parts = body.get("text"), body.get("path"), body.get("parts")
@@ -31,7 +52,10 @@ def checked(project, body):
         and 0 <= p["span"][0] < p["span"][1] for p in parts)
     if not good or sum(len(p["text"]) for p in parts) > QUOTE:
         raise ValueError("Select a shorter piece of text.")
-    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text")} for p in parts])
+    if body.get("ask") not in (None, *ASKS):
+        raise ValueError("Unknown request.")
+    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text")} for p in parts],
+                **({"ask": body["ask"]} if body.get("ask") else {}))
 
 
 def nearest(text, words, at):
@@ -263,7 +287,8 @@ def rewrite(project, drafts, text, old, places, by, attach):
     selected = {homes[k][0] for k in (places or homes)}
     selected |= {k for group in together(old) if selected.intersection(group) for k in group}
     keys = [k for k in homes if homes[k][0] in selected]
-    request = old.get("asked") or "Improve this wording."
+    # A request by a button keeps its limits for the other partner.
+    request = "\n".join(ASKS.get(line.lower(), line) for line in (old.get("asked") or "Improve this wording.").split("\n"))
     reply = prepare(project, [], drafts, dict(text=request, seen=[keys[0], keys[-1]]), attach=attach, text=text)
     reply["follows"] = old["id"]
     reading = reply["extra"]
@@ -347,10 +372,11 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
         quote = "\n\n".join(p["text"] for p in c["parts"])
         # The path and the parts let the author open the comment again from the chat.
         listed.append(dict(id=c["id"], text=c["text"], quote=quote[:600], label=label(text, keys, c["path"]),
-                           at=keys[0] if keys else None, path=c["path"], parts=c["parts"]))
+                           at=keys[0] if keys else None, path=c["path"], parts=c["parts"],
+                           **({"ask": c["ask"]} if c.get("ask") else {})))
         shown = quote if len(quote) <= 1600 else quote[:900] + "\n[…]\n" + quote[-600:]
         note = [f"## C{n} · " + ("P" + str(places[0]) + (f"–P{places[-1]}" if len(places) > 1 else "") if places else c["path"]),
-                "Marked text" + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", c["text"]]
+                "Marked text" + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", ASKS.get(c.get("ask"), c["text"])]
         notes.append("\n".join(note + tried(earlier.get(c["id"]))))
     if listed and message and message.get("feedback"):
         notes.insert(0, "The author asked for feedback on these comments before and chose this reply. Change the text along its lines, "
@@ -538,7 +564,8 @@ def task(reading, folder):
                 "as it stands, or if the author wants to discuss first. Then say why and what you need. "
                 "Make every change a comment needs and no other change. "
                 "Reply with one short line " + ("for each comment that starts with its number in bold, such as **1.**, and "
-                if listed > 1 else "without a number that ") + "answers a question and says what you changed.")
+                if listed > 1 else "without a number that ") + "answers a question and says what you changed." +
+                (" " + passage.feedback_language(reading["language"]) if reading.get("language") else ""))
     elif reading.get("rewrite"):
         work = ("The author clicked Rewrite to reject the other partner's proposal. This is an explicit editing request. "
                 "Propose a new version under C1 and briefly explain what you changed." + look + " "

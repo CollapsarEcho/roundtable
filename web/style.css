@@ -183,6 +183,8 @@ input:not([type=radio]):not([type=checkbox]), select {
   align-items: center; height: var(--bar-height); flex: none;
 }
 .side h1 { font: 600 26px/1.2 var(--title); padding-left: 22px; white-space: nowrap; overflow: hidden; }
+#home { min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+#home:focus-visible { outline-offset: -2px; }
 .menu {
   display: grid; place-items: center; justify-self: center; min-width: 44px; min-height: 44px;
   padding: 0; border: 0; background: transparent; color: var(--soft); touch-action: manipulation;
@@ -848,14 +850,14 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .buttons > #stop:not([hidden]) ~ #send::after { left: -2px; } /* A finger that misses one does not hit the other. */
 .buttons > :is(#send,#stop) svg { width: 100%; height: 100%; border-radius: 50%; }
 /* The arrow has the colour of whoever answers. For both it is neutral, and pale while there is nothing to send. */
-#send svg { padding: calc(var(--disc)*.23); color: var(--paper); background: var(--ink); }
-#send:is([data-agent^="gpt"],[data-agent^="__partner__"]) svg { color: white; background: #3478ed; }
-#send:is([data-agent="__partner__"],[data-agent="__partner__-a"]) svg { background: var(--partner-mark); }
-#send[data-agent="__partner__-b"] svg { background: __PARTNER_B__; }
-#send[data-agent="gpt-b"] svg { background: #0b877f; }
-#send.idle svg { color: var(--soft); background: color-mix(in srgb, var(--ink) 7%, transparent); }
-#send.idle { cursor: default; }
-#send:not(.idle):hover svg { filter: brightness(1.08); }
+:is(#send,.comment-send) svg { padding: calc(var(--disc)*.23); color: var(--paper); background: var(--ink); }
+:is(#send,.comment-send):is([data-agent^="gpt"],[data-agent^="__partner__"]) svg { color: white; background: #3478ed; }
+:is(#send,.comment-send):is([data-agent="__partner__"],[data-agent="__partner__-a"]) svg { background: var(--partner-mark); }
+:is(#send,.comment-send)[data-agent="__partner__-b"] svg { background: __PARTNER_B__; }
+:is(#send,.comment-send)[data-agent="gpt-b"] svg { background: #0b877f; }
+:is(#send,.comment-send).idle svg { color: var(--soft); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+:is(#send,.comment-send).idle { cursor: default; }
+:is(#send,.comment-send):not(.idle):hover svg { filter: brightness(1.08); }
 #stop svg { color: var(--card); background: var(--ink); }
 /* A first read: a capsule above the message box and above the purple ones, in the colour of its reader. */
 #first-read { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; height: 36px; padding-left: 12px; border-radius: 18px;
@@ -1346,15 +1348,25 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 #comment-box textarea:focus { border-color: var(--user-mark); }
 #comment-box .problem { margin: 6px 8px 0; }
 #comment-box .problem:empty { display: none; }
-.comment-acts { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.comment-acts { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .comment-acts button { min-height: 40px; }
-#comment-box .comment-acts .comment-delete { display: grid; place-items: center; width: 44px; padding: 0; border: 0; background: none; color: var(--soft); }
-#comment-box .comment-acts .primary { padding: 0 22px; border-radius: 999px; background: var(--user-mark); border-color: var(--user-mark); color: #fff; font-weight: 600; }
-#comment-box .comment-acts .primary:disabled { opacity: .4; }
+#comment-box .comment-acts .comment-delete { display: grid; margin-right: auto; place-items: center; width: 44px; padding: 0; border: 0; background: none; color: var(--soft); }
+#comment-box .comment-acts .comment-save { padding: 0 20px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink); font-weight: 600; }
+#comment-box .comment-acts .comment-save:disabled { opacity: .4; }
+#comment-box .comment-acts .comment-send { display: grid; place-items: center; flex: none; width: 40px; margin-right: calc((var(--disc) - 40px)/2); padding: 0; border: 0; background: none; }
+.comment-send svg { width: var(--disc); height: var(--disc); border-radius: 50%; stroke-width: 2.6; }
+/* The usual requests, sent with one tap. The first one is at the right, next to the thumb. They make room once the author writes something. */
+.comment-asks { display: flex; flex-direction: row-reverse; gap: 8px; padding: 2px 0 10px; }
+.comment-asks[hidden] { display: none; }
+.comment-asks button { position: relative; height: 32px; min-height: 0; padding: 0 14px; border: 0; border-radius: 16px; background: color-mix(in srgb, var(--user) 12%, transparent); color: var(--user); font: 600 var(--s)/1 var(--ui); }
+.comment-asks button::after { content: ""; position: absolute; inset: -6px -4px; }
+@media (hover: hover) { .comment-asks button:hover { background: color-mix(in srgb, var(--user) 20%, transparent); } }
 @media (hover: none) and (pointer: coarse) {
   #comment-box:not(.in-list) { position: fixed; bottom: calc(var(--keyboard, 0px) + max(8px, env(safe-area-inset-bottom))); }
   #comment-box textarea { font-size: max(16px, var(--m)); }
   .comment-acts button { min-height: 44px; }
+  .comment-asks button { height: 36px; padding: 0 16px; border-radius: 18px; }
+  #comment-box .comment-acts .comment-send { width: 44px; margin-right: calc((var(--disc) - 44px)/2); }
   /* While a comment is written, nothing else floats at the foot of the page. */
   .commenting:not(.discuss) .composer { visibility: hidden; }
   .commenting > #book-actions, .commenting #comment-list { visibility: hidden; }

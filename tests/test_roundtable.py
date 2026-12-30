@@ -1326,6 +1326,44 @@ class Comments(Base):
         self.assertEqual(self.room.author_language({}), "de")
         self.assertNotIn("proposals", message)
 
+    def at_once(self, reply, **more):
+        prompts, part = [], more.pop("part", None) or self.part(0, "large")
+        self.room._call = lambda agent, stage, upto, extra, turn: prompts.append(r.comments.task(turn.reading, "/table")) or reply
+        body = dict(comment=dict(path=self.INTRO, parts=[part], **{k: more.pop(k) for k in ("text", "ask", "id") if k in more}), targets=["gpt"])
+        ident = self.room.paper("book-send", dict(body, **more))["id"]
+        self.room.worker.join(10)
+        return ident, prompts[-1]
+
+    def test_a_button_sends_one_comment_with_its_own_limits(self):
+        self.room.post("user", "请看看这一段")
+        other = self.add("Later", self.part(1, "also"))
+        answer = "Polished.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```"
+        ident, prompt = self.at_once(answer, text="Polish", ask="polish")
+        for line in ("light edit", "Add nothing and leave nothing out", "Change only the marked text", "language tag: zh"):
+            self.assertIn(line, prompt)
+        self.assertNotIn("Later", prompt)
+        self.assertEqual({other: "open", ident: "changed"}, {i: c["state"] for i, c in self.held().items()})
+        sent = self.room.data["messages"][-2]
+        self.assertEqual(("Polish", "polish", True), (sent["comments"][0]["text"], sent["comments"][0]["ask"], sent["bare"]))
+        self.assertEqual("zh", self.room.author_language({}))  # The name of the button is not the author's language.
+        change = self.room.data["messages"][-1]["proposals"][0]
+        self.assertIn("light edit", self.rewrite(change, "Nothing better.")[1])
+        # Written anew, it is an ordinary comment.
+        self.decide(False, change["id"])
+        self.add("Why large?", self.part(0, "large"), id=ident)
+        self.assertNotIn("ask", self.held()[ident])
+
+    def test_a_comment_goes_out_alone_or_not_at_all(self):
+        ident, prompt = self.at_once("It is meant relative to the noise.", text="Why large?")
+        self.assertIn("Comment:\nWhy large?", prompt)
+        self.assertNotIn(ident, self.held())
+        kept = self.add("Keep me", self.part(1, "also"))
+        before = self.held()
+        for wrong in (dict(targets=[]), dict(ask="rhyme"), dict(ask="polish", targets=["claude", "gpt"]), dict(text=" "), dict(id=kept, text="New", targets=["nobody"])):
+            with self.subTest(wrong=wrong), self.assertRaises(r.UserError):
+                self.at_once("", **dict(dict(text="Polish"), **wrong))
+            self.assertEqual(before, self.held())
+
     def test_partner_only_replaces_the_chosen_place_and_keeps_failures(self):
         comment = self.add("Tighten.", self.part(0, "large"))
         first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") +

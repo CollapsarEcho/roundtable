@@ -18,14 +18,15 @@ On the first page, select an assistant to see its possible partners, or open **A
 
 To use **GPT + Gemini** or **Gemini × 2**, replace `claude` with `gemini` in the launch command and enter your Gemini API key when prompted. API charges may apply. Gemini reads shared text only. Claude and Gemini use separate profiles and cannot be paired together.
 
-Check the connection status below the picker and follow any sign-in instructions. Choose your paper's folder to open your first chat. Click **+** beside a project to start another one. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
+Check the connection status below the picker and follow any sign-in instructions. Choose your paper's folder to open your first chat. Click **+** beside a project to start another one, or the name **Roundtable** at the top of the sidebar to return to the start page. While a chat is empty, **Change assistants** lets you pick a different pair. Press **Ctrl+C** in the terminal to stop Roundtable.
 
 ## Review a paper
 
 The interface is in English. **First read** and **Rewrite** follow the language of your instructions and recent comments. You can ask for another language. Edits keep the manuscript's language unless you request a translation. For an independent first read, only a language tag from prior conversations accompanies the selected passage and your optional note. Language detection uses [ELD profiles](languages/NOTICE.txt) locally.
 
 1. Type `/revise` and choose your manuscript if prompted.
-2. Select any words and write a comment. Add as many as you like, then open the chat and send them together to Claude or GPT. You can also just ask, for example *“Where does the argument become hard to follow?”*
+2. Select any words. For a common request, tap **Polish**, **Shorten** or **Connect**. It goes out at once, with nothing to type. **Polish** improves the wording and keeps the meaning, terms, numbers, citations and length. **Connect** links a paragraph to the text before it. When you select several paragraphs, **Merge** takes its place and joins them into one.
+   To say something else, write a comment. The arrow sends it right away. **Save** keeps it, so you can collect several, then open the chat and send them together to Claude or GPT. You can also just ask, for example *“Where does the argument become hard to follow?”*
 3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. Tap **Rewrite** between **Discard** and **Accept** to ask the other assistant for a fresh version. They receive your original request and the wording you rejected. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
 4. Choose **Drafts → Copy accepted edits**. Paste the instructions into your project agent to update the files and compile the PDF.
 

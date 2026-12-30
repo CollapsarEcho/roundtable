@@ -36,7 +36,7 @@ const checkComments=async paras=>{
   await settled();
   const first=words(P[1],"Background 0");
   await choose(first);
-  check(box.querySelector(".comment-quote").textContent.includes("Background 0") && box.querySelector(".primary").disabled &&
+  check(box.querySelector(".comment-quote").textContent.includes("Background 0") && box.querySelector(".comment-save").disabled &&
     (document.activeElement===field())===!handsOn,"a new comment window");
   const r=rect(box), at=first.getBoundingClientRect();
   check(at.bottom<=r.top+1 || at.top>=r.bottom-1,"the comment window covers its words");
@@ -282,6 +282,25 @@ const checkComments=async paras=>{
       await act("book-review",{changes:[next.id],accept:false,draft:room.draft_version}); await until(()=>$("book-count").hidden && find("Set 7").state==="open","the comment is not open again"); await chatOn(); }
     await notesOf(()=>[...list.querySelectorAll("li")].find(l=>l.textContent.includes("Set 7")).querySelector(".drop").click()); await until(()=>room.comments.length===1,"not deleted");
     await notesOf(()=>list.querySelector(".tick").click()); check(notes.textContent==="1 comment" && !notes.classList.contains("off"),"the first comment is still there"); $("toast").hidden=true; }
+  // One tap sends a usual request. What the author typed goes alone too. Other comments and the message box stay as they are.
+  { const textOn=async()=>{ if(!splitView && $("scroll").offsetHeight){ $("chat-hide").click(); await settled(); } };
+    talkTo("gpt"); await settled(); await textOn(); const asks=()=>box.querySelector(".comment-asks"), names=()=>[...asks().children].map(b=>b.textContent).join(), go=()=>box.querySelector(".comment-send");
+    const kept=JSON.stringify(room.comments), count=()=>room.messages.length, settle=async n=>{ await until(()=>!room.busy && count()===n+2 && room.messages.at(-1).text==="Fine as it is.","no answer to a single comment "+$("toast").textContent); await tick(); };
+    input.value="Not yet sent"; input.dispatchEvent(new Event("input"));
+    await choose(words(P[2],"Background 1",P[3],"Background 2")); check(names()==="Polish,Shorten,Merge" && inside(),"requests for two paragraphs "+names()); box.querySelector(".comment-delete").click();
+    await choose(words(P[1],"Background 0"));
+    check(names()==="Polish,Shorten,Connect" && go().classList.contains("idle") && inside() && [...asks().children].every(b=>{ const k=rect(b); return rect(asks()).right<=rect(box).right && [k.top-3,k.bottom+3].every(y=>b.contains(document.elementFromPoint(k.left+k.width/2,y))); }),"requests in the comment window "+names());
+    { const [a,b,c]=[...asks().children].map(rect), arrow=rect(go().querySelector("svg")); check(c.right<b.left && b.right<a.left && Math.abs(a.right-arrow.right)<=1,"the requests do not start at the right "+JSON.stringify([a.right,arrow.right])); }
+    go().click(); check(!box.hidden,"an empty comment was sent");
+    let n=count(); click(asks(),"Polish"); check(box.hidden,"the window stayed open"); await settle(n);
+    check(room.messages.at(-2).comments.length===1 && room.messages.at(-2).comments[0].ask==="polish" && JSON.stringify(room.comments)===kept && input.value==="Not yet sent","Polish changed something else "+JSON.stringify(room.comments));
+    await textOn(); await choose(words(P[1],"Background 0")); type("Just this one"); check(asks().hidden && !go().classList.contains("idle") && inside(),"the window with words in it");
+    n=count(); go().click(); await settle(n);
+    check(room.messages.at(-2).comments[0].text==="Just this one" && !room.messages.at(-2).comments[0].ask && JSON.stringify(room.comments)===kept && input.value==="Not yet sent","a typed comment did not go alone");
+    { const real=window.fetch; await textOn(); await choose(words(P[1],"Background 0")); window.fetch=(url,...rest)=>String(url).includes("book-send") ? Promise.reject(new TypeError("offline")) : real(url,...rest);
+      click(asks(),"Polish"); await until(()=>!box.hidden && box.querySelector(".problem").textContent,"no word about the failed request"); window.fetch=real;
+      check(!field().value && names().startsWith("Polish") && !asks().hidden && JSON.stringify(room.comments)===kept,"a failed request left something behind"); box.querySelector(".comment-delete").click(); }
+    input.value=""; input.dispatchEvent(new Event("input")); $("toast").hidden=true; }
 };
 // The first /revise in a project without main.tex asks for the manuscript.
 {

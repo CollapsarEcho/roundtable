@@ -671,10 +671,10 @@ function land(target) {
   card.scrollIntoView({ block: "center" });
 }
 
-function openThread(id, pending = false, how = "chosen") {
-  if (how !== "kept") closeDrawer();
-  if (pending && room?.id === id) return land(pending);
+// The chat leaves the screen. Words not sent yet wait for its return.
+function leaveThread() {
   if (events) events.close();
+  events = null;
   book.close(true);
   notation.configure();
   if (room) {
@@ -687,9 +687,29 @@ function openThread(id, pending = false, how = "chosen") {
   showEmpty(false);
   $("send").disabled = true;
   $("send-error").textContent = $("text").value = "";
+  if (journal.open) journal.close();
+}
+
+// The name in the sidebar leads back to the start page.
+function goHome() {
+  closeDrawer();
+  leaveThread();
+  $("title").textContent = "";
+  document.title = "Roundtable";
+  history.replaceState(null, "", location.pathname);
+  sit(overview.seats || KINDS);
+  drawEmpty();
+  drawSide();
+  refresh().catch(() => {});
+}
+$("home").onclick = goHome;
+
+function openThread(id, pending = false, how = "chosen") {
+  if (how !== "kept") closeDrawer();
+  if (pending && room?.id === id) return land(pending);
+  leaveThread();
   $("title").textContent = "Loading…";
   history.replaceState(null, "", "#" + id);
-  if (journal.open) journal.close();
   const stream = events = new EventSource("/api/threads/" + id + "/events");
   stream.onmessage = ({ data }) => {
     if (events !== stream) return;

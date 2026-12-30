@@ -3,7 +3,7 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still, foot} = reader;
+  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still, foot, post, writer} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
@@ -176,6 +176,9 @@ function makeComments(reader) {
     return ["“",...notation.parts(part),part.length < text.length ? "…”" : "”"];
   }
 
+  // What needs no words of its own goes out with one tap. What each request means stands in comments.py.
+  const asksFor = c => [["polish","Polish"],["shorten","Shorten"],c.parts.length > 1 ? ["merge","Merge"] : ["connect","Connect"]];
+
   // The same form stands next to the words, and in the list above the message box.
   function form(c, place) {
     const quote = quoteOf(c), old = c.text;
@@ -184,10 +187,22 @@ function makeComments(reader) {
     words.title = "Show in the text";
     const trash = action(icon("trash",false),() => c.id ? remove(c) : shut(),"comment-delete");
     trash.setAttribute("aria-label",trash.title = "Delete comment");
-    const save = action("Save",() => keep(),"primary");
+    const save = action("Save",() => keep(),"comment-save");
+    save.title = "Keep it for later";
+    const go = action(icon("above",false),() => { if (input.value.trim()) sendOff(); },"comment-send");
+    const to = recipients();
+    go.dataset.agent = to.length > 1 ? BOTH : to[0];
+    go.setAttribute("aria-label",go.title = (to.length > 1 ? "Ask for feedback from " : "Send to ") + crowd(go.dataset.agent));
+    const asks = c.id ? null : el("div",{class:"comment-asks",role:"group","aria-label":"Send at once"},...asksFor(c).map(([ask,name]) => {
+      const button = action(name,() => put(name,ask,[writer()]));
+      button.title = name + " with " + NAMES[writer()];
+      return button;
+    }));
     const problem = el("p",{class:"problem",role:"alert"});
     const grow = () => {
       save.disabled = !input.value.trim();
+      go.classList.toggle("idle",save.disabled);
+      if (asks) asks.hidden = !save.disabled;
       input.style.height = "auto";
       input.style.height = input.scrollHeight + 2 + "px";
     };
@@ -195,7 +210,7 @@ function makeComments(reader) {
     input.onkeydown = event => {
       if (event.isComposing || event.keyCode === 229) return; // Enter can confirm an IME candidate.
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(); }
-      else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (input.value.trim()) keep(); }
+      else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (input.value.trim()) event.metaKey || event.ctrlKey ? sendOff() : keep(); }
     };
     // Copying right after selecting still takes the selected words, although the cursor is already here.
     input.oncopy = event => {
@@ -204,7 +219,7 @@ function makeComments(reader) {
       event.preventDefault();
     };
     const hint = c.note || (c.id && outdated(c) ? CHANGED : "");
-    box.replaceChildren(words,hint ? el("p",{class:"hint"},hint) : "",input,problem,el("div",{class:"comment-acts"},trash,save));
+    box.replaceChildren(words,hint ? el("p",{class:"hint"},hint) : "",asks || "",input,problem,el("div",{class:"comment-acts"},trash,save,go));
     box.hidden = false;
     field = input;
     if (place) place.append(box);
@@ -274,25 +289,37 @@ function makeComments(reader) {
     else shut();
   }
 
-  async function keep() {
-    const c = editing, text = field.value.trim(), fresh = !c.id;
-    if (!fresh && text === c.text) return shut();
+  function keep() {
+    const text = field.value.trim();
+    if (editing.id && text === editing.text) return shut();
+    return put(text);
+  }
+  // Without waiting for others. The words in the message box stay there.
+  function sendOff() {
+    const text = field.value.trim();
+    return put(text,text === editing.text ? editing.ask : undefined,recipients());
+  }
+
+  // Saves the comment, and with `to` also sends it at once. The server does both or nothing.
+  async function put(text, ask, to) {
+    const c = editing, fresh = !c.id;
     const next = {...c,id:c.id || [...crypto.getRandomValues(new Uint8Array(6))].map(n => n.toString(16).padStart(2,"0")).join(""),
-      text,state:"open",note:""};
+      text,ask,state:to?.length === 1 ? "sent" : "open",note:""};
     const before = room.comments, chat = room.id;
     room.comments = fresh ? [...before,next] : before.map(x => x.id === c.id ? next : x);
     choices.delete(next.id);
     shut();
     if (fresh) getSelection().removeAllRanges();
     draw();
-    try { await call("-comment",{id:next.id,path:next.path,parts:next.parts,text}); }
+    const comment = {id:next.id,path:next.path,parts:next.parts,text,ask};
+    try { await (to ? post(comment,to) : call("-comment",comment)); }
     catch (error) {
       if (room?.id !== chat) return;
       // Nothing typed is lost: the window opens again with it.
       room.comments = before;
       draw();
       open(c);
-      field.value = text;
+      field.value = fresh && ask ? "" : text;
       field.dispatchEvent(new Event("input"));
       box.querySelector(".problem").textContent = error.message;
     }
@@ -313,7 +340,7 @@ function makeComments(reader) {
     const before = room.comments;
     room.comments = [...before,{...c,state:"open"}];
     draw();
-    try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text}); }
+    try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text,ask:c.ask}); }
     catch (error) { room.comments = before; draw(); toast(error.message); }
   }
 
@@ -433,7 +460,7 @@ function makeComments(reader) {
         let now = (room.comments || []).find(x => x.id === c.id);
         const revised = room.messages.some(x => x.answers?.some(a => a.id === c.id && a.change));
         if (!now && c.parts && !revised && active()) {
-          restore({id:c.id,path:c.path,parts:c.parts,text:c.text});
+          restore({id:c.id,path:c.path,parts:c.parts,text:c.text,ask:c.ask});
           now = room.comments.find(x => x.id === c.id);
         }
         if (now && state(now) === "open") {

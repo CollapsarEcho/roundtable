@@ -209,6 +209,10 @@ I wrote the first draft.}
     r.Room._call = lambda self, who, stage, *args: "It is." if self.data["messages"][-1]["text"] == "Is that right?" else waiting_reply(args[-1].reading["notes"]) if stage == "rewrite" and re.search(r"[\n“]Set \d", args[-1].reading["notes"]) else "**1.** Cut it.\n\n**2.** Join them.\n\n**3.** Keep it." if stage == "paired_answer" else (
         "**1.** Shorter.\n\n**2.** Joined.\n\n**3.** The reader needs it.\n\n```edits\n" + "".join(
             f"[{at}]\n<<<<<<<\n{whole(i, 'Background')}\n=======\n{whole(i, 'Setting')}\n>>>>>>>\n" for at, i in edits) + "```")
+    others = r.Room._call
+    # Comments sent on their own: a button, and one that was typed.
+    r.Room._call = lambda self, who, stage, *args: "Fine as it is." if stage == "rewrite" and re.search(
+        "light edit|Just this one", args[-1].reading["notes"]) else others(self, who, stage, *args)
     done = threading.Event()
     app.start_reports(interval=0.1)
     class Handler(r.Handler):

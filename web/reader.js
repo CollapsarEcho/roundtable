@@ -2257,6 +2257,9 @@ function makeReader() {
       const area = readingArea();
       if (spot.top < area.top+20 || spot.bottom > area.bottom-90) panel.scrollTop += spot.top - area.top - Math.min(area.line,area.height*.3);
     },
+    // One comment on its own. A change has one writer: with both chosen, the one who wrote the latest change goes on.
+    post:(comment,targets) => call("-send",{mode:"ask",comment,targets,seen:seen(comment.parts.map(p => p.key)),locale:navigator.language}),
+    writer:() => { const to = recipients(); return to.length === 1 ? to[0] : room.messages.findLast(m => everyone.includes(m.who) && m.proposals?.length)?.who || lead(); },
     redraw() { context(); composer(); }});
   document.addEventListener("selectionchange",() => { if (active() && !getSelection().isCollapsed) cancelSwipe(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(true); });
