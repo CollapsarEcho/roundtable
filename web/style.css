@@ -1088,7 +1088,7 @@ textarea:is(.raw-passage, .instructions) { width: 100%; resize: vertical; paddin
 .led > .run-in.run-in { float: left; margin: 0 calc(.75em - var(--text-inset)) 0 0; padding: 0; font-size: 1em; line-height: inherit; }
 #book-pages .led > .run-in .tex-preview { display: inline-block; height: 1em; line-height: 1; overflow: visible; vertical-align: baseline; }
 .led:has(> .book-para[hidden]) { display: flow-root; }
-.led:has(> .book-para[hidden]) > .book-number { display: none; }
+.led:has(> .book-para[hidden]) > .book-number, .led:has(> .titled[hidden]):has(> .book-para[hidden]) { display: none; }
 /* The gap above each paragraph holds its number, so the text keeps the full width. */
 .book-number {
   position: relative; display: flex; align-items: center; width: fit-content; min-width: 44px; height: 24px; padding: 4px var(--text-inset) 0;

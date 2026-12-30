@@ -733,11 +733,11 @@ Closing words.
             self.room.paper("book-edit",dict(path=path,at=b["key"],was=b["text"],text=text))
         title = next(b for b in blocks if b.get("text")=="Noise in $x_2$.")
         listed, equation, cells = next(b for b in blocks if b.get("text")=="Not listed"), *[b for b in blocks if "source" in b]
-        for wrong in ("Two\n\nparts","Open {","$x"," "):
+        for wrong in ("Two\n\nparts","Open {","$x"):
             with self.assertRaises(r.UserError):
                 edit(title,wrong)
         self.assertFalse(r.manuscript.fits_title("Two\nlines"))
-        for wrong in ("",r"a &= b",equation["text"].replace("d","\\text{$d}"),equation["text"]+"\nMore.",equation["text"].replace("c &=","{c &="),equation["text"].replace("align","gather",1),
+        for wrong in (r"a &= b",equation["text"].replace("d","\\text{$d}"),equation["text"]+"\nMore.",equation["text"].replace("c &=","{c &="),equation["text"].replace("align","gather",1),
                       equation["text"].replace("c &=","\n\nc &="),equation["text"]+"\n\\begin{align}\nq\n\\end{align}"):
             with self.assertRaises(r.UserError):
                 edit(equation,wrong)
@@ -754,6 +754,37 @@ Closing words.
         self.land(self.last)
         self.assertEqual(wanted,self.last.read_text())  # Comments, labels and line breaks in the source are kept.
         self.assertEqual({},self.room.paper("book",{})["drafts"]["saved"])
+
+    def test_a_title_and_an_equation_can_be_deleted_with_their_commands(self):
+        source = self.OUTSIDE.replace("Not listed}","Not listed}\\label{sec:gone}").replace("\\label{eq:one}","").replace(
+            "\\begin{table}","\\paragraph{Noise in general.}\nMore text about it.\n\n\\begin{table}")
+        self.OUTSIDE = source
+        path, blocks = self.outside()
+        named = lambda words: next(b for b in blocks if words in (b.get("text") or "") and b["kind"]=="prose")
+        def edit(b, text):
+            self.room.paper("book-edit",dict(path=path,at=b["key"],was=b["text"],text=text))
+        for b in (named("Raw & 2"),next(b for b in blocks if "caption" in b)):  # They belong to their float.
+            with self.assertRaises(r.UserError):
+                edit(b,"")
+        title, first, listed, equation = named("Noise in $x_2$."), named("The first words"), named("Not listed"), named("c &= d")
+        for b in (title,first,listed,equation):
+            edit(b,"")
+        shown = {b["key"]: b for c in self.room.paper("book",{})["chapters"] for b in c["blocks"]}
+        self.assertTrue(all(shown[b["key"]].get("deleted") for b in (title,first,listed,equation)))
+        cursor = self.cursor()  # One of them comes back and goes again.
+        self.room.paper("book-restore",dict(cursor,path=path,at=title["key"],stamp=shown[title["key"]].get("stamp") or
+                        next(c["stamp"] for c in self.room.paper("book",{})["chapters"] if c["path"]==path)))
+        edit(title,"")
+        note = self.room.paper("book-copy",self.cursor())["text"]
+        self.assertIn("(Delete these lines and nothing else.)",note)
+        for old, new in re.findall(r"\[Original\]\n(.*?)\n\n\[Replacement\]\n(.*?)(?=\n\nlatex/|\Z)",note,re.S):
+            self.assertEqual(1,source.count(old+"\n"))
+            source = source.replace(old+"\n","" if new.startswith("(Delete") else new+"\n")
+        self.assertNotIn("Noise in $x_2$",source)
+        self.assertNotIn("\\begin{align}",source)
+        self.assertIn("\n\\label{sec:gone}\nText below it.",source)  # References to it still work.
+        self.last.write_text(source)
+        self.assertEqual({},self.room.paper("book",{})["drafts"]["saved"])  # A similar title elsewhere is not the deleted one.
 
     def test_the_contents_go_as_deep_as_the_printed_ones(self):
         main = next(self.p/m for m in r.manuscript.mains(self.p))
@@ -2396,6 +2427,11 @@ class Comments(Base):
         self.assertIn("Marked text, as it is printed:\nEquation", prompt)
         reply, _ = self.ask("**1.** Done.\n**2.** Done.\n```edits\n" + change("C1", 3, "E=mc^2", "E^2=p^2c^2+m^2c^4") + change("C2", 5, "Noise levels.", "Less noise.") + "```", one, two)
         self.assertEqual(2, len(reply["proposals"]))
+        # A title goes with its text, and what is needed of it moves on.
+        three = self.add("Not worth a title.", whole(title), path=self.RESULTS)
+        other, _ = self.ask("**1.** Merged.\n```edits\n" + change("C1", 5, "Noise levels.", "").replace("=======\n\n", "=======\n") + change("C1", 4, "ends here.", "ends here. The noise fell.") + "```", three)
+        self.assertEqual("", other["proposals"][0]["revisions"][title["key"]])
+        self.decide(False, other["proposals"][0]["id"])
         new = equation["text"].replace("E=mc^2", "E^2=p^2c^2+m^2c^4")
         drafts = self.drafts()
         self.assertEqual({new, "Less noise."}, {w for fit in drafts["fitted"].values() for w in fit.values()})

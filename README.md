@@ -34,7 +34,7 @@ The interface is in English. **First read** and **Rewrite** follow the language 
 3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. Tap **Rewrite** between **Discard** and **Accept** to ask the other assistant for a fresh version. They receive your original request and the wording you rejected. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
 4. Choose **Drafts → Copy accepted edits**. Paste the instructions into your project agent to update the files and compile the PDF.
 
-To make a small change yourself, tap the **¶** number above a paragraph, or **Equation** or **Cells** above an equation or table. A small heading opens together with its text. Equations and tables open as TeX and are drawn again when you save. The headings listed in **Contents**, which go as deep as those in your printed paper, stay as they are.
+To make a small change yourself, tap the **¶** number above a paragraph, or **Equation** or **Cells** above an equation or table. A small heading opens together with its text, and disappears if you leave it empty. Equations and tables open as TeX and are drawn again when you save. The headings listed in **Contents**, which go as deep as those in your printed paper, stay as they are.
 
 Swipe sideways on a wide table or equation to see the rest. The reader includes [XCharter Math](web/XCharter-Math-LICENSE.txt) and keeps the original TeX when you select a formula.
 

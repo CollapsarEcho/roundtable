@@ -532,7 +532,7 @@ short. Replacements never overlap. When two comments need the same words changed
 [C2+C3 P4]. The author accepts or rejects all replacements of a comment together, so each comment must work on its own. \
 To insert, repeat the neighbouring words. To delete, leave the lower half empty. To delete a paragraph, copy all of it. \
 To split one, put a blank line in the lower half. To move text, delete it in one place and insert it in the other. \
-A caption or title stays one paragraph. In the TeX of an equation, table or box the \\begin and \\end stay, and so do its labels. Headings marked with #, read-only parts and layout commands stay as they are."""
+A caption or title stays one paragraph. To delete a title or an equation, copy all of it and leave the lower half empty. Otherwise, in the TeX of an equation, table or box the \\begin and \\end stay, and so do its labels. Headings marked with #, read-only parts and layout commands stay as they are."""
 
 
 def said(m):

@@ -597,6 +597,7 @@ function makeReader() {
           for (const key of b.aliases || []) if (!aliases.has(key)) aliases.set(key,b);
           b.keys.add(b.key);
           b.node = el(b.lead ? "span" : b.source ? "div" : "p",{class:"book-para" + (b.source ? " source" : "")});
+          if (b.deleted && b.lead) { b.own.node.remove(); b.own.gone = true; } // The heading goes with its words.
           if (b.deleted) { b.home = section; b.after = section.lastElementChild; continue; } // Listed in Drafts, no longer part of the text.
           stack.forEach(h => h.keys.add(b.key));
           paragraphs.push(b);
@@ -643,9 +644,10 @@ function makeReader() {
     if (b.lead) b.own.title = b.own.label = text; // For the search.
     const changed = candidate()?.revisions[b.key] != null && text !== proposed;
     b.node.hidden = changed && !diff && proposed === "";
+    if (b.lead) b.own.node.hidden = b.node.hidden;
     b.node.classList.toggle("show-diff",changed && diff);
     b.node.dataset.by = candidate()?.who || "";
-    if (b.source) b.node.replaceChildren(draw(b,proposed),...(changed && diff ? [sourceDiff(text,proposed)] : []));
+    if (b.source) b.node.replaceChildren(...(proposed ? [draw(b,proposed)] : []),...(changed && diff ? [sourceDiff(text,proposed)] : []));
     else if (changed && diff && /\n[ \t]*\n/.test(proposed))
       b.node.replaceChildren(changes(text, proposed, prose));
     else if (changed && diff && (candidate()?.book.join || flat(text) !== flat(proposed)))
@@ -1530,7 +1532,7 @@ function makeReader() {
     for (const k of at.keys()) {
       const b = blocks.get(k);
       if (b.deleted) { // It has no line in the text.
-        const line = el("div",{class:"book-line"},el("span",{class:"book-number","data-number":b.mark || "¶"}),b.node);
+        const line = el("div",{class:"book-line"},el("span",{class:"book-number","data-number":b.mark || "¶"}),b.lead ? el("strong",{},b.node) : b.node);
         b.node.dataset.block = k;
         if (b.after?.isConnected) b.after.parentElement.matches(".led") ? b.after.parentElement.before(line) : b.after.after(line); else b.home.prepend(line);
         past.lines.push(line);
@@ -1665,11 +1667,11 @@ function makeReader() {
   }
 
   function nameSave() {
-    const empty = one => !one.field.value.trim(), whole = hand.b.source || hand.b.caption != null; // It only goes with the command around it.
-    const cut = empty(hand) && !whole;
+    const empty = one => !one.field.value.trim(), whole = !!hand.b.float; // A caption and the cells of a table stay in it.
+    const cut = hand.all.every(empty) && !whole;
     hand.save.textContent = cut ? "Delete" : "Save";
     hand.save.className = cut ? "danger" : "primary";
-    hand.save.disabled = !!hand.sending || empty(hand.all[0]) && (hand.all.length > 1 || whole);
+    hand.save.disabled = !!hand.sending || empty(hand) && whole;
   }
 
   function fitHandEditor() {
@@ -1899,7 +1901,7 @@ function makeReader() {
       const query = flat(box.value).toLowerCase();
       if (!query) return;
       for (const b of blocks.values()) {
-        if (b.kind === "prose" && !running(b)) continue; // A title is found as a heading.
+        if (b.gone || b.kind === "prose" && !running(b)) continue; // A title is found as a heading.
         const text = flat(b.kind==="heading" ? b.title : current(b));
         const i = text.toLowerCase().indexOf(query);
         if (i<0) continue;

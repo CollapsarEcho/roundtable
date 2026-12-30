@@ -76,7 +76,7 @@ await checkEditing(paraList);
   led().scrollIntoView({block:"center"}); await tick();
   open(text()); check(fields().map(f=>f.value).join("|")==="Fit of $x_2$.|The text goes on beside its title." && fields()[0].matches(".title"),"title and text "+fields().map(f=>f.value));
   check(fields()[0].getBoundingClientRect().bottom<=fields()[1].getBoundingClientRect().top+1 && !led().querySelector(".run-in").checkVisibility({visibilityProperty:true}),"the fields overlap, or the old title shows");
-  put(fields()[0]," "); check(own.querySelector(".hand-acts").lastElementChild.disabled,"a title can be emptied");
+  const name=()=>own.querySelector(".hand-acts").lastElementChild; put(fields()[0]," "); check(name().textContent==="Save" && !name().disabled,"a title cannot go"); put(fields()[1],""); check(name().textContent==="Delete","title and text cannot go together "+name().textContent);
   put(fields()[0],"Bias of $x_2$."); put(fields()[1],"The text goes on."); await book.sync(true);
   check(fields().map(f=>f.value).join("|")==="Bias of $x_2$.|The text goes on.","reloading lost the title");
   await done("title and text",()=>led().querySelector(".run-in").textContent.startsWith("Bias of") && text().textContent==="The text goes on.");
@@ -87,6 +87,10 @@ await checkEditing(paraList);
   $("book-menu").click(); await until(()=>pages.querySelector(".draft-head"),"no drafts"); [...pages.querySelectorAll(".draft-head")].find(h=>h.textContent.includes("Equation")).click(); await settled(); // Drawn, with its source below.
   check(formula()?.querySelector("mfrac") && formula().querySelector(".source-diff ins")?.textContent.includes("frac") && !/false|undefined/.test($("book-actions").textContent),"the changed equation "+$("book-actions").textContent); click($("book-actions"),"Done"); await settled(); check(!formula().querySelector(".source-diff"),"the comparison stays");
   open(cells()); check(fields()[0].value.startsWith("\\begin{tabular}{lr}"),"source of the table"); put(fields()[0],fields()[0].value.replace("27","31")); await done("the table",()=>cells().querySelector("table")?.textContent.includes("31"));
+  { // The title goes with its text, comes into sight again in Drafts, and Undo brings it back.
+    const heads=own.querySelectorAll(".chapter-title").length, bold=()=>own.querySelector(".run-in"), draft=async word=>{ $("book-menu").click(); await until(()=>pages.querySelector(".draft-head"),"no drafts"); [...pages.querySelectorAll(".draft-head")].find(h=>h.textContent.includes(word)).click(); await settled(); };
+    open(text()); put(fields()[0],""); await done("a text without its title",()=>!bold() && own.querySelectorAll(".chapter-title").length===heads-1 && own.textContent.includes("The text goes on."));
+    await draft("Fit of"); check(own.querySelector("strong .book-para del")?.textContent.includes("Bias"),"the deleted title is not shown"); click($("book-actions"),"Undo"); await until(()=>bold()?.textContent.startsWith("Bias of") && $("book-actions").hidden,"the title did not come back "+$("toast").textContent); await settled(); }
   // A comment on what is printed there reaches the source.
   const words=(node,word)=>{ const walk=document.createTreeWalker(node,NodeFilter.SHOW_TEXT), range=document.createRange(); for(let n; n=walk.nextNode();) if(n.data.includes(word)){ range.setStart(n,n.data.indexOf(word)); range.setEnd(n,n.data.indexOf(word)+word.length); return range; } };
   const one=book.comments.pick(words(cells(),"Raw")).parts, all=book.comments.pick(words(formula(),"c")).parts, title=book.comments.pick(words(led().querySelector(".run-in"),"Bias")).parts;

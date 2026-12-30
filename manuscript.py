@@ -93,12 +93,19 @@ def mark(b):
 
 def alone(b):
     """The words of a caption or title, or the source of an equation, table or box. They stay inside their command, so they
-    cannot be joined, split or deleted."""
+    cannot be joined or split."""
     return "caption" in b or "lead" in b or "source" in b
+
+
+def removable(b):
+    """A title or a displayed equation can go together with its command. A caption and the cells of a table belong to their float."""
+    return "lead" in b or "source" in b and "float" not in b
 
 
 def fits(b, text):
     """Whether the new words of such a place still fit their command. Returns what is wrong, or None."""
+    if not text.strip() and removable(b):
+        return None
     if "lead" in b:
         return None if fits_title(text) else "A title stays in one line. Check { }, $ and %."
     if "caption" in b:
@@ -505,7 +512,7 @@ def chapter(project, path, refs=None, listed=None):
         name = plain(re.sub(r"(?<!\\)[_^]", "", text)).rstrip(".")
         blocks[-1]["titled"] = True  # The contents of the reader leave it out as well.
         blocks.append(dict(key=key, kind="prose", lead=True, text=text, line=i+1, end_line=i+1, number=name if len(name) <= 48 else name[:47].rstrip() + "…",
-                           around=[line[:a], line[a+len(text):]], **({"section": section or title} if paper else {})))
+                           around=[line[:a], line[a+len(text):]], bare=(line[:line.index(heading[0])] + line[a+len(text)+1:]).strip(), **({"section": section or title} if paper else {})))
 
     def flush(i):
         nonlocal start
@@ -709,6 +716,8 @@ def wording(text):
 def still_there(deleted, texts):
     """A paragraph that was reworded in the source has not been deleted."""
     words = deleted.split()
+    if len(words) < 6:  # Short titles resemble each other.
+        return deleted.strip() in (t.strip() for t in texts)
     return bool(words) and any(difflib.SequenceMatcher(None, words, t.split()).ratio() > .6 for t in texts)
 
 
@@ -1181,6 +1190,9 @@ def take_back(project, ident, drafts):
                 text=book["label"] + " · Decision undone")
 
 
+DELETE = ("(Delete this paragraph and leave one blank line between neighboring paragraphs.)", "(Delete these lines and nothing else.)")
+
+
 def handoff(project, messages, base, drafts):
     latest = next((m["id"] for m in reversed(messages) if m.get("book")), None)
     if base != latest:
@@ -1190,7 +1202,7 @@ def handoff(project, messages, base, drafts):
     pieces = []
     for ch in load(project):
         project_layout(ch, layout)
-        ranges = []
+        ranges, lines_only = [], set()  # Lines that go without a paragraph around them.
         for b in ch["blocks"]:
             k = b["key"]
             m = saved.pop(k, None)
@@ -1203,7 +1215,10 @@ def handoff(project, messages, base, drafts):
                 ranges[-1][2].append(m["revisions"][k])
             else:
                 before, after = b.get("around", ("", ""))  # The words of a caption or title share their lines with the command around them.
-                ranges.append([b["line"], b["end_line"], [before + m["revisions"][k] + after]])
+                words = m["revisions"][k]
+                ranges.append([b["line"], b["end_line"], [before + words + after if words or not removable(b) else b.get("bare", "")]])
+                if not words and removable(b):
+                    lines_only.add(b["line"])
         if ranges:
             raw = passage.read_text(project, ch["path"])
             if digest(raw) != ch["stamp"]:
@@ -1217,7 +1232,7 @@ def handoff(project, messages, base, drafts):
             others = re.split(r"(?m)^"+re.escape(before)+"$", raw)
             if len(others) != 2 or after and any("\n"+after+"\n" in "\n"+part+"\n" for part in others):
                 raise ValueError(f"The accepted words, or the ones they replace, stand in {ch['title']} twice. Check line {start}.")
-            pieces.append(f"{ch['path']} · L{start}\n[Original]\n{before}\n\n[Replacement]\n{after or '(Delete this paragraph and leave one blank line between neighboring paragraphs.)'}")
+            pieces.append(f"{ch['path']} · L{start}\n[Original]\n{before}\n\n[Replacement]\n{after or DELETE[start in lines_only]}")
     if saved:
         places = list(dict.fromkeys(m["book"]["label"] for m in saved.values()))
         raise ValueError("The original text of an accepted edit changed: " + ", ".join(places[:3]) +
