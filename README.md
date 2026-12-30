@@ -1,18 +1,18 @@
 # Roundtable
 
-**Revise a LaTeX paper with two AI assistants.** Highlight a sentence and leave a comment. Ask Claude to check the claim and GPT to revise it. If the wording misses the point, choose **Rewrite** to give Claude a turn with the same comment.
+**Revise a LaTeX paper with two AI assistants.** Choose a pair and open your project folder. Highlight a passage, leave a comment and decide which edits to keep.
 
 [Download the latest ZIP](https://github.com/CollapsarEcho/roundtable/releases/latest/download/Roundtable-latest.zip) · [Quick start](#quick-start) · [Review a paper](#review-a-paper) · [Debate](#debate) · [Release notes](https://github.com/CollapsarEcho/roundtable/releases)
 
 <table>
   <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
   <tbody><tr>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-desktop.png" alt="Claude flags a claim about air temperature and GPT revises it beside the manuscript."></a></td>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-phone.png" alt="The same change in the phone reader with Discard, Rewrite and Accept controls."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-desktop.png" alt="The setup page shows connected assistants, available pairings and three example project folders."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-phone.png" alt="The phone setup page shows both assistants and the project folder picker."></a></td>
   </tr></tbody>
 </table>
 
-*The paper and conversations are fictional. Open any image for a full-size view.*
+*Open any image for a full-size view. The example projects, paper and conversations are fictional.*
 
 ## Review a paper
 
@@ -35,6 +35,14 @@ Send the comment to one assistant or both. **Save** lets you collect comments an
 ### 2. Review the change and choose Discard, Rewrite or Accept
 
 Choose **Use feedback** on Claude’s reply and ask GPT to correct the claim. Open **View changes** to see the whole paragraph. The old wording fades to grey. GPT’s proposed text appears in blue.
+
+<table>
+  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
+  <tbody><tr>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-desktop.png" alt="Claude flags a claim about air temperature and GPT revises it beside the manuscript."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/revision-phone.png" alt="The same change in the phone reader with Discard, Rewrite and Accept controls."></a></td>
+  </tr></tbody>
+</table>
 
 <p align="center"><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/gpt-edit-desktop.png"><img width="680" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/gpt-edit-desktop.png" alt="GPT changes the claim to a comparison of shaded and sunlit pavement, leaving comfort as an open question."></a></p>
 
@@ -110,14 +118,6 @@ Windows and WSL keep separate sign-ins, chats and drafts. For Claude subscriptio
 ### Open your paper
 
 **Connect your assistants** checks [Codex CLI](https://developers.openai.com/codex/cli/) and [Claude Code](https://code.claude.com/docs/en/quickstart) and shows any commands needed to install them or sign in. Choose the folder containing your paper. In the first chat, type `/revise` and select the manuscript if prompted.
-
-<table>
-  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
-  <tbody><tr>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-desktop.png" alt="The setup page shows connected assistants, available pairings and three example project folders."></a></td>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/setup-phone.png" alt="The phone setup page shows both assistants and the project folder picker."></a></td>
-  </tr></tbody>
-</table>
 
 <details>
 <summary>Assistant pairings, Gemini mode and new chats</summary>
