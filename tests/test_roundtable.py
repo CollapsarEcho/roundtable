@@ -828,9 +828,9 @@ Closing words.
         captions = [b for b in self.with_floats() if "caption" in b]
         text = r.comments.Text(self.p,self.room.drafts)
         old = text.words(captions[0]["key"])
-        self.assertTrue(r.comments.allowed(old,"Another caption.",captions[0]))
+        self.assertIsNone(r.comments.refused(old,"Another caption.",captions[0]))
         for new in ("","First part.\n\nSecond part."):
-            self.assertFalse(r.comments.allowed(old,new,captions[0]))
+            self.assertTrue(r.comments.refused(old,new,captions[0]))
 
     def test_a_first_read_answers_in_the_language_of_the_author(self):
         said = lambda text, **more: dict(who="user", text=text, ts=1, **more)
@@ -876,9 +876,9 @@ Closing words.
 
     def test_a_part_title_can_change_but_stays_a_title(self):
         title = "\\noindent\\textbf{Part I: Learned estimators.}\nBody."
-        self.assertTrue(r.comments.allowed(title,title.replace("Learned","Trained"),False))
+        self.assertIsNone(r.comments.refused(title,title.replace("Learned","Trained"),False))
         for new in ("Body.","Part I: Learned estimators.\nBody.",title.replace("\\noindent","")):
-            self.assertFalse(r.comments.allowed(title,new,False))
+            self.assertTrue(r.comments.refused(title,new,False))
 
     def test_words_around_a_deletion_close_up(self):
         for text,(a,b),left in (("One small step.",(4,9),"One step."),("First. Second.",(0,6),"Second."),("First. Second.",(7,14),"First."),
@@ -1708,7 +1708,7 @@ class Comments(Base):
         self.assertEqual(self.held()[two]["state"], "changed")  # The number is right, so the short word is found there.
         three = self.add("Other.", self.part(1, "drift"))
         self.ask("Done.\n```edits\n" + self.edit("C1", 3, "noise", "scatter") + "```", three)
-        self.assertEqual((self.held()[three]["state"], self.held()[three]["note"]), ("open", r.comments.UNFIT))
+        self.assertEqual((self.held()[three]["state"], self.held()[three]["note"][:len(r.comments.UNFIT)]), ("open", r.comments.UNFIT))
 
     def test_selected_feedback_beats_newer_checks_and_session_cursor(self):
         seen = [self.blocks[0]["key"]] * 2
@@ -2441,6 +2441,54 @@ class Comments(Base):
         self.assertIn(new, note)
         self.assertIn("[Replacement]\n\\paragraph{Less noise.}", note)
 
+    def test_changes_are_refused_only_when_the_paper_would_break(self):
+        labelled = "\\begin{equation}\nE=mc^2 \\label{eq:e}\n\\end{equation}"
+        file = self.p/self.INTRO
+        file.write_text(file.read_text().replace("\\begin{equation}\nE=mc^2\n\\end{equation}", labelled))
+        (self.p/self.RESULTS).write_text("\\chapter{Second}\nThe noise fell by 5\\%, see Eq.~\\ref{eq:e}.\n\n\\noindent It stayed low.\n")
+        blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+        whole = lambda b: dict(key=b["key"], span=[0, len(b["text"])], text=b["text"])
+        change = lambda place, old, new: f"[C1 P{place}]\n<<<<<<<\n{old}\n=======\n{new}{chr(10) if new else ''}>>>>>>>\n"
+        one = self.add("Change it.", whole(blocks[2]))
+        def ask(*edits):
+            reply, prompt = self.ask("Done.\n```edits\n" + "".join(edits) + "```", one)
+            if reply.get("proposals"):
+                self.decide(False, reply["proposals"][0]["id"])
+                return None, prompt
+            return self.held()[one]["note"], prompt
+        new = "\\begin{align}\np &= mv \\label{eq:p}\n\\end{align}"
+        for edits in ([change(3, labelled, labelled.replace("{equation}", "{align}"))],  # Another kind of equation.
+                      [change(3, labelled, ""), change(5, ", see Eq.~\\ref{eq:e}", "")],  # Together with what refers to it.
+                      [change(3, "eq:e", "eq:energy"), change(5, "eq:e", "eq:energy")],
+                      [change(2, "We also saw drift.", "We also saw drift.\n\n" + new + "\n\nIt was slow.")],
+                      [change(2, "We also saw drift.", "We also saw drift.\n" + new)],
+                      [change(2, "We also saw drift.", "\\paragraph{Drift.}\nWe also saw drift.")],
+                      [change(6, "\\noindent It stayed low.", "")]):
+            self.assertIsNone(ask(*edits)[0], edits)
+        for edits, why in (([change(3, labelled, "")], "still refer to the label eq:e"), ([change(3, "eq:e", "eq:x")], "still refer to the label eq:e"),
+                           ([change(2, "drift.", "drift.\n" + new.replace("eq:p", "eq:e"))], "eq:e exists already"),
+                           ([change(2, "drift.", "\\emph{drift.")], "open"), ([change(2, "drift.", "drift.\n\\begin{align}\na")], "open"),
+                           ([change(2, "We also", "\\section{Drift}\nWe also")], "heading to the contents"), ([change(2, "no such words here", "x")], "not there")):
+            note, _ = ask(*edits)
+            self.assertIn(why, note)
+        self.assertIn("Your last change for this comment was not taken over: It quotes words", ask(change(2, "drift.", "noise."))[1])
+        # A new equation between blank lines is a block of its own once it is in the source.
+        reply, _ = self.ask("Done.\n```edits\n" + change(2, "We also saw drift.", "We also saw drift.\n\n" + new + "\n\nIt was slow.") + "```", one)
+        self.decide(True, reply["proposals"][0]["id"])
+        self.assertIn(new, self.drafts()["drawn"])
+        note = self.room.paper("book-copy", dict(base=self.room.data["messages"][-1]["id"], draft=self.room.drafts.version))["text"]
+        file.write_text(file.read_text().replace("We also saw drift.", note.split("[Replacement]\n")[1].strip()))
+        self.assertEqual({}, self.room.paper("book", {})["drafts"]["saved"])
+        texts = [b["text"] for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"]]
+        self.assertEqual((texts.count(new), texts.count("It was slow.")), (1, 1))  # Not once more from the draft.
+        # By hand the same holds.
+        blocks = [b for ch in self.room.paper("book", {})["chapters"] for b in ch["blocks"] if b["kind"] == "prose"]
+        equation = next(b for b in blocks if b["text"] == labelled)
+        edit = lambda b, text: self.room.paper("book-edit", dict(path=self.INTRO, at=b["key"], was=b["text"], text=text))
+        with self.assertRaisesRegex(r.UserError, "still refers to eq:e"):
+            edit(equation, "")
+        edit(blocks[0], blocks[0]["text"] + "\n\n\\begin{equation*}\nq\n\\end{equation*}")
+
     def test_an_answer_settles_a_comment_and_silence_does_not(self):
         one, two, three = [self.add(t, self.part(0, "large")) for t in ("What is this?", "And this?", "Shorter.")]
         reply, prompt = self.ask("**1.** Drift.\n\n**3.** Kept, it has 2 numbers.", one, two, three)
@@ -2559,8 +2607,9 @@ class Comments(Base):
         self.assertEqual(self.held()[d]["state"], "open")
         reply, _ = self.ask("Cut off\n```edits\n[C1 P3]\n<<<<<<<\nA last", d)
         self.assertEqual((reply["text"], self.held()[d]["state"]), ("Cut off", "open"))
-        reply, _ = self.ask("Label\n```edits\n" + self.edit("C1", 3, "A last", "\\label{x}A last") + "```", d)
+        reply, _ = self.ask("Label\n```edits\n" + self.edit("C1", 3, "A last", "A last {") + "```", d)
         self.assertNotIn("proposals", reply)
+        self.assertIn("a brace, a $ or an environment open", self.held()[d]["note"])
 
     def test_stop_failure_rewording_and_replacement(self):
         one = self.add("Shorter.", self.part(0, "large"))

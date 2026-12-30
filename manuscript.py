@@ -22,6 +22,8 @@ HEADING = re.compile(r"\\(chapter|section|subsection|subsubsection|paragraph)\*?
                      r"\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})+)\}(?:\\label\{[^}]*\})?$")
 LEVELS = ("chapter", "section", "subsection", "subsubsection", "paragraph")
 EQUATIONS = {"equation", "align", "gather", "multline", "subequations", "eqnarray", "displaymath", "math"}
+ONE_LINE = EQUATIONS - {"subequations"}  # Any of them can take the place of another. So can the tables.
+GRIDS = {"tabular", "tabularx", "tabulary"}
 SETUP = re.compile(r"\\(?:label|markright|markboth|begingroup|endgroup|clubpenalty|widowpenalty|brokenpenalty|addvspace|noindent$|"
                    r"raggedbottom|small$|clearpage|newpage|FloatBarrier|setlength|renewcommand|addcontentsline)\b")
 CHANGED = "The chapter changed. Reopen the reader and check the text before continuing."
@@ -104,41 +106,72 @@ def removable(b):
 
 def fits(b, text):
     """Whether the new words of such a place still fit their command. Returns what is wrong, or None."""
-    if not text.strip() and removable(b):
-        return None
+    if not text.strip():
+        return None if removable(b) or not alone(b) else "It belongs to its figure or table and cannot go alone."
     if "lead" in b:
         return None if fits_title(text) else "A title stays in one line. Check { }, $ and %."
     if "caption" in b:
-        return None if text.strip() and len(fragments(text.strip())) == 1 else "A caption stays one paragraph."
+        return None if len(fragments(text.strip())) == 1 and complete(text) else (
+            "A caption stays one paragraph. Check { } and $.")
     if "source" in b:
         return None if fits_source(b["text"], text) else "Keep the first and last command and check { }, \\begin and \\end."
     return None
 
 
 def fits_source(before, after):
-    """The same environment as before, with everything closed that is opened in it."""
-    bare = lambda text: "\n".join(map(code, text.strip().split("\n")))
-    old, new = bare(before), bare(after)
-    ends = lambda text: re.match(r"\\begin\{[^}]*\}|\\\[|\\IfFileExists\b|", text)[0]
-    start = ends(old)
-    stop = {r"\[": r"\]", r"\IfFileExists": "}"}.get(start, start.replace("begin", "end"))
-    if not (new.startswith(start) and new.endswith(stop)) or len(fragments(after.strip())) > len(fragments(before.strip())):
+    """The same kind of environment as before, with everything closed that is opened in it, and nothing behind it."""
+    old, new = bare(before).strip(), bare(after).strip()
+    first = lambda text: re.match(r"\\begin\{([^}]*)\}|\\\[|\\IfFileExists\b|", text)
+    a, b = first(old), first(new)
+    kind = lambda m: next((group for group in (ONE_LINE, GRIDS) if (m[1] or "displaymath").rstrip("*") in group and m[0] != r"\IfFileExists"), m[0])
+    if not b[0] or a[0] != b[0] and kind(a) != kind(b) or len(fragments(after.strip())) > len(fragments(before.strip())):
         return False
-    depth, dollars, opened = 0, 0, []
-    for m in re.finditer(r"\\(begin|end)\{([^{}]*)\}|\\.|[{}$]", new, re.S):
-        if m[1] == "begin":
-            opened.append(m[2])
-        elif m[1] == "end":
-            if not opened or opened.pop() != m[2]:
-                return False
-            if not opened and start.startswith(r"\begin") and m.end() != len(new):
-                return False  # Something new behind it.
+    if not new.endswith({r"\[": r"\]", r"\IfFileExists": "}"}.get(b[0], b[0].replace("begin", "end"))):
+        return False
+    ends = closing(new)
+    return ends is not None and (not b[1] or ends[:1] == [len(new)])
+
+
+def bare(text):
+    return "\n".join(map(code, text.split("\n")))
+
+
+def closing(text):
+    """Where the outer environments of this source end, or None if a brace, a formula or an environment stays open."""
+    depth, dollars, opened, ends = 0, 0, [], []
+    for m in re.finditer(r"\\(begin|end)\{([^{}]*)\}|\\.|[{}$]", bare(text), re.S):
+        if m[1] == "begin" or m[0] in (r"\(", r"\["):
+            opened.append(m[2] or m[0])
+        elif m[1] == "end" or m[0] in (r"\)", r"\]"):
+            if not opened or opened.pop() != (m[2] or {r"\)": r"\(", r"\]": r"\["}[m[0]]):
+                return None
+            if not opened:
+                ends.append(m.end())
         else:
             depth += {"{": 1, "}": -1}.get(m[0], 0)
             dollars += m[0] == "$"
             if depth < 0:
-                return False
-    return not depth and not opened and not dollars % 2
+                return None
+    return None if depth or opened or dollars % 2 else ends
+
+
+def complete(text):
+    return closing(text) is not None
+
+
+def labels(text):
+    return set(re.findall(r"\\label\s*\{([^{}]*)\}", bare(text)))
+
+
+def pointed(text):
+    """The labels that this text refers to."""
+    return {name.strip() for names in re.findall(r"\\(?!href)[A-Za-z]*ref\*?\s*(?:\[[^\]]*\])?\{([^{}]*)\}", bare(text)) for name in names.split(",")}
+
+
+def needed(before, after, others):
+    """A label that these new words drop although other places still refer to it, or None."""
+    lost = set().union(*map(labels, before)) - set().union(*map(labels, after))
+    return min(lost & set().union(others, *map(pointed, after)), default=None)
 
 
 def environment(text):
@@ -738,11 +771,21 @@ def settle(project, drafts):
     found = {}
     for ch in chapters:
         path, source = ch["path"], {b["key"] for b in ch["blocks"]}
-        texts = [wording(b["text"]) for b in ch["blocks"] if b["kind"] == "prose"]
+        prose = [b for b in ch["blocks"] if b["kind"] == "prose"]
+        texts = [wording(b["text"]) for b in prose]
+        # Something new beside a paragraph that stays as it was: the original is still there, so look for all of it in a row.
+        for m in layout:
+            split = m["book"].get("split")
+            at = next((i for i, b in enumerate(prose) if b["key"] == m["book"]["at"]), None) if split and m["book"]["path"] == path else None
+            if at is None:
+                continue
+            row = [t for k in split if (t := wording(unsettled.get(k, m)["revisions"].get(k, "")))]
+            if any(texts[i:i+len(row)] == row for i in range(max(0, at-len(row)+1), at+1)):
+                found.update({k: unsettled[k]["id"] for k in split if k in unsettled})
         project_layout(ch, layout)
         active = {b["key"] for b in ch["blocks"]}
         for k, m in unsettled.items():
-            if m["book"]["path"] != path:
+            if m["book"]["path"] != path or k in found:
                 continue
             text = m["revisions"][k]
             here = digest(path + "\0" + text)
@@ -1012,14 +1055,11 @@ def fragments(text):
 def safe_fragments(parts):
     """Reject breaks inside an argument, a comment or inline mathematics."""
     for i,part in enumerate(parts):
-        if RECORD.match(part) or (i < len(parts)-1 and PAR_END.search(part)):
+        whole = re.search(r"\\end\{[^{}]*\}\s*\Z", part) and complete(part)  # An equation or a list of its own.
+        if RECORD.match(part) or (i < len(parts)-1 and PAR_END.search(part) and not whole):
             return False
         body = re.sub(r"\\par\s*\\endgroup\s*\Z", "", part).strip()
-        if not body or re.search(r"(?m)^\[P\d+\]|\\(?:begin|end|chapter|section|subsection|par)\b|(?<!\\)%", body):
-            return False
-        clean = re.sub(r"\\[{}$]", "", body)
-        if (clean.count("{") != clean.count("}") or clean.count("$") % 2 or
-                clean.count(r"\(") != clean.count(r"\)") or clean.count(r"\[") != clean.count(r"\]")):
+        if not body or re.search(r"(?m)^\[P\d+\]|\\(?:chapter|section|subsection|par)\b|(?<!\\)%", body) or not complete(body):
             return False
     return True
 
@@ -1143,8 +1183,13 @@ def edit_paragraph(project, body, drafts):
     new = text.replace("\r\n", "\n") if "source" in b else rewrap(now, text.replace("\r\n", "\n"))
     if wrong := fits(b, new):
         raise ValueError(wrong)
-    if "source" not in b and new.strip() and safe_fragments([now]) and not safe_fragments(fragments(new.strip())):
+    if "source" not in b and new.strip() and (safe_fragments([now]) and not safe_fragments(fragments(new.strip())) or
+                                              complete(now) and not complete(new)):
         raise ValueError("Check { }, $ and commands such as \\begin or \\section.")
+    if labels(now) - labels(new):
+        texts = [wording_now(x, saved) if x["kind"] == "prose" else x["text"] for c in load(project) for x in c["blocks"] if x["key"] != key]
+        if label := needed([now], [new], set().union(*map(pointed, texts))):
+            raise ValueError(f"The text still refers to {label}. Keep its \\label, or change those references first.")
     before, changes = applied(book, [b], saved, [new if new.strip() else ""], uuid.uuid4().hex)
     return dict(book=book, writing="decision", hand=True, previous=before, revisions=changes, text=book["label"] + " · Edited by hand")
 

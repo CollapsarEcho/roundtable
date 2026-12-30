@@ -45,7 +45,7 @@ const notation = (() => {
   // Bounded TeX delimiters. A bare currency sign or escaped dollar stays text.
   const formula = /(?<!\\)\$\$(?:\\.|[^\\$]){1,8192}\$\$|(?<!\\)\$(?![\s$])(?:\\.|[^\\$]){1,4096}(?<!\s)\$|\\\([\s\S]{1,4096}?\\\)|\\\[[\s\S]{1,8192}?\\\]/g;
   const command = /\\(textsuperscript|textsubscript|eqref|ref)\*?\s*\{([^{}\n]{1,160})\}/;
-  const styles = {textbf:"strong", textit:"i", emph:"em", texttt:"code", me:"strong", mbox:"span", pubdoi:"span", textgray:"small", url:"span"};
+  const styles = {textbf:"strong", textit:"i", emph:"em", texttt:"code", me:"strong", mbox:"span", pubdoi:"span", textgray:"small", url:"span", paragraph:"strong", subsubsection:"strong"};
   // Match a whole argument, including escaped braces and nested commands.
   // Limit nesting so malformed input stays literal without unbounded recursion.
   function argument(depth) {
@@ -62,7 +62,8 @@ const notation = (() => {
   const href = new RegExp("\\\\href\\{[^{}\\n]*\\}\\{(?<linkText>" + field + ")\\}");
   const group = /(?<![\\\w])\{(?<literal>[a-zA-Z0-9]+)\}|\{\\"(?<umlaut>[a-zA-Z])\}/;
   const endGroup = /(?<endGroup>\\par\s*\\end(?:group|\{samepage\})(?:\s*\\(?:small|med|big)skip)?)(?=\s*$)/;
-  const pattern = extra => new RegExp([...[formula, command, styled, cite, meeting, href, group, endGroup].map(r=>r.source),
+  const display = /\\begin\{(?<display>(?:equation|align|gather)\*?)\}[\s\S]*?\\end\{\k<display>\}/; // One that was just written into the text.
+  const pattern = extra => new RegExp([...[formula, command, styled, cite, meeting, href, group, endGroup, display].map(r=>r.source),
     ...extra, /\\(?:[a-zA-Z]+(?:\{\})?|[%&#_$,{}])|~|(?<!-)---?(?!-)/.source].join("|"),"g");
   let atom = pattern([]);
 
@@ -243,6 +244,7 @@ const notation = (() => {
       let piece;
       if (code && raw[0] === "-") continue; // --option
       if (raw.startsWith("$") || raw.startsWith("\\(") || raw.startsWith("\\[")) piece = inline(raw);
+      else if (m.groups.display) piece = render(raw,true);
       else if (m.groups.style) {
         // Keep the invisible delimiters separate so a word inside remains selectable.
         const open = raw.slice(0,raw.indexOf("{")+1);

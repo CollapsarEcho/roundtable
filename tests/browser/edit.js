@@ -12,6 +12,9 @@ if (reduced) {
   CSS.supports = (property, ...args) => property !== "field-sizing" && supports(property, ...args);
 }
 const checkEditing=async paras=>{
+  // An equation or a title that was just written into a paragraph is drawn, not shown as TeX.
+  for(const env of ["equation","align*","gather"]){ const div=el("div",{},...prose("One.\n\\begin{"+env+"}\nx = y^2 \\label{eq:n}\n\\end{"+env+"}\nTwo.")); document.body.append(div); await until(()=>div.querySelector("math"),"a new "+env+" is not drawn"); check(div.querySelector(".tex-display") && !/begin|label/.test([...div.childNodes].filter(x=>x.nodeType===3).map(x=>x.data).join("")),"TeX beside a new "+env); div.remove(); }
+  { const div=el("div",{},...prose("\\paragraph{New title.}\nText.")); check(div.querySelector("strong")?.textContent.includes("New title."),"a new title is not bold "+div.innerHTML); }
   const own=$("book-pages"), area=$("book-actions"), rect=n=>n.getBoundingClientRect(), field=()=>own.querySelector("textarea"), line=n=>paras()[n].parentElement, acts=()=>own.querySelector(".hand-acts"), keys=()=>[...acts()?.children||[]].map(b=>b.textContent).join();
   const type=text=>{ field().value=text; field().dispatchEvent(new Event("input")); }, tapText=n=>{ getSelection().removeAllRanges(); paras()[n].click(); };
   if(!splitView && $("scroll").offsetHeight){ $("chat-hide").click(); await settled(); }

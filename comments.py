@@ -12,7 +12,8 @@ import passage
 TEXT, QUOTE, PARTS, MOST = 4000, 60_000, 80, 200
 NEAR, MATERIAL = 24_000, 400_000  # What goes along with a turn, and what a model without access to files can get.
 AT = "comment:"  # A change answers a comment, not a paragraph, so this is what it is filed under.
-UNFIT = "The change did not fit the text. The comment is open again."
+UNFIT = "The change did not fit the text."
+OPEN = "The comment is open again."
 SILENT = "The reply does not mention this comment. It is open again."
 CUT = "The reply broke off before this comment was done. It is open again."
 
@@ -385,6 +386,8 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
         shown = quote if len(quote) <= 1600 else quote[:900] + "\n[…]\n" + quote[-600:]
         note = [f"## C{n} · " + ("P" + str(places[0]) + (f"–P{places[-1]}" if len(places) > 1 else "") if places else c["path"]),
                 "Marked text" + (", as it is printed" if any(p.get("shown") for p in c["parts"]) else "") + ("" if intact else " (it has changed since)") + ":", shown, "Comment:", ASKS.get(c.get("ask"), c["text"])]
+        if (c.get("note") or "").startswith(UNFIT):  # Without this the same change would come again.
+            note.append("Your last change for this comment was not taken over: " + (c["note"][len(UNFIT):].replace(OPEN, "").strip() or "it did not follow the format."))
         notes.append("\n".join(note + tried(earlier.get(c["id"]))))
     if listed and message and message.get("feedback"):
         notes.insert(0, "The author asked for feedback on these comments before and chose this reply. Change the text along its lines, "
@@ -417,6 +420,8 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                  marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
                  labels={k: label(text, [k], "") for k in numbers},
                  alone={k: b for k in numbers if manuscript.alone(b := text.blocks[k][1])},
+                 labelled=set().union(*(manuscript.labels(b["text"]) for ch in text.chapters for b in ch["blocks"] if b["kind"] != "prose" and b.get("text"))),
+                 pointed=set().union(*(manuscript.pointed(b["text"]) for ch in text.chapters for b in ch["blocks"] if b["kind"] != "prose" and b.get("text"))),
                  waiting={m["id"]: spots for m, spots in waiting},
                  **({"again": dict(homes={k: old for k, (old, _) in homes.items()}, joined=together(follows))} if homes else {}))
     return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
@@ -532,7 +537,8 @@ short. Replacements never overlap. When two comments need the same words changed
 [C2+C3 P4]. The author accepts or rejects all replacements of a comment together, so each comment must work on its own. \
 To insert, repeat the neighbouring words. To delete, leave the lower half empty. To delete a paragraph, copy all of it. \
 To split one, put a blank line in the lower half. To move text, delete it in one place and insert it in the other. \
-A caption or title stays one paragraph. To delete a title or an equation, copy all of it and leave the lower half empty. Otherwise, in the TeX of an equation, table or box the \\begin and \\end stay, and so do its labels. Headings marked with #, read-only parts and layout commands stay as they are."""
+A caption or title stays one paragraph. To delete a title or an equation, copy all of it and leave the lower half empty. Otherwise the TeX of an equation, table or box stays one environment. A label can go only if nothing refers to it any more. \
+A new equation, list or \\paragraph title is written into the text, set off by blank lines or not. Headings marked with #, read-only parts and layout commands stay as they are."""
 
 
 def said(m):
@@ -614,7 +620,7 @@ def task(reading, folder):
 
 HEADER = re.compile(r"(?m)^\[C(\d+(?:[ ]*[+,][ ]*C?\d+)*)[ ]+P(\d+)\][ \t]*\n")
 PAIR = re.compile(r"(?ms)^<{5,}[^\n]*\n(.*?)^={5,}[ \t]*\n(.*?)^>{5,}[^\n]*(?:\n|\Z)")
-KEPT = r"\\(?:par\s*\\endgroup|noindent|label\{[^{}]*\}|textbf\{Part\s)"
+KEPT = r"\\(?:par\s*\\endgroup|noindent|textbf\{Part\s)"
 
 
 def exact(text, words, near):
@@ -640,17 +646,26 @@ def spotted(reading, named, old, who):
     return found[0] if len(found) == 1 else (named, None)
 
 
-def allowed(before, after, alone):
-    if alone:
-        return not manuscript.fits(alone, after) and len(after) <= passage.LIMIT and sorted(re.findall(KEPT, before)) == sorted(re.findall(KEPT, after))
+def refused(before, after, alone):
+    """Why these new words cannot stand in the text, or None."""
     parts = manuscript.fragments(after)
-    if re.findall(KEPT, before) != re.findall(KEPT, after):
-        return False
+    if max(map(len, parts)) > passage.LIMIT:
+        return "It is too long."
+    if alone:
+        return manuscript.fits(alone, after)
     if not after:
-        return not manuscript.RECORD.match(before) and not re.search(
-            r"\\(?:begingroup\b|(?:par|endgroup|end\{[^{}]*\}|\\)\s*\Z)", before)
-    return max(map(len, parts)) <= passage.LIMIT and (
-        len(parts) == len(manuscript.fragments(before)) or manuscript.safe_fragments(parts))
+        fixed = manuscript.RECORD.match(before) or re.search(r"\\(?:begingroup\b|(?:par|endgroup|\\)\s*\Z)", before) or not manuscript.complete(before)
+        return "This passage holds commands that the layout needs." if fixed else None
+    if re.findall(KEPT, before) != re.findall(KEPT, after):
+        return "It changes a layout command such as \\noindent."
+    if manuscript.complete(before) and not manuscript.complete(after):
+        return "It leaves a brace, a $ or an environment open."
+    heads = lambda text: len(re.findall(r"\\(?:chapter|section|subsection)\b", text))
+    if heads(after) > heads(before):
+        return "It adds a heading to the contents."
+    if len(parts) != len(manuscript.fragments(before)) and not manuscript.safe_fragments(parts):
+        return "A paragraph would break off inside a command."
+    return None
 
 
 def silent(text, count):
@@ -686,11 +701,11 @@ def revision(reply, reading, cut=False):
     result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **(found.get(n) or left_out.get(n, {}))} for n, c in enumerate(asked, 1)]
     head, *entries = HEADER.split(body)
     if not entries:
-        note = CUT if cut else UNFIT if head.strip() else None
+        note = CUT if cut else f"{UNFIT} {OPEN}" if head.strip() else None
         return text.strip(), [], result({n: dict(note=note) for n in numbers} if note else {})
     # Comments that share a replacement are decided together.
     owner = {n: n for n in numbers}
-    edits, bad, withdrawn = [], set(), set()
+    edits, bad, withdrawn, why = [], set(), set(), {}
     for names, number, content in zip(entries[::3], entries[1::3], entries[2::3]):
         who = [int(n) for n in re.findall(r"\d+", names) if int(n) in owner]
         if not who:
@@ -708,6 +723,7 @@ def revision(reply, reading, cut=False):
             key, spot = spotted(reading, named, old, who)
             if not spot:
                 bad.add(who[0])
+                why.setdefault(who[0], "It quotes words that are not there, or stand there more than once.")
             elif spot[1] != new:
                 edits.append((who[0], dict(path=reading["paths"][key], key=key, at=spot[0], old=spot[1], new=new)))
             else:
@@ -723,14 +739,20 @@ def revision(reply, reading, cut=False):
         if group in unfinished or cut and not mine and not failed:
             outcome.update({n: dict(note=CUT) for n in members})
             continue
-        after = {}
+        after, reason = {}, next((why[n] for n in members if n in why), None)
         for key in dict.fromkeys(e["key"] for e in mine):
             before = reading["words"][key]
             after[key] = replaced(before, [e for e in mine if e["key"] == key])
-            if after[key] is None or not allowed(before, after[key], reading["alone"].get(key)):
-                failed = True
+            if after[key] is None or (problem := refused(before, after[key], reading["alone"].get(key))):
+                failed, reason = True, reason or after[key] is not None and problem or None
+        if not failed and (label := manuscript.needed([reading["words"][k] for k in after], after.values(), set().union(
+                reading.get("pointed", ()), *(manuscript.pointed(t) for k, t in reading["words"].items() if k not in after)))):
+            failed, reason = True, f"Other places still refer to the label {label}."
+        added = set().union(*(manuscript.labels(t) for t in after.values())) - set().union(*(manuscript.labels(reading["words"][k]) for k in after))
+        if not failed and (twice := added & set().union(reading.get("labelled", ()), *(manuscript.labels(t) for k, t in reading["words"].items() if k not in after))):
+            failed, reason = True, f"The label {min(twice)} exists already."
         if failed or not mine:
-            outcome.update({n: dict(note=UNFIT) if failed else {} for n in members})
+            outcome.update({n: dict(note=" ".join(filter(None, (UNFIT, reason, OPEN)))) if failed else {} for n in members})
             continue
         keys = sorted(after, key=list(reading["words"]).index)
         ident = uuid.uuid4().hex[:12]
