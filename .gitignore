@@ -4,6 +4,9 @@
 !/README.md
 !/LICENSE
 !/start.sh
+!/AGENTS.md
+!/CLAUDE.md
+!/share/
 !/roundtable.py
 !/gemini_provider.py
 !/journal.py
@@ -18,3 +21,9 @@
 __pycache__/
 *.pyc
 /web/avatar.png
+/web/app-icon.svg
+# Tools for the maintainer's own computer.
+/tests/preview/
+/tests/test_preview.py
+/tests/test_mobile.py
+/tests/test_start.py
