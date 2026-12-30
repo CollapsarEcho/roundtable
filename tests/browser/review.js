@@ -156,6 +156,10 @@ await until(()=>longQuote.querySelector("math msub"),"expanded quote lost math")
   check($("figure-name").textContent==="Figure B.1" && $("figure-image").getBoundingClientRect().width<=innerWidth+1 &&
     $("figure-close").offsetWidth>=36,"enlarged figure");
   $("figure-close").click();
+  { // Closing a panel gives the focus back to the text that was touched before. No frame may appear around a whole page of it.
+    const framed=n=>{ n.focus({preventScroll:true,focusVisible:true}); return n.matches(":focus-visible") && getComputedStyle(n).outlineStyle!=="none"; }, had=document.activeElement;
+    check(!framed(doc) && !framed(side),"a frame around the whole text"); check(framed($("who"))===!handsOn,"a button on a touch screen keeps a frame, or lacks one on a computer");
+    had.focus({preventScroll:true}); if(document.activeElement!==had) document.activeElement.blur(); }
   check(!viewer.open && doc.offsetWidth,"figure did not close");
 }
 $("book-index").click();

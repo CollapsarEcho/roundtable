@@ -1726,6 +1726,16 @@ function clearKeyboard() {
     for (const name in measures) if (node && node.style.getPropertyValue(name) !== measures[name]) node.style.setProperty(name,measures[name]);
 }
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
+// From the Home Screen the page begins below the status bar and does not know its height. What stands in the middle of the
+// screen has to count it.
+function measureSky() {
+  const app = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  const sides = [screen.width,screen.height], whole = matchMedia("(orientation: portrait)").matches ? Math.max(...sides) : Math.min(...sides);
+  const sky = whole - innerHeight, high = app && matchMedia("(hover: none) and (pointer: coarse)").matches && sky > 0 && sky < 80 ? sky : 0; // A window on a tablet is no full screen.
+  for (const node of [$("login"),$("scroll")]) node.style.setProperty("--sky",high + "px");
+}
+addEventListener("resize",measureSky);
+measureSky();
 // A panel fills up after it opened. A notice over it moves along.
 for (const node of [journal,journal.querySelector("footer")]) new ResizeObserver(() => { if (!$("toast").hidden) placeFloats(); }).observe(node);
 journal.onclose = () => { if (!journal.open) { page++; listing = false; shownStep = null; } };

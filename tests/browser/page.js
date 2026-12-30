@@ -72,11 +72,18 @@ if(!narrow.matches){
   const recent=()=>[...$("recents").querySelectorAll(".shortcut")];
   check(recent().length===2 && recent().every((b,i)=>b.dataset.chat===overview.threads[i].id),"cross-project order");
   const first=recent()[0];
-  { // Before a chat is chosen, the start page stands near the middle, also on a tall screen. Three letters fit their tile.
+  { // Before a chat is chosen, the start page stands a little above the middle of the screen, also of a tall one and below a
+    // status bar that the page cannot see. Three letters fit their tile.
     const kept=room, box=$("scroll").getBoundingClientRect(), mark=recentButton(overview.threads[0],"MRM"), tile=mark.firstElementChild;
     room=null; drawEmpty(); $("log").hidden=true; const seen=$("empty").getBoundingClientRect(), end=$("empty").lastElementChild.getBoundingClientRect().bottom;
-    const middle=(seen.top+end)/2/innerHeight;
-    check(middle>.4 && middle<.54 && end<box.bottom,"the start page is out of place "+[middle,seen.top-box.top,end-box.top,box.height]);
+    check(end<box.bottom,"the start page is cut off");
+    for(const sky of [0,59]){ $("scroll").style.setProperty("--sky",sky+"px"); const r=$("empty").getBoundingClientRect(), above=r.top+sky, below=innerHeight-r.bottom;
+      check(Math.abs(above/below-.8)<.02,"the start page is out of place "+[sky,above,below]); }
+    // The app from the Home Screen finds the height of the status bar on a touch screen, whichever way it is held.
+    const put=(on,name,value)=>Object.defineProperty(on,name,{value,configurable:true}), upright=innerHeight>innerWidth, sky=()=>$("scroll").style.getPropertyValue("--sky");
+    put(navigator,"standalone",true); put(screen,"height",upright ? innerHeight+59 : innerWidth); put(screen,"width",upright ? innerWidth : innerHeight+59);
+    measureSky(); check(sky()===(handsOn ? "59px" : "0px"),"height of the status bar "+sky());
+    delete navigator.standalone; delete screen.height; delete screen.width; measureSky(); check(sky()==="0px","a browser tab has no status bar of its own "+sky());
     $("recents").append(mark); const words=document.createRange(); words.selectNodeContents(tile);
     check(words.getBoundingClientRect().width<=tile.offsetWidth-4,"a label wider than its tile"); mark.remove();
     room=kept; drawEmpty(); $("log").hidden=false; }
@@ -232,8 +239,8 @@ activateCommand("chat");
     Math.abs(seats()[0].getBoundingClientRect().left-seats()[1].getBoundingClientRect().left)<1 && $("scroll").scrollWidth<=$("scroll").clientWidth+1,"model lines on a blank page "+seats().map(b=>b.textContent));
   const ring=$("empty").getBoundingClientRect(), pair=$("empty").querySelector(".seats").getBoundingClientRect();
   check(Math.abs(ring.left+ring.right-pair.left-pair.right)<2,"model lines are not centred");
-  { const room=$("scroll").getBoundingClientRect(), pad=getComputedStyle($("scroll")), above=ring.top-room.top-parseFloat(pad.paddingTop), below=room.bottom-parseFloat(pad.paddingBottom)-ring.bottom;
-    check($("scroll").scrollHeight>$("scroll").clientHeight || Math.abs(above/below-.8)<.03,"an empty chat is not in the middle "+[above,below]); }
+  { const room=$("scroll").getBoundingClientRect(), low=$("composer").hidden ? innerHeight : room.bottom, least=parseFloat(getComputedStyle($("scroll"),"::before").minHeight);
+    check($("scroll").scrollHeight>$("scroll").clientHeight || Math.abs(ring.top/(low-ring.bottom)-.8)<.02 || Math.abs(ring.top-least)<2,"an empty chat is not in the middle "+[ring.top,low-ring.bottom,least]); }
   seats()[1].click(); check(!panel.hidden && [...panel.querySelectorAll("legend")].map(n=>n.textContent).join()==="GPT,"+NAMES[PARTNER],"both settings, the tapped one first");
   const effort=panel.querySelector(".gpt").querySelectorAll("select")[1]; effort.value="medium"; effort.dispatchEvent(new Event("change",{bubbles:true}));
   await until(()=>seats()[1].textContent==="Astra 6.3 · medium","the blank page kept the old effort");

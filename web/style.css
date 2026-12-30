@@ -136,6 +136,10 @@ input:not([type=radio]):not([type=checkbox]), select {
   padding: 6px 12px;
 }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* A frame shows which control the keyboard acts on. Around a whole page of text it says nothing, and it would come up
+   whenever a panel closes and gives the focus back to the text. */
+:is(#book, #journal-body) { outline: none; }
+@media (hover: none) and (pointer: coarse) { :focus-visible:not(input, textarea, select) { outline: none; } } /* Fingers need it only where they type. */
 /* A press shows at once and fades on release: plain controls dim, filled ones darken, rows take a grey ground. */
 :is(button, summary):active:not(:disabled) { opacity: .5; transition-duration: 0s; }
 :is(button.primary, button.danger, #send, #stop, .shortcut):active:not(:disabled) { opacity: 1; filter: brightness(.8); }
@@ -157,8 +161,8 @@ input:not([type=radio]):not([type=checkbox]), select {
 }
 
 /* Login */
-.login { min-height: 100%; display: grid; grid-template-rows: 4fr auto 5fr; justify-items: center; padding: 24px 16px; }
-.login form { grid-row: 2; width: min(360px, 100%); display: grid; gap: 10px; background: var(--card); border-radius: var(--r-l); padding: 36px 32px 32px; box-shadow: var(--lift); }
+.login { min-height: 100%; display: flex; flex-direction: column; align-items: center; padding: 24px 16px; --over: calc(var(--sky, 0px) + 24px); --beneath: 24px; }
+.login form { flex: none; width: min(360px, 100%); display: grid; gap: 10px; background: var(--card); border-radius: var(--r-l); padding: 36px 32px 32px; box-shadow: var(--lift); }
 .login .table-art { width: 104px; margin: 0 auto 6px; }
 .login h1 { font: 600 var(--xl)/1.2 var(--title); text-align: center; margin-bottom: 14px; }
 .login label { font-weight: 600; font-size: var(--m); }
@@ -394,11 +398,13 @@ dialog[open] ~ #shade { display: block; }
 #rename { display: block; height: var(--button); width: 34em; max-width: 100%; min-width: 0; padding: 0 16px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font: 600 var(--m)/1.4 var(--ui); }
 /* Keep screen reader status messages anchored inside the scrolling conversation. */
 .scroll { position: relative; overflow-y: auto; padding: 18px 28px 30px; }
-/* A page without messages: the start page, the first use and an empty chat. Everything on it is one block in the middle of
-   the room. A little less space above than below, as on the login page, or it would seem to sink. What does not fit scrolls. */
+/* A page without messages: login, the start page, the first use and an empty chat. Everything on it is one block in the
+   middle of the whole screen, or of what the message box leaves. A little less space above than below, or it would seem to
+   sink. What stands above and below the page counts as space (--over, --beneath). What does not fit scrolls. */
 .scroll:where(:has(> .empty:not([hidden]))) { display: flex; flex-direction: column; }
-.scroll:where(:has(> .empty:not([hidden])))::before, .scroll:where(:has(> .empty:not([hidden])))::after { content: ""; flex: 5 1 0; }
-.scroll:where(:has(> .empty:not([hidden])))::before { flex-grow: 4; }
+:is(.login, .scroll:where(:has(> .empty:not([hidden]))))::before { content: ""; flex: 4 1 0; min-height: var(--over); margin-top: calc(-1*var(--over)); }
+:is(.login, .scroll:where(:has(> .empty:not([hidden]))))::after { content: ""; flex: 5 1 0; min-height: var(--beneath); margin-bottom: calc(-1*var(--beneath)); }
+.scroll { --over: calc(var(--sky, 0px) + var(--bar-height) + 18px); --beneath: 30px; }
 .scroll:where(:has(> .empty:not([hidden]))) > * { flex: none; width: 100%; }
 .empty { max-width: 30em; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; justify-items: center; text-align: center; }
 .empty .table-art { width: 144px; margin-bottom: 14px; }
@@ -885,7 +891,7 @@ label.who { accent-color: var(--who); }
   #side-shade { display: block; position: absolute; inset: 0 0 auto; height: 100dvh; z-index: 6; touch-action: none; background: rgb(8 10 16 / .5); transition: opacity .18s, visibility .18s; }
   .side-closed #side-shade { opacity: 0; visibility: hidden; }
   .side-closed .side { transform: translateX(-102%); visibility: hidden; }
-  .scroll { padding: 12px 14px 22px; }
+  .scroll { padding: 12px 14px 22px; --over: calc(var(--sky, 0px) + var(--bar-height) + 12px); --beneath: 22px; }
   .log { gap: 16px; }
   textarea.raw-passage { font-size: var(--m); }
   .msg { --avatar: 30px; gap: 9px; }
@@ -1023,7 +1029,7 @@ label.who { accent-color: var(--who); }
   background: var(--user); color: var(--paper); font: 600 11px/16px var(--ui); text-align: center;
 }
 .book-view .scroll, #book { grid-area: 3 / 1; min-width: 0; min-height: 0; }
-#book { grid-row: 2 / 4; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: calc(var(--bars) + 20px) 20px; outline-offset: -2px; }
+#book { grid-row: 2 / 4; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: calc(var(--bars) + 20px) 20px; }
 #book-pages {
   --gutter: 20px; --text-inset: .55em;
   margin: 0 auto; max-width: 748px; padding: calc(var(--bars) + 14px) var(--gutter) calc(48dvh + var(--hold, 0px));
@@ -1667,7 +1673,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .room:not(.apart) > :is(.top,#book-tools) { background: linear-gradient(var(--paper) 40%, transparent); }
   .room:not(.apart) > :is(.top,#book-tools)::after { content: none; }
   .room:not(.apart) > .top { grid-area: 1 / 1; z-index: 5; }
-  .room:not(.apart) > .scroll { grid-area: 1 / 1 / 3; padding-top: calc(var(--head) + 12px); scroll-padding-top: var(--head); }
+  .room:not(.apart) > .scroll { grid-area: 1 / 1 / 3; padding-top: calc(var(--head) + 12px); scroll-padding-top: var(--head); --over: calc(var(--sky, 0px) + var(--head) + 12px); }
   .book-view:not(.apart) > .scroll { grid-row-end: 4; }
   .room:not(.book-view) > .composer { grid-row: 3; }
   /* Hiding the buttons never moves the text being read. */
