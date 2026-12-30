@@ -1,6 +1,6 @@
 # Roundtable
 
-Review a LaTeX paper with two AI assistants. Ask Claude to check a claim, let GPT revise the passage, and decide which edits to keep. Your source files stay unchanged until you hand off the draft.
+**Revise a LaTeX paper with two AI assistants.** Highlight a sentence and leave a comment. Ask Claude to check the claim and GPT to revise it. If the wording misses the point, choose **Rewrite** to give Claude a turn with the same comment.
 
 [Download the latest ZIP](https://github.com/CollapsarEcho/roundtable/releases/latest/download/Roundtable-latest.zip) · [Quick start](#quick-start) · [Review a paper](#review-a-paper) · [Debate](#debate) · [Release notes](https://github.com/CollapsarEcho/roundtable/releases)
 
@@ -12,7 +12,76 @@ Review a LaTeX paper with two AI assistants. Ask Claude to check a claim, let GP
   </tr></tbody>
 </table>
 
-*The paper and conversations in these screenshots are fictional. Open any image for a full-size view.*
+*The paper and conversations are fictional. Open any image for a full-size view.*
+
+## Review a paper
+
+### 1. Select the words and add a comment
+
+In `/revise`, the author highlights **“lowered air temperature”** and asks a question about the results.
+
+> Check this against Table 1.1. What did we actually measure?
+
+Send the comment to one assistant or both. **Save** lets you collect comments and send them together. The phone shows the note as it is written. On the desktop, Claude spots the mismatch. The sensors measured pavement temperature.
+
+<table>
+  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
+  <tbody><tr>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-desktop.png" alt="Claude and GPT discuss the highlighted phrase and the author’s comment about Table 1.1."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-phone.png" alt="The author highlights “lowered air temperature” and adds a comment to the passage."></a></td>
+  </tr></tbody>
+</table>
+
+### 2. Review the change and choose Discard, Rewrite or Accept
+
+Choose **Use feedback** on Claude’s reply and ask GPT to correct the claim. Open **View changes** to see the whole paragraph. The old wording fades to grey. GPT’s proposed text appears in blue.
+
+<p align="center"><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/gpt-edit-desktop.png"><img width="680" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/gpt-edit-desktop.png" alt="GPT changes the claim to a comparison of shaded and sunlit pavement, leaving comfort as an open question."></a></p>
+
+<p align="center"><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/review-controls-desktop.png"><img width="560" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/review-controls-desktop.png" alt="The original comment stays above Changes, Preview, Discard, Rewrite and Accept."></a></p>
+
+- **Discard** keeps the current text and reopens this comment.
+- **Rewrite** sends the other assistant the original request and the wording you rejected. The new version still needs your approval.
+- **Accept** makes this version the starting point for your next edit. The LaTeX source files stay unchanged.
+
+### 3. Ask the other assistant to rewrite the same passage
+
+Here the author chooses **Rewrite**. GPT left pedestrian comfort as an open question. Claude spells out exactly what the study did and did not measure. The new wording appears in orange.
+
+<p align="center"><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/claude-edit-desktop.png"><img width="680" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/claude-edit-desktop.png" alt="Claude reports the 5.2 °C difference across 24 blocks and states that air temperature and pedestrian comfort were unmeasured."></a></p>
+
+<table>
+  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
+  <tbody><tr>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/rewrite-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/rewrite-desktop.png" alt="The conversation shows Rewrite from GPT to Claude. The earlier edit is marked Replaced and the new paragraph is ready for review."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/rewrite-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/rewrite-phone.png" alt="Claude’s alternative appears in orange. The GPT icon on Rewrite shows who would take the next turn."></a></td>
+  </tr></tbody>
+</table>
+
+### 4. Accept and hand off the draft
+
+Use **Preview** to read the paragraph without markup. After **Accept**, open **Drafts** to see the accepted version, inspect earlier suggestions or undo the change. Choose **Copy accepted edits** and paste the instructions into your project agent’s chat to update the LaTeX files and compile the PDF.
+
+<table>
+  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
+  <tbody><tr>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-desktop.png" alt="Drafts shows the accepted Claude revision, the earlier GPT proposal and Copy accepted edits."></a></td>
+    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-phone.png" alt="The phone shows the new text and the accepted change with Earlier, Undo and Copy accepted edits."></a></td>
+  </tr></tbody>
+</table>
+
+<details>
+<summary>Shortcuts, independent reading and language preferences</summary>
+
+Select text and choose **Polish**, **Shorten** or **Connect** to send a request immediately. **Polish** asks the assistant to keep the meaning, terms, numbers, citations and length. **Connect** links a paragraph to the text before it. When you select several paragraphs, **Merge** takes its place and joins them into one.
+
+The interface is in English. **First read** and **Rewrite** follow the language of your instructions and recent comments. You can ask for another language. Edits keep the manuscript's language unless you request a translation. For an independent first read, only a language tag from prior conversations accompanies the selected passage and your optional note. Language detection uses [ELD profiles](languages/NOTICE.txt) locally.
+
+When reviewing or revising a passage, both assistants are asked to consider its role in the section and how it connects to the surrounding paragraphs. For example, a transition in the discussion should build on what the introduction established and what the results support. Your instructions about wording, emphasis and scope take priority. **First read** stays independent.
+
+Choosing **Use feedback** also passes along the checks recorded for that reply, even after the discussion moves on. Quoting a reply, following up on a pending change or switching assistants on the same passage also carries the relevant checks.
+
+</details>
 
 ## Quick start
 
@@ -49,36 +118,7 @@ Click **+** beside a project to start another one, or the name **Roundtable** at
 
 </details>
 
-## Review a paper
-
-### Ask about a specific phrase
-
-Select words and write a comment. Send it now or choose **Save** to collect several notes. Ask one assistant or both. Here the author asks what the sensors measured, and both assistants check the claim against the results table.
-
-<table>
-  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
-  <tbody><tr>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-desktop.png" alt="Two assistants respond to a comment on the highlighted phrase about air temperature."></a></td>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/comments-phone.png" alt="The author selects a phrase and writes a comment asking what the study actually measured."></a></td>
-  </tr></tbody>
-</table>
-
-Choose **Use feedback** on a reply to pass it to the other assistant. Open **View changes** to compare the original wording in grey with the proposed wording in the writer’s colour. **Rewrite** asks the other assistant for a fresh version with your request and the rejected wording. **Accept** saves the edit in the shared Roundtable draft.
-
-<details>
-<summary>Shortcuts, independent reading and language preferences</summary>
-
-Select text and choose **Polish**, **Shorten** or **Connect** to send a request immediately. **Polish** asks the assistant to keep the meaning, terms, numbers, citations and length. **Connect** links a paragraph to the text before it. When you select several paragraphs, **Merge** takes its place and joins them into one.
-
-The interface is in English. **First read** and **Rewrite** follow the language of your instructions and recent comments. You can ask for another language. Edits keep the manuscript's language unless you request a translation. For an independent first read, only a language tag from prior conversations accompanies the selected passage and your optional note. Language detection uses [ELD profiles](languages/NOTICE.txt) locally.
-
-When reviewing or revising a passage, both assistants are asked to consider its role in the section and how it connects to the surrounding paragraphs. For example, a transition in the discussion should build on what the introduction established and what the results support. Your instructions about wording, emphasis and scope take priority. **First read** stays independent.
-
-Choosing **Use feedback** also passes along the checks recorded for that reply, even after the discussion moves on. Quoting a reply, following up on a pending change or switching assistants on the same passage also carries the relevant checks.
-
-</details>
-
-### Edit LaTeX in context
+## Edit LaTeX in context
 
 Select a **¶** number to edit a paragraph, **Equation** to edit a formula or **Cells** to edit a table. The reader shows the TeX for that passage and renders it again when you save.
 
@@ -92,7 +132,7 @@ Select a **¶** number to edit a paragraph, **Equation** to edit a formula or **
 
 Swipe sideways on wide tables and equations. The reader uses [XCharter Math](web/XCharter-Math-LICENSE.txt) and keeps the original TeX when you select a formula. Small headings open with their paragraphs and disappear if left empty. Headings listed in **Contents** stay in place.
 
-### Debate
+## Debate
 
 Use `/debate` to hear independent views before the assistants critique each other’s reasoning. In this example, three measurements cannot establish a daily mean. The assistants agree on a more precise opening for the abstract.
 
@@ -105,18 +145,6 @@ Use `/debate` to hear independent views before the assistants critique each othe
 </table>
 
 Use `/plan` to draft a proposal. Debate reviews and summaries include the other assistant’s recent checks. Plan revisions use the review of the specific version you are updating.
-
-### Hand off accepted edits
-
-Open **Drafts** to review accepted changes or undo one. Choose **Copy accepted edits** and paste the instructions into your project agent’s chat to update the LaTeX files and compile the PDF.
-
-<table>
-  <thead><tr><th width="76%">Desktop</th><th width="24%">Phone</th></tr></thead>
-  <tbody><tr>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-desktop.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-desktop.png" alt="The Drafts panel lists an accepted change alongside the conversation and offers Copy accepted edits."></a></td>
-    <td><a href="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-phone.png"><img width="100%" src="https://raw.githubusercontent.com/CollapsarEcho/roundtable/main/screenshots/handoff-phone.png" alt="The phone Drafts sheet shows the accepted change with Undo and Copy accepted edits."></a></td>
-  </tr></tbody>
-</table>
 
 ## Privacy and updates
 
