@@ -1,0 +1,11 @@
+Efficient Language Detector (ELD) 2.0.3, extra-small language profiles
+Copyright 2023 Nito T.M. (https://github.com/nitotm)
+https://www.npmjs.com/package/eld/v/2.0.3
+Apache License 2.0 (see LICENSE.txt)
+
+Roundtable adapts the UTF-8 word matching logic in Python. The bundled
+data comes from src/ngrams/extrasmall.js. The byte patterns are decoded
+with src/dictionary.js and stored in hexadecimal. The keys for the scores
+are the original language codes and each score includes the base of 53.
+The resulting JSON is compressed with gzip. No JavaScript runs at runtime
+for language identification.

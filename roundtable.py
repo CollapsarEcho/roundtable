@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import journal
+import languages
 import passage
 import comments
 import floats
@@ -742,8 +743,9 @@ STAGES = {
                 "Identify shared assumptions and sources. For each material objection, give the smallest useful check "
                 "and explain how it affects the conclusion. Stay read-only. If you have no substantive objection, "
                 "briefly explain why and end with the following line on its own.\n" + AGREED,
-    "summary": "Close the debate without introducing new arguments. Use four Markdown headings on separate lines, "
-               "in this order, in the language of your reply.\n"
+    "summary": "Close the debate without introducing new arguments. Start with '# Title', a short name for what was settled, "
+               "at most 10 words or 20 Chinese characters. Name the subject and the outcome, not the question or the word consensus. "
+               "Directly below it use four Markdown headings on separate lines, in this order. Write all of it in the language of your reply.\n"
                "## Consensus\nSeparate verified findings, inferences and claims based on one shared source. State if there is no consensus.\n"
                "## Disagreements\nRepresent both positions fairly, including {other}'s reasoning.\n"
                "## Open questions\nExplain how to check gaps in the evidence.\n"
@@ -809,6 +811,8 @@ def build_prompt(agent, project, board, messages, stage, first, extra="", seats=
         note = " (interrupted, incomplete)" if message.get("status") == "stopped" else ""
         author = {"history": "Roundtable history (reference only)", "report": "Project report (reference only)"}.get(
             message.get("kind"), NAMES[message["who"]])
+        if message["who"] == "user" and message.get("automatic"):
+            author += " (automatic action)"
         parts.append("=== %s %s%s ===\n%s" % (nonce, author, note, message["text"]))
     if extra:
         parts.append(extra)
@@ -1144,7 +1148,7 @@ class Room:
 
     def emit_message(self, message):
         if message.get("stage") in (*PLAN_STAGES, "summary") and message.get("status") == "ok":
-            message = dict(message, matter=journal.names(self.data).get(message["id"]))  # Its card has the name from the list of plans.
+            message = dict(message, matter=journal.names(self.data).get(message["id"]))  # Its card has the name from the list of outcomes.
         event = {"type": "message", "message": message}
         if message.get("closed_for") or message.get("report_for") or message.get("plan"):
             event.update(candidate=self.candidate(), summary_card=self.summary_card())
@@ -1179,7 +1183,7 @@ class Room:
                     self.app.choose_manuscript(self.project, body.get("paths"))
                 return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
             if action in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review", "book-edit", "book-undo"):
+                          "book-send", "book-review", "book-rewrite", "book-edit", "book-undo"):
                 self.registered()
                 if action == "book-comment":
                     return self.comment(body)
@@ -1222,6 +1226,8 @@ class Room:
                         return self.send_comments(body)
                     if action == "book-review":
                         return self.review_comments(body)
+                    if action == "book-rewrite":
+                        return self.rewrite_with_partner(body)
                     if action == "book-undo":
                         return self.take_back(str(body.get("change") or ""))
                     if action == "book-decision":
@@ -1234,21 +1240,26 @@ class Room:
                         raise UserError("Choose a reader.")
                     meta = manuscript.first_read(self.project, messages, body, self.drafts)
                     reading, wish = meta.pop("extra"), str(body.get("text") or "").strip()
+                    reading["language"] = languages.detect(wish) or self.author_language(body)
                     if wish:
                         meta["wish"] = reading["wish"] = wish
+                    else:
+                        meta["automatic"] = True
                     return self.send(wish or passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
             raise UserError("Unknown action")
         except ValueError as exc:
             raise UserError(str(exc)) from exc
 
     # -- Comments belong to the manuscript. Every chat and device sees the same ones.
-    def author_in_chinese(self, messages):
-        """In a new chat, the author's latest words elsewhere tell the language."""
-        found = passage.in_chinese(messages)
-        if found is None:
-            others = [m for room in list(self.app.rooms.values()) if room is not self for m in list(room.data["messages"])]
-            found = passage.in_chinese(sorted(others, key=lambda m: m["ts"]))
-        return bool(found)
+    def author_language(self, body, request=""):
+        """Prefer this chat, then a linked request, then the author's recent usage in other chats."""
+        if code := passage.author_language(self.data["messages"]):
+            return code
+        if request not in passage.AUTOMATIC and (code := languages.detect(request)):
+            return code
+        others = [m for room in list(self.app.rooms.values()) if room is not self
+                  for m in room.data["messages"] if m["who"] == "user"]
+        return passage.author_language(sorted(others, key=lambda m: m["ts"])) or languages.fallback(body.get("locale"))
 
     def comment(self, body):
         """Add, change or remove one comment. Undo brings a removed one back under its old name."""
@@ -1390,6 +1401,34 @@ class Room:
             if old.relative_to(folder).as_posix() not in pages:
                 old.unlink(missing_ok=True)
         return folder
+
+    def rewrite_with_partner(self, body):
+        """The author rejects the wording. Keep it available until a replacement is ready."""
+        ident = str(body.get("change") or "")
+        text = comments.Text(self.project, self.drafts)
+        old = text.pending.get(ident)
+        if not old or len(self.seats) != 2 or old["who"] not in self.seats or ident in self.drafts.held:
+            raise UserError("Choose a pending change by one of the current partners.")
+        partner = other(old["who"], self.seats)
+        by = NAMES[old["who"]]
+        note = f"Rewrite · {by} → {NAMES[partner]}"
+        reply = comments.rewrite(self.project, self.drafts, text, old, body.get("places"), by,
+                                 attach=not self.app.agents[partner].reads_files)
+        reply["automatic"] = True
+        reading = reply.pop("extra")
+        reading["language"] = self.author_language(body, old.get("asked", ""))
+        # A request like "Use this feedback" needs the chosen reply even after a session reset.
+        messages = self.data["messages"]
+        at = next((i for i, m in enumerate(messages) if any(p["id"] == ident for p in m.get("proposals", []))), None)
+        if at is not None:
+            request = next((m for m in reversed(messages[:at]) if m["who"] == "user" and not m.get("aside")), {})
+            source = request.get("rewrite_source") or request.get("uses") or request.get("quote")
+            if source and (origin := next((m for m in messages if m["id"] == source), None)):
+                reply["rewrite_source"] = source
+                label = comments.AGREED if origin.get("stage") == "summary" else "Feedback attached to the original request:"
+                reading["notes"] += "\n\n" + label + "\n" + origin["text"]
+        self.send(note, "ask", [partner], 1, reply=reply, reading=reading)
+        return {"agent": partner}
 
     def review_comments(self, body):
         """Decide on the change for one comment, or on several in a row."""
@@ -2003,7 +2042,9 @@ class Room:
         except Exception as exc:
             sys.stderr.write("Roundtable internal error: %r\n" % exc)
             status, text = "error", "Internal error: %r" % exc
-        with self.lock:
+        retry = (turn.reading or {}).get("rewrite") if stage == "rewrite" else None
+        # A decision in another chat must not slip between checking the old change and replacing it.
+        with self.lock, self.drafts.lock if retry else nullcontext():
             if status == "error" and stage == "rewrite" and (found := comments.revision(turn.text, turn.reading, True))[1]:
                 status, text = "ok", "\n\n".join(filter(None, [found[0], "The reply broke off. " + text]))
             else:
@@ -2018,6 +2059,11 @@ class Room:
                     self.data["seen"][agent] = upto
             if status == "ok" and stage == "rewrite":
                 text, changes, outcome = (text, *found[1:]) if found else comments.revision(text, turn.reading)
+                if retry:
+                    problem = comments.check_rewrite(self.project, self.drafts, retry, changes if not found else [])
+                    if problem:
+                        text = "\n\n".join(filter(None, [text if not changes else "", problem]))
+                        changes, outcome = [], [{}]
                 text = text or "The changes are ready to review."
                 meta = dict(meta, answers=outcome, joined=True)
                 if changes:
@@ -2136,7 +2182,7 @@ class Room:
         cwd, references, readable, reading = self.project, [], [], turn.reading
         if stage == "readback":
             # A new reader every time, who does not know what the author wants to say.
-            prompt = passage.first_read(reading["text"], NAMES[agent], self.author_in_chinese(self.data["messages"][:upto]), reading.get("wish"))
+            prompt = passage.first_read(reading["text"], NAMES[agent], reading["language"], reading.get("wish"))
             with tempfile.TemporaryDirectory(prefix="roundtable-reader-") as empty:
                 return run_turn(provider, Path(empty), prompt, None, turn, register, stopped, [], dict(turn.choice, alone=True))
         work = folder = None
@@ -2899,7 +2945,7 @@ class Handler(BaseHTTPRequestHandler):
             room, action = self.room(parts[2]), parts[3]
             if action in ("book-files", "book-source",
                           "book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review", "book-edit", "book-undo"):
+                          "book-send", "book-review", "book-rewrite", "book-edit", "book-undo"):
                 result = room.paper(action, body)
                 if action in ("book-review", "book-decision") and body.get("include_draft") is True:
                     # The decision is durable. Reuse the normal incremental read after

@@ -1199,7 +1199,7 @@ function resultCard(kind, label, title, facts, ...content) {
   return el("section", { class: "card " + kind + "-card", "aria-label": label }, cardHead(kind,title,facts), ...content);
 }
 
-// It leads to the text among the plans.
+// It leads to the text among the outcomes.
 function settled(kind, title, facts, open) {
   return el("button", { type: "button", class: "settled " + kind + "-card", onclick: open }, cardIcon(kind), cardTitle(title,facts), icon("right"));
 }
@@ -1236,15 +1236,19 @@ function replyField(m, state, placeholder) {
     value: state.comment || "", oninput: e => { state.comment = e.target.value; editing.set(m.id, state); } });
 }
 
-function summaryBody(m) {
+function summaryBody(m, named = false) {
   const body = markdown(m.text);
   const headings = [...body.querySelectorAll(":scope > h3")];
+  // The name of the consensus stands directly above the first topic. A card with a head shows it there.
+  const name = headings[0] === body.firstElementChild && headings[0]?.nextElementSibling?.matches("h3") ? headings.shift() : null;
+  if (name) { name.className = "summary-name"; if (named) name.remove(); }
   // Give each topic its own preview. Older free-form summaries keep their original layout.
-  if (headings.length !== 4 || headings[0] !== body.firstElementChild) return body;
+  if (headings.length !== 4 || headings[0].previousElementSibling !== (named ? null : name)) return body;
   body.classList.add("summary-rows");
   if (headings.some(h => h.textContent.length > 5)) body.classList.add("stacked");
   let section;
   for (const block of [...body.children]) {
+    if (block === name) continue;
     if (block.matches("h3")) {
       section = el("div", { class: "section-copy" });
       body.append(el("div", { class: "summary-section" }, block, section));
@@ -1297,7 +1301,7 @@ const headed = text => /^\s*#{1,6}\s/.test(text);
 function summaryCard(m) {
   return el("section", { class: "card summary-card", "aria-label": "Consensus" },
     !debates.has(m.id) ? cardHead("summary",nameOf(m),[consensusName(m)]) : headed(m.text) ? null : roundTitle(consensusName(m)),
-    el("div", { class: "bubble", "data-id": m.id }, summaryBody(m)),
+    el("div", { class: "bubble", "data-id": m.id }, summaryBody(m,!debates.has(m.id))),
     consensusActs(m));
 }
 
@@ -1456,10 +1460,10 @@ function decisionMessage(m) {
   return bubble(m.who,null,[card],closing(m,m.question ? [m.text,m.question.question,m.question.options.map(o => "- " + o).join("\n")].filter(Boolean).join("\n\n") : m.text),behind(m));
 }
 
-/* Plans, consensus and reports of the project. The server says what belongs together. */
+/* The outcomes of the project: plans, consensus and reports. The server says what belongs together. */
 const journal = $("journal"), pages = $("journal-body"), tools = $("journal-tools"), controls = $("journal-actions");
 const notice = $("journal-status"), fallback = $("copy-manually");
-let page = 0, listing = false, shownStep = null; // The list of plans, or one of its texts
+let page = 0, listing = false, shownStep = null; // The list of outcomes, or one of its texts
 const version = plan => "v" + (plan.version || 1);
 const superseded = id => Object.values(room.plans).some(p => p.previous === id);
 const planLabel = p => p.title + " · " + version(p);
@@ -1476,6 +1480,7 @@ function showPage(title, id = null, typing = false) {
   journal.classList.toggle("down",typing);
   listing = false;
   shownStep = null;
+  pages.style.minHeight = "";
   $("journal-title").textContent = title;
   $("journal-title").title = "";
   $("journal-back").hidden = !id;
@@ -1527,13 +1532,13 @@ async function copyText(event, text) {
   }
 }
 
-// The button leads to every plan and consensus of the project. Its number says what waits for a decision.
+// The button leads to everything the talks of the project led to. Its number says what waits for a decision.
 function drawPlans() {
   const mine = t => t?.project === room.project;
   const n = overview.waiting.filter(w => w.kind === "plan" && mine(overview.threads.find(t => t.id === w.chat))).length;
-  const button = $("plans"), label = "Plans" + (n ? ", " + n + " to decide" : "");
+  const button = $("plans"), label = "Outcomes" + (n ? ", " + n + " to decide" : "");
   button.hidden = !room.messages.some(isPlan) && !Object.keys(room.plans).length && !overview.threads.some(t => mine(t) && t.plans);
-  button.title = "Plans";
+  button.title = "Outcomes";
   button.setAttribute("aria-label",label);
   $("plan-count").hidden = !n;
   $("plan-count").textContent = n;
@@ -1545,7 +1550,7 @@ async function saveChat() {
 }
 
 // One entry for each matter, the way the drafts are listed: folded, the latest first, under its day.
-let matters = [], mattersOf = null, listTop = 0;
+let matters = [], mattersOf = null, listTop = 0, only = null; // Only one kind of outcome, or all
 const spreadMatters = new Set();
 async function loadMatters() {
   const { id, project } = room, request = loadMatters.latest = api("/api/threads/" + id + "/plans", {}, 10), { items } = await request;
@@ -1590,21 +1595,36 @@ const hour = (ts, beside) => {
   return (beside && date.toDateString() !== new Date(beside * 1000).toDateString() ? chatDate.format(date) + " " : "") + chatHour.format(date);
 };
 const otherSeat = who => everyone.find(seat => seat !== who);
-const PLAN_ICONS = { consensus:"summary", approved:"approved", waiting:"plan", draft:"plan" };
+// The sign and its colour say what an entry is, the words beside it how far it got. A new kind needs a line here and one for its colour.
+const OUTCOMES = { plan:{ name:"Plan", all:"Plans", icon:"plan" }, consensus:{ name:"Consensus", all:"Consensus", icon:"summary" } };
+const outcomeOf = c => c.kind === "consensus" ? "consensus" : "plan"; // The others are the states of a plan.
+const reached = text => el("span",{class:"reached"},icon("check"),text);
 function planState(c) {
   const by = c.steps.find(s => s.kind === "draft")?.who;
   const review = { reviewed:NAMES[otherSeat(by)] + " agrees", disputed:"Open concerns", outdated:"Revision needed",
     incomplete:"Review incomplete", review:"In review" }[c.state];
-  if (c.kind === "approved") return ["Approved" + (c.version > 1 ? " v" + c.version : ""),c.drafts > 1 && count(c.drafts,"draft")];
-  if (c.kind === "consensus") return ["Consensus",c.used ? "used in the text" : c.state === "closed" && "closed"];
+  if (c.kind === "approved") return [reached("Approved" + (c.version > 1 ? " v" + c.version : "")),c.drafts > 1 && count(c.drafts,"draft")];
+  if (c.kind === "consensus") return [c.used ? reached("Used in the text") : c.state === "closed" ? "Closed" : "Not used yet"];
   return review ? ["Draft " + c.drafts,review] : [c.state === "closed" ? "Withdrawn" : "Not approved",c.drafts > 1 && count(c.drafts,"draft")];
 }
 
 function listMatters() {
-  showPage("Plans · " + projectName(room));
+  showPage("Outcomes · " + projectName(room));
   listing = true;
+  const kinds = Object.keys(OUTCOMES).filter(k => matters.some(c => outcomeOf(c) === k));
+  if (!kinds.includes(only)) only = null;
+  if (kinds.length > 1) pages.append(el("div",{class:"outcome-kinds",role:"group","aria-label":"Show"},...[null,...kinds].map(k =>
+    el("button",{type:"button","aria-pressed":String(only === k),onclick:() => {
+      const tall = pages.offsetHeight;
+      only = k;
+      listTop = 0;
+      listMatters();
+      pages.style.minHeight = "min(" + tall + "px, 100dvh - 180px)"; // A shorter list does not move the buttons away from the finger.
+      pages.querySelector(".outcome-kinds [aria-pressed=true]").focus({preventScroll:true});
+    }},k ? OUTCOMES[k].all : "All"))));
   const list = el("div",{class:"draft-list"}), groups = new Map([["waiting",[]]]);
   for (const c of matters) {
+    if (only && outcomeOf(c) !== only) continue;
     const day = c.kind === "waiting" ? "waiting" : longDay(c.ts);
     if (!groups.has(day)) groups.set(day,[]);
     groups.get(day).push(c);
@@ -1612,29 +1632,30 @@ function listMatters() {
   for (const [day,items] of groups) if (items.length)
     list.append(el("section",{"data-draft":day === "waiting" ? "Pending" : "Day"},
       el("h3",{},day === "waiting" ? items.length + " to decide" : day),el("div",{},...items.map(matterRow))));
-  if (!list.childElementCount) list.append(el("p",{class:"hint"},"Plans and consensus will appear here."));
+  if (!list.childElementCount) list.append(el("p",{class:"hint"},"What you settle here, such as a plan or a consensus, is listed here."));
   pages.append(list);
   pages.scrollTop = listTop;
 }
 
 function matterRow(c) {
-  const several = c.steps.length > 1;
+  const several = c.steps.length > 1, kind = OUTCOMES[outcomeOf(c)];
   const list = several && el("ol",{class:"draft-places",hidden:!spreadMatters.has(c.id)});
-  const head = action(el("span",{class:"draft-mark"},icon(PLAN_ICONS[c.kind])),() => {
+  const head = action(el("span",{class:"draft-mark"},icon(kind.icon)),() => {
     if (!several) return openStep(c.chat,c.steps[0].message);
     list.hidden = !list.hidden;
     if (list.hidden) spreadMatters.delete(c.id); else spreadMatters.add(c.id);
     unfold();
   },"draft-head");
-  const facts = [...planState(c),c.reports && count(c.reports,"report"),c.kind === "waiting" ? when(c.ts) : hour(c.ts),c.chat !== room.id && c.chat_title];
-  head.append(el("span",{class:"draft-what"},el("strong",{},c.title),el("small",{},facts.filter(Boolean).join(" · "))));
+  const facts = [el("b",{},kind.name),...planState(c),c.reports && count(c.reports,"report"),c.chat !== room.id && c.chat_title];
+  head.append(el("span",{class:"draft-what"},el("strong",{},c.title),el("small",{},...joined(facts))),
+    el("time",{},c.kind === "waiting" ? when(c.ts) : hour(c.ts)),icon(several ? "down" : "right"));
   head.title = c.title;
   const unfold = () => {
     head.setAttribute("aria-expanded",String(!list.hidden));
     if (!list.hidden && !list.childElementCount) list.append(...c.steps.map(s => el("li",{},stepRow(c,s))));
   };
-  if (several) { head.append(icon("down")); unfold(); }
-  return el("div",{class:"draft-entry matter","data-kind":c.kind},el("div",{class:"book-row"},head),list || null);
+  if (several) unfold();
+  return el("div",{class:"draft-entry matter","data-kind":c.kind,"data-outcome":outcomeOf(c)},el("div",{class:"book-row"},head),list || null);
 }
 
 const stepName = (c, s) => s.kind === "draft" ? "Draft " + s.n : s.kind === "consensus" ? "Consensus" + (c.steps.some(x => x.kind === "consensus" && x.n > 1) ? " " + s.n : "") :
@@ -1684,6 +1705,7 @@ async function openStep(chat, message) {
   if (/^H[3-6]$/.test(first?.tagName) && first.textContent.trim() === c.title && title.scrollHeight <= title.clientHeight+1) first.remove();
   pages.append(body);
   if (data.review) pages.append(reviewNote(data.review));
+  if (c.question && ["consensus","plan"].includes(s.kind)) pages.append(rec("Your question",c.question));
   if (s.kind === "draft" && data.reply?.reply_to && !data.reply.stage) pages.append(rec("Your request",data.reply.text));
   for (const t of plan?.tasks || []) if (t.report) pages.append(rec("Earlier report · " + t.provider,t.report));
   // The cards in the chat hold the decisions: approve or revise a draft, draft a plan from a consensus.
@@ -1754,7 +1776,7 @@ function editEntry(plan, updating, report = null) {
   text.focus();
 }
 
-$("plans").onclick = () => { listTop = 0; plansMenu(); };
+$("plans").onclick = () => { listTop = 0; only = null; plansMenu(); };
 $("journal-close").onclick = () => journal.close();
 /* A click outside closes a dialog. On phones it is a sheet that can also be pulled back to its edge.
    Neither works once something has been typed. */

@@ -194,6 +194,7 @@ def report_document(plan, message):
 
 
 HEADING = re.compile(r"^#{1,3}\s+(.+)$", re.M)
+NAME = re.compile(r"\A\s*#[ \t]+(.+)\n\s*##")  # The name of a consensus stands above its sections.
 
 
 def asked(messages, at):
@@ -205,8 +206,8 @@ def asked(messages, at):
         text = re.sub(r"^(?:@\w+\s*)+", "", " ".join(m["text"].split()))
         found = found or text
         if len(text) >= 10:
-            return text[:240]
-    return found
+            return text[:2000]
+    return found[:2000]
 
 
 def grouped(data):
@@ -260,27 +261,30 @@ def grouped(data):
     return found
 
 
-def named(step, matter, data, texts):
-    """A draft has its own heading. A consensus is named after the question."""
-    heading = step["kind"] == "draft" and HEADING.search(texts[step["message"]])
-    return heading.group(1).strip()[:240] if heading else matter["question"] or data["title"]
+def named(step, matter, data, messages):
+    """A draft and a consensus have a name of their own. Otherwise the question stands for it."""
+    message = messages[step["message"]]
+    if message.get("name"):
+        return message["name"]  # Given later, to a text from before a consensus had a name.
+    heading = {"draft": HEADING.search, "consensus": NAME.match}.get(step["kind"], lambda text: None)(message["text"])
+    return (heading.group(1).strip(" *`#\r") if heading else matter["question"] or data["title"])[:240]
 
 
 def names(data):
     """Title and number of every consensus and draft, for its card in the chat."""
-    texts = {m["id"]: m["text"] for m in data["messages"]}
-    return {s["message"]: dict(title=named(s, matter, data, texts), n=s["n"])
+    messages = {m["id"]: m for m in data["messages"]}
+    return {s["message"]: dict(title=named(s, matter, data, messages), n=s["n"])
             for matter in grouped(data) for s in matter["steps"] if s["kind"] in ("consensus", "draft")}
 
 
 def matters(data, candidate=None, busy=False, latest=None):
-    """One entry for each matter of a chat, for the list of plans."""
+    """One entry for each matter of a chat, for the list of outcomes."""
     messages, plans = data["messages"], data.get("plans", {})
     closed = {m["closed_for"] for m in messages if m.get("closed_for")}
     ends = {m["plan"]: m["ts"] for m in messages if m.get("plan")}
     adopted = {p["message"]: p for p in plans.values()}
     replaced = {p["previous"] for p in plans.values() if p.get("previous")}
-    items, texts = [], {m["id"]: m["text"] for m in messages}
+    items, by_id = [], {m["id"]: m for m in messages}
     for matter in grouped(data):
         steps = matter["steps"]
         for s in steps:
@@ -308,7 +312,9 @@ def matters(data, candidate=None, busy=False, latest=None):
             last = [s for s in steps if s["kind"] == "consensus"][-1]
             item.update(kind="consensus", used=bool(matter.get("used")), ts=last["ts"], state="closed" if last["message"] in closed else
                         "open" if latest and latest["message"] == last["message"] else "")
-        item["title"] = named(last, matter, data, texts)
+        item["title"] = named(last, matter, data, by_id)
+        if matter["question"][:240] != item["title"]:
+            item["question"] = matter["question"]
         item["steps"] = steps[::-1]  # The latest first
         items.append(item)
     return items

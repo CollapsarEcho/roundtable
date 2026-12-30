@@ -254,11 +254,56 @@ def on_screen(text, seen):
     return keys, {ch["path"] for ch in text.chapters[first:last+1]}
 
 
-def prepare(project, chosen, drafts, message=None, attach=False, beside=()):
+def rewrite(project, drafts, text, old, places, by, attach):
+    """Rebuild the request against the working text, even if the other partner has no chat history."""
+    homes = text.homes(old)
+    if not homes or places is not None and not (isinstance(places, list) and places and
+                                               all(isinstance(k, str) and k in homes for k in places)):
+        raise ValueError("The text changed. Check this change again.")
+    selected = {homes[k][0] for k in (places or homes)}
+    selected |= {k for group in together(old) if selected.intersection(group) for k in group}
+    keys = [k for k in homes if homes[k][0] in selected]
+    request = old.get("asked") or "Improve this wording."
+    reply = prepare(project, [], drafts, dict(text=request, seen=[keys[0], keys[-1]]), attach=attach, text=text)
+    reply["follows"] = old["id"]
+    reading = reply["extra"]
+    numbers = {k: n for n, k in reading["places"].items()}
+    rejected = {k: put(text.words(k), homes[k][1]) for k in keys}
+    reading["rewrite"] = dict(old=old, rejected=rejected, selected=[homes[k][0] for k in keys],
+                              before={k: text.words(k) for k in keys})
+    reading["focus"] = keys
+    notes = ["## C1 · The author explicitly rejected " + by + "’s proposed wording.",
+             "Original request:", request,
+             "Write a fresh alternative from the current working draft. Do not reuse the rejected wording. "
+             "Read the surrounding text as needed. Change all and only the places below under C1."]
+    for k in keys:
+        notes.append(f"[P{numbers[k]}]")
+        for a, b, new in homes[k][1]:
+            notes.extend(["Original: " + text.words(k)[a:b], "Rejected: " + (new or "(deletion)")])
+    reading["notes"] = "\n".join(notes)
+    return reply
+
+
+def check_rewrite(project, drafts, retry, changes):
+    """Only a complete alternative on the same text can supersede the rejected suggestion."""
+    old, rejected = retry["old"], retry["rejected"]
+    text = Text(project, drafts)
+    if text.pending.get(old["id"]) != old or any(k not in text.blocks or text.words(k) != before
+                                                 for k, before in retry["before"].items()):
+        return "The draft changed during the rewrite. Check the latest version."
+    if len(changes) != 1 or changes[0]["revisions"].keys() != rejected.keys() or changes[0]["revisions"] == rejected:
+        return "No new version matched the requested places. The previous suggestion is still available."
+    if len(rejected) < len(old["book"]["keys"]):
+        changes[0]["rewrite_places"] = retry["selected"]
+    else:
+        changes[0]["replaces"] = [old["id"]]
+
+
+def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text=None):
     """Everything one turn needs: numbered comments, the paragraphs around them, and the working draft of every file.
     A message without comments counts as one comment on the paragraphs in view. `beside` names changes of the same batch
     that the author has not seen yet."""
-    text = Text(project, drafts)
+    text = text or Text(project, drafts)
     files = {ch["path"] for ch in text.chapters}
     if any(c["path"] not in files for c in chosen):
         raise ValueError("Open the manuscript these comments belong to.")
@@ -494,6 +539,10 @@ def task(reading, folder):
                 "Make every change a comment needs and no other change. "
                 "Reply with one short line " + ("for each comment that starts with its number in bold, such as **1.**, and "
                 if listed > 1 else "without a number that ") + "answers a question and says what you changed.")
+    elif reading.get("rewrite"):
+        work = ("The author clicked Rewrite to reject the other partner's proposal. This is an explicit editing request. "
+                "Propose a new version under C1 and briefly explain what you changed." + look + " "
+                + passage.feedback_language(reading["language"]))
     else:
         work = ("Answer the author. The message may be about the text, or about anything else in this discussion. “Here” and “this” "
                 "mean what is on the author's screen, unless the discussion says otherwise. Questions, critiques, checks and comparisons "

@@ -386,7 +386,7 @@ dialog[open] ~ #shade { display: block; }
 #book-index strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 #book-index .icon { flex: none; color: var(--soft); }
 @media (hover: hover) { :is(.top-icon,#title,#book-index):hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 5%, var(--card)); } }
-/* Plans and drafts are what comes out of the work, so both stand on purple. */
+/* Outcomes and drafts are what comes out of the work, so both stand on purple. */
 #plans, #book-menu { color: var(--user); background: color-mix(in srgb, var(--user) 14%, var(--card)); border-color: color-mix(in srgb, var(--user) 20%, var(--card)); }
 @media (hover: hover) { :is(#plans,#book-menu):hover { color: var(--user); background: color-mix(in srgb, var(--user) 22%, var(--card)); } }
 #chat-menu { top: calc(100% + 8px); left: 50%; translate: -50%; }
@@ -542,7 +542,7 @@ button.face { padding: 0; border: 0; position: relative; }
   background: color-mix(in srgb, var(--mark) 12%, var(--card)); color: var(--mark); font-weight: 600; }
 .face svg { width: 66%; height: 66%; }
 .letter { display: none; }
-:where(.msg > .face, .foot > .face, .debate-title .face, #who, #who-strip .face) > .letter {
+:where(.msg > .face, .foot > .face, .debate-title .face, #who, #who-strip .face, .review-rewrite .face) > .letter {
   display: block; position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%;
   background: var(--mark); color: var(--card); font: 700 10px/16px var(--ui); text-align: center; box-shadow: 0 0 0 2px var(--paper);
 }
@@ -717,6 +717,7 @@ summary.settled::-webkit-details-marker { display: none; }
 }
 .summary-section { display: grid; grid-template-columns: fit-content(26%) minmax(0,1fr); gap: 12px; }
 .stacked .summary-section { grid-template-columns: minmax(0,1fr); gap: 3px; }
+.body > .summary-name { font-size: var(--l); }
 .body .summary-section > h3 { margin: 0; min-width: 3.5em; font-size: var(--m); color: var(--tone); }
 .section-copy > * { margin-top: 0; }
 .section-copy > * + * { margin-top: 7px; }
@@ -1497,6 +1498,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 #book-actions:where(.review-bar) { display: flex; align-items: center; min-width: 0; }
 .review-nav, .review-main { display: flex; align-items: center; min-width: 0; }
 .review-main { gap: 12px; }
+#book-actions .review-main { container-type: inline-size; gap: clamp(5px, 2%, 12px); }
 #book-actions:where(.review-bar) button { min-height: 44px; padding: 5px 12px; font-size: var(--m); border: 0; background: none; line-height: 1.2; }
 #book-actions:where(.review-bar) .review-main button { padding-inline: 24px; border-radius: 999px; font-weight: 600; }
 #book-actions:where(.review-bar) .primary { background: var(--accent); }
@@ -1504,8 +1506,28 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 #book-actions:where(.review-bar) .review-main .review-scope { background: color-mix(in srgb, var(--ink) 7%, var(--card)); color: var(--soft); font-weight: 500; padding-inline: 14px; }
 #book-actions:where(.review-bar) .review-main .review-scope[aria-pressed=true] { background: var(--user-soft, color-mix(in srgb, var(--user) 16%, var(--card))); color: var(--user); font-weight: 600; }
 #book-actions:where(.review-bar) .review-main .review-step { padding-inline: 0; color: var(--soft); font-weight: 400; }
-/* All of them, on the smallest phones. */
-@media (max-width: 350px) { .book-view #book-actions .review-main button { padding-inline: 6px; } .book-view #book-actions .review-main .review-scope { padding-inline: 10px; } }
+.book-view #book-actions .review-main .review-rewrite {
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 6px;
+  color: var(--who); background: color-mix(in srgb, var(--who) 10%, var(--card));
+}
+.review-rewrite .face { position: relative; width: 19px; height: 19px; background: none; }
+.review-rewrite .face svg { width: 100%; height: 100%; }
+.review-rewrite .face .letter { width: 11px; height: 11px; font: 700 8px/11px var(--ui); }
+/* Keep the partner's mark when place selection and undo share the same row. */
+@container (max-width: 435px) {
+  .book-view #book-actions .review-main button,
+  .book-view #book-actions .review-main .review-scope { padding-inline: 5px; font-size: 14px; }
+  .book-view #book-actions .review-main :is(.review-scope,.review-step) { min-width: 44px; }
+  .book-view #book-actions .review-main .review-step + .review-scope ~ .review-rewrite { flex: 0 0 44px; }
+  .review-main .review-step + .review-scope ~ .review-rewrite > span:last-child { display: none; }
+}
+@container (max-width: 332px) {
+  .book-view #book-actions .review-main :is(.review-scope,.review-step) ~ .review-rewrite { flex: 0 0 44px; }
+  .review-main :is(.review-scope,.review-step) ~ .review-rewrite > span:last-child { display: none; }
+}
+@container (max-width: 307px) {
+  .book-view #book-actions .review-main button { padding-inline: 3px; font-size: 13px; }
+}
 .review-places small.paired::before { content: "+ "; color: var(--user); font-weight: 600; }
 #book-actions:where(.review-bar) .danger { background: var(--danger); color: var(--on-accent); }
 /* Two views of the same text. The raised one is on screen. */
@@ -1579,12 +1601,19 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .place-row strong { flex: none; min-width: 26px; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
 .draft-places .place-section { padding: 8px 6px 0; color: var(--soft); font: 500 var(--s)/1.4 var(--ui); }
 .place-row > span { min-width: 0; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font: var(--m)/1.45 var(--manuscript); }
-/* Plans and consensus use the same list. The mark says what an entry is, and its texts unfold below. */
-.matter .draft-mark { color: var(--tone, var(--soft)); }
-.matter[data-kind=consensus] { --tone: light-dark(#087570, #70d8cb); }
-.matter[data-kind=approved] { --tone: var(--accent); }
-.matter[data-kind=waiting] { --tone: var(--user); }
+/* All outcomes share one list. The mark, its colour and the first word say what an entry is. What follows is how far it got. */
+.matter[data-outcome=plan] { --tone: var(--link); }
+.matter[data-outcome=consensus] { --tone: light-dark(#087570, #70d8cb); }
+.matter :is(.draft-mark, .draft-what b) { color: var(--tone); }
 .matter .draft-mark .icon { width: 20px; height: 20px; }
+.matter .draft-what b { font-weight: 500; }
+.matter .draft-what strong { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.matter .draft-head > time { flex: none; color: var(--soft); font: var(--s)/1.4 var(--ui); font-variant-numeric: tabular-nums; }
+.reached > .icon { width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; stroke-width: 2.4; }
+.outcome-kinds { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 18px; }
+.outcome-kinds button { position: relative; height: 32px; min-height: 0; padding: 0 14px; border: 0; border-radius: 16px; background: var(--rail); color: var(--soft); font: 500 var(--s)/1 var(--ui); }
+.outcome-kinds button::after { content: ""; position: absolute; inset: -6px 0; }
+.outcome-kinds [aria-pressed=true] { background: color-mix(in srgb, var(--user) 12%, transparent); color: var(--user); font-weight: 600; }
 .draft-list .step-row { flex: 1; display: flex; align-items: center; gap: 10px; }
 .step-row > .icon { flex: none; width: 20px; height: 20px; color: var(--soft); }
 .step-row strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
@@ -1595,7 +1624,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .draft-list [data-draft="Pending"] h3 { color: var(--user); }
 .draft-list [data-draft="Pending"] .book-row {
   background: color-mix(in srgb,var(--user) 9%,transparent); border-radius: var(--r-m);
-  margin-top: 5px; padding-inline: 5px;
+  margin-top: 5px;
 }
 .more-drafts { display: flex; flex-wrap: wrap; gap: 0 20px; margin-top: 18px; }
 .more-drafts button { color: var(--soft); font-size: var(--s); border: 0; background: none; padding-inline: 6px; min-height: 44px; }

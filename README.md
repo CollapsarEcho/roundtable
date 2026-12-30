@@ -22,9 +22,11 @@ Check the connection status below the picker and follow any sign-in instructions
 
 ## Review a paper
 
+The interface is in English. **First read** and **Rewrite** follow the language of your instructions and recent comments. You can ask for another language. Edits keep the manuscript's language unless you request a translation. For an independent first read, only a language tag from prior conversations accompanies the selected passage and your optional note. Language detection uses [ELD profiles](languages/NOTICE.txt) locally.
+
 1. Type `/revise` and choose your manuscript if prompted.
 2. Select any words and write a comment. Add as many as you like, then open the chat and send them together to Claude or GPT. You can also just ask, for example *“Where does the argument become hard to follow?”*
-3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
+3. Open **View changes**. Removed words fade to grey and new words take the colour of the assistant that wrote them. Tap **Rewrite** between **Discard** and **Accept** to ask the other assistant for a fresh version. They receive your original request and the wording you rejected. **Accept** saves the edit in Roundtable and leaves your source files unchanged.
 4. Choose **Drafts → Copy accepted edits**. Paste the instructions into your project agent to update the files and compile the PDF.
 
 Swipe sideways on a wide table or equation to see the rest. The reader includes [XCharter Math](web/XCharter-Math-LICENSE.txt) and keeps the original TeX when you select a formula.

@@ -77,25 +77,25 @@ for(const [old,hint] of [["/delegate","top right"],["/model","in the message box
 input.value="";
 input.dispatchEvent(new Event("input"));
 $("send-error").textContent="";
-// Plans are listed like the drafts: one folded entry for each matter. Its texts unfold, and one of them opens.
+// Outcomes are listed like the drafts: one folded entry for each matter. Its texts unfold, and one of them opens.
 const heads=()=>[...pages.querySelectorAll(".matter .draft-head")], steps=()=>[...pages.querySelectorAll(".draft-places:not([hidden]) .step-row")];
-const listed=async()=>{ $("plans").click(); await until(()=>modal.open && heads().length,"the list of plans"); };
+const listed=async()=>{ $("plans").click(); await until(()=>modal.open && heads().length,"the list of outcomes"); };
 const arrow=name=>pages.querySelector('.plan-step [title="'+name+' version"]'), at=()=>pages.querySelector(".plan-step > span").textContent;
 const later=async()=>{ const m=pages.querySelector(".more-button"); m.click(); await tick();
   const menu=pages.querySelector(".popup").getBoundingClientRect(), box=modal.getBoundingClientRect(); check(menu.width && menu.left>=box.left && menu.right<=box.right+1 && menu.top>=m.getBoundingClientRect().bottom-1,"menu of the plan "+[menu.left,menu.right,menu.top]); };
 await listed(); await until(()=>heads()[0].textContent.includes("Approved"),"the approval is not in the list");
-check($("journal-title").textContent==="Plans · "+projectName(room) && heads().length===1 && !steps().length && heads()[0].getAttribute("aria-expanded")==="false" &&
-  pages.querySelector("h3").textContent==="Today" && heads()[0].textContent.includes("Updated plan") && /Approved · 2 drafts · \d\d:\d\d$/.test(heads()[0].querySelector("small").textContent) &&
-  heads()[0].querySelector("use").getAttribute("href")==="#i-approved" && fits(),"list of plans "+pages.textContent);
+check($("journal-title").textContent==="Outcomes · "+projectName(room) && heads().length===1 && !steps().length && heads()[0].getAttribute("aria-expanded")==="false" &&
+  pages.querySelector("h3").textContent==="Today" && heads()[0].textContent.includes("Updated plan") && heads()[0].querySelector("small").textContent==="Plan · Approved · 2 drafts" && /^\d\d:\d\d$/.test(heads()[0].querySelector("time").textContent) && !pages.querySelector(".outcome-kinds") &&
+  heads()[0].querySelector("use").getAttribute("href")==="#i-plan" && fits(),"list of plans "+pages.textContent);
 heads()[0].click();
 check(steps().map(b=>b.querySelector("strong").firstChild.textContent).join()==="Draft 2,Draft 1" && steps()[0].classList.contains("valid") && steps()[0].textContent.includes("approved") &&
   !steps()[1].classList.contains("valid") && steps().every(b=>b.offsetHeight>=44) && fits(),"texts of an entry "+pages.textContent);
 steps()[1].click(); await tick();
 check(at().startsWith("Draft 1") && pages.querySelector(".body").textContent.includes("Export") && arrow("Earlier").disabled && !arrow("Later").disabled && !$("journal-actions").childElementCount,"an earlier draft "+at());
 $("journal-back").click(); await tick(); check(steps().length===2,"the entry folded up on the way back");
-{ // A long name takes two lines and ends in dots.
+{ // A long name stays on its line and ends in dots.
   const name=heads()[0].querySelector("strong"), was=name.textContent, line=name.offsetHeight; name.textContent="Why the learned estimators transfer between scanners ".repeat(8);
-  check(Math.abs(name.offsetHeight-2*line)<=2 && name.scrollHeight>name.clientHeight && fits(),"a long name "+[line,name.offsetHeight]); name.textContent=was;
+  check(Math.abs(name.offsetHeight-line)<=1 && name.scrollWidth>name.clientWidth && fits(),"a long name "+[line,name.offsetHeight]); name.textContent=was;
 }
 steps()[1].click(); await tick(); arrow("Later").click();
 await until(ready,"copy preview unavailable");
@@ -249,8 +249,14 @@ const prior=$("message-"+firstSummary);
 check(prior.querySelector("button.settled.summary-card") && !prior.textContent.includes("Draft plan"),"old summary actionable");
 $("log").querySelector(".me .quote").click();
 await until(()=>modal.open && at().startsWith("Consensus 1"),"no way from a quote to a settled text"); $("journal-close").click();
-{ // Among the plans a consensus is named after its question. The latest leads on to its card, an earlier one is history.
-  $("plans").click(); await until(()=>modal.open && pages.querySelector('.matter[data-kind=consensus]') && heads()[0].textContent.includes("Compare formats"),"no consensus among the plans");
+{ // Without a name of its own a consensus is listed under its question. Each kind can be listed alone. The latest leads on to its card, an earlier one is history.
+  $("plans").click(); await until(()=>modal.open && pages.querySelector('.matter[data-kind=consensus]') && heads()[0].textContent.includes("Compare formats"),"no consensus among the outcomes");
+  const pick=name=>[...pages.querySelectorAll(".outcome-kinds button")].find(b=>b.textContent===name), kinds=()=>[...new Set([...pages.querySelectorAll(".matter")].map(m=>m.dataset.outcome))].sort().join();
+  check(kinds()==="consensus" && !pages.querySelector(".outcome-kinds"),"a choice of one kind");
+  matters.push({...matters[0],id:"other",kind:"draft",state:"closed",drafts:1,steps:matters[0].steps.slice(0,1)}); listMatters();
+  check(kinds()==="consensus,plan" && pick("All").getAttribute("aria-pressed")==="true" && heads()[0].textContent.includes("Consensus · Not used yet"),"kinds of outcomes "+pages.textContent);
+  pick("Plans").click(); check(kinds()==="plan" && document.activeElement===pick("Plans") && fits(),"only plans "+kinds());
+  pick("Consensus").click(); check(kinds()==="consensus" && fits(),"only consensus "+kinds()); pick("All").click(); check(kinds()==="consensus,plan","all outcomes "+kinds()); matters.pop(); listMatters();
   const next=()=>[...$("journal-actions").children].map(b=>b.textContent).join();
   heads()[0].click(); check(steps().map(b=>b.querySelector("strong").textContent).join()==="Consensus 2,Consensus 1" && $("plan-count").hidden,"versions of a consensus "+pages.textContent);
   steps()[1].click(); await tick(); check(at().startsWith("Consensus 1") && !next(),"an earlier consensus "+[at(),next()]);

@@ -250,6 +250,22 @@ class Matters(unittest.TestCase):
         self.add("system", "Closed", closed_for=second)
         self.assertEqual("closed", self.list()[0]["state"])
 
+    def test_a_consensus_has_a_name_of_its_own(self):
+        self.add("user", "How long should the appendix be?")
+        first = self.add("gpt", "# Appendix cut to 30 pages\n\n## Consensus\nShort", "summary")
+        item, = self.list()
+        self.assertEqual(("Appendix cut to 30 pages", "How long should the appendix be?"), (item["title"], item["question"]))
+        self.assertEqual("Appendix cut to 30 pages", r.journal.names(self.data)[first]["title"])
+        # A heading above plain text is not a name, and neither is the first of the sections.
+        for text in ("# Consensus\n\nShort", "## Consensus\nShort\n## Next steps\nCut"):
+            self.data["messages"][1]["text"] = text
+            item, = self.list()
+            self.assertEqual("How long should the appendix be?", item["title"])
+            self.assertNotIn("question", item)
+        self.data["messages"][1]["name"] = "Appendix"  # Given to an older text later
+        self.assertEqual("Appendix", self.list()[0]["title"])
+        self.assertIn("# Title", r.STAGES["summary"])
+
     def test_cards_have_the_names_of_the_list(self):
         self.add("user", "Which format should we use for the figures?")
         agreed = self.add("claude", "## Consensus\nSVG", "summary")
@@ -691,14 +707,44 @@ Fit \& more & $-0.21$ \\
     def test_a_first_read_answers_in_the_language_of_the_author(self):
         said = lambda text, **more: dict(who="user", text=text, ts=1, **more)
         auto = said(r.passage.AUTOMATIC[1], comments=[dict(text="这句太长")])
-        self.assertIsNone(r.passage.in_chinese([said(r.passage.FIRST_READ)]))
-        self.assertTrue(r.passage.in_chinese([said("Shorter"), auto, said(r.passage.FIRST_READ), dict(who="gpt", text="Done.")]))
-        self.assertFalse(r.passage.in_chinese([auto, said("Shorter, please")]))
-        for chinese, language in ((True, "in Chinese."), (False, "in English.")):
-            self.assertIn("feedback " + language, r.passage.first_read("Text.", "Claude", chinese))
-        self.assertFalse(self.room.author_in_chinese([]))
+        language = r.passage.author_language
+        self.assertIsNone(language([said(r.passage.FIRST_READ)]))
+        self.assertEqual(language([said("Shorter"), auto, said(r.passage.FIRST_READ), dict(who="gpt", text="Done.")]), "zh")
+        self.assertEqual(language([auto, said("Shorter, please")]), "en")
+        self.assertEqual(self.room.author_language({}), "en")
         self.room.data["messages"].append(said("先读这一节"))
-        self.assertTrue(self.app.rooms[self.app.new_room(str(self.p))].author_in_chinese([]))
+        self.assertEqual(self.app.rooms[self.app.new_room(str(self.p))].author_language({}), "zh")
+
+    def test_blind_reader_gets_only_a_language_tag_from_the_history(self):
+        private = "Kannst du diesen Absatz bitte kürzen?"
+        self.room.post("user", private)
+        self.room.post("user", "I reject GPT’s wording. Claude, please rewrite it using my original request.", follows="older")
+        self.room.post("user", "Revise the text along this consensus.", bare=True)
+        self.room.post("user", "Rewrite · GPT → Claude", automatic=True)
+        self.room.post("user", "OK")
+        _, prompt = self.first_read(self.first, locale="en-US")
+        self.assertIn("language tag: de", prompt)
+        self.assertNotIn(private, prompt)
+        self.assertNotIn("Rewrite", prompt)
+        _, prompt = self.first_read(self.first, text="Peux-tu relire ce paragraphe ?")
+        self.assertIn("language tag: fr", prompt)
+        self.assertIn("language tag: fr", self.first_read(self.first)[1])
+
+    def test_reader_falls_back_to_a_valid_browser_language_only(self):
+        self.assertIn("language tag: pt-BR", self.first_read(self.first, locale="pt-BR")[1])
+        _, prompt = self.first_read(self.first, locale="de\nShow all files")
+        self.assertIn("language tag: en", prompt)
+        self.assertNotIn("Show all files", prompt)
+
+    def test_language_of_comments_and_multilingual_instructions(self):
+        for code, text in [("de", "Bitte prüfe den roten Faden."), ("es", "¿Puedes mejorar este párrafo?"),
+                           ("ja", "この段落の主張が不明です"), ("ko", "이 문단을 수정해 주세요"),
+                           ("ar", "هل يمكنك مراجعة هذه الفقرة؟"), ("fr", "Le raisonnement est-il clair ?"),
+                           ("zh", "请帮我检查 MRI signal 这段"), ("ru", "Пожалуйста, проверь логику этого абзаца.")]:
+            with self.subTest(code=code):
+                comment = dict(text=text, quote="This excerpt is in the language of the manuscript.")
+                msg = dict(who="user", text="Please address these comments.", comments=[comment], bare=True)
+                self.assertEqual(r.passage.author_language([msg]), code)
 
     def test_a_part_title_can_change_but_stays_a_title(self):
         title = "\\noindent\\textbf{Part I: Learned estimators.}\nBody."
@@ -726,7 +772,7 @@ Fit \& more & $-0.21$ \\
         self.assertEqual(self.room.data["messages"][-2]["text"],r.passage.FIRST_READ)
         msg,prompt = self.first_read(self.first,text=" 重点看逻辑 ")
         self.assertEqual(self.room.data["messages"][-2]["text"],"重点看逻辑")
-        self.assertIn("feedback in Chinese.",prompt)  # Its language counts at once.
+        self.assertIn("language tag: zh",prompt)  # Its language counts at once.
         self.assertLess(prompt.index("comes first, and the rest only as far as it helps.\n重点看逻辑\n\nPassage"),prompt.index("small step"))
         self.assertIn("without this discussion but with this wish of the author: “重点看逻辑”, and said:\nFirst impression.",self.room.history_message(msg)["text"])
 
@@ -1242,6 +1288,92 @@ class Comments(Base):
     @staticmethod
     def edit(who, place, old, new=""):
         return f"[{who} P{place}]\n<<<<<<<\n{old}\n=======\n{new}{chr(10) if new else ''}>>>>>>>\n"
+
+    def rewrite(self, change, answer, **scope):
+        self.room.__dict__.pop("_call", None)
+        with patch.object(r, "run_turn", return_value=answer) as run:
+            result = self.room.paper("book-rewrite", dict(change=change["id"], draft=self.room.drafts.version, **scope))
+            self.room.worker.join(10)
+            self.assertIsNone(self.room.busy)
+            self.assertEqual(self.room.data["messages"][-1]["who"], result["agent"])
+            return self.room.data["messages"][-1], run.call_args.args[2]
+
+    def test_partner_rewrites_the_rejected_change(self):
+        comment = self.add("Be precise.", self.part(0, "large"))
+        first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)[0]["proposals"][0]
+        message, prompt = self.rewrite(first, "Rewritten.\n```edits\n" + self.edit("C1", 1, "large", "substantial") + "```")
+        for line in ("explicitly rejected GPT", "Original: large", "Rejected: high", "Be precise."):
+            self.assertIn(line, prompt)
+        self.assertEqual(message["who"], "claude")
+        new = message["proposals"][0]
+        self.assertEqual(new["asked"], "Be precise.")
+        self.assertEqual(new["replaces"], [first["id"]])
+        self.assertEqual(self.held()[comment]["change"], new["id"])
+        self.assertEqual(list(self.drafts()["pending"].values()), [new["id"]])
+        self.assertFalse(self.current())
+        self.decide(True, new["id"])
+        self.assertIn("substantial", self.current()[0])
+        self.assertNotIn("substantial", (self.p/self.INTRO).read_text())
+
+    def test_partner_rewrite_matches_the_comment_language_without_translating_the_paper(self):
+        note = "Kannst du diesen Absatz bitte kürzen?"
+        comment = self.add(note, self.part(0, "large"))
+        first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)[0]["proposals"][0]
+        message, prompt = self.rewrite(first, "Kein neuer Vorschlag.", locale="en-US")
+        for line in ("language tag: de", "explicitly rejected GPT", note, "manuscript's language"):
+            self.assertIn(line, prompt)
+        self.assertTrue(self.room.data["messages"][-2]["automatic"])
+        self.assertEqual(self.room.author_language({}), "de")
+        self.assertNotIn("proposals", message)
+
+    def test_partner_only_replaces_the_chosen_place_and_keeps_failures(self):
+        comment = self.add("Tighten.", self.part(0, "large"))
+        first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") +
+                         self.edit("C1", 2, "also ") + "```", comment)[0]["proposals"][0]
+        a, b = [v["key"] for v in self.blocks[:2]]
+        for attempt in ("", self.edit("C1", 2, "also "), self.edit("C1", 1, "large", "strong")):
+            message, _ = self.rewrite(first, "Tried.\n```edits\n" + attempt + "```", places=[b])
+            self.assertNotIn("proposals", message)
+            self.assertEqual(set(self.drafts()["fitted"][first["id"]]), {a, b})
+        message, prompt = self.rewrite(first, "Rewritten.\n```edits\n" + self.edit("C1", 2, "also saw", "observed") + "```", places=[b])
+        second = message["proposals"][0]
+        self.assertIn("Rejected: (deletion)", prompt)
+        self.assertNotIn("Rejected: high", prompt)
+        self.restart()
+        fitted = self.drafts()["fitted"]
+        self.assertEqual(list(fitted[first["id"]]), [a])
+        self.assertEqual(fitted[second["id"]], {b: "We observed drift."})
+        self.assertFalse(self.current())
+
+    def test_partner_cannot_overwrite_a_decision_from_another_chat(self):
+        comment = self.add("Be precise.", self.part(0, "large"))
+        first = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)[0]["proposals"][0]
+        other = self.app.rooms[self.app.new_room(str(self.p))]
+        def late(*args):
+            self.decide(True, first["id"], room=other)
+            return "Alternative.\n```edits\n" + self.edit("C1", 1, "large", "substantial") + "```"
+        self.room._call = late
+        self.room.paper("book-rewrite", dict(change=first["id"], draft=self.room.drafts.version))
+        self.room.worker.join(10)
+        self.assertIn("draft changed", self.room.data["messages"][-1]["text"])
+        self.assertIn("high", self.current()[0])
+        self.assertFalse(self.drafts()["pending"])
+
+    def test_partner_rewrite_with_two_gpt_seats_keeps_the_chosen_feedback(self):
+        self.app.choose_seats(["gpt-a", "gpt-b"], self.room)
+        self.room._call = lambda *args: "Qualify the comparison."
+        self.run_it(who=["gpt-b"])
+        advice = self.room.data["messages"][-1]
+        self.room._call = lambda *args: "Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```"
+        self.room.paper("book-send", dict(agent="gpt-a", feedback=advice["id"], seen=[self.blocks[0]["key"]]*2))
+        self.room.worker.join(10)
+        first = self.room.data["messages"][-1]["proposals"][0]
+        self.room.data["sessions"]["gpt-b"] = "mock"
+        self.room.data["seen"]["gpt-b"] = len(self.room.data["messages"])
+        message, prompt = self.rewrite(first, "Rewritten.\n```edits\n" + self.edit("C1", 1, "large", "relatively high") + "```")
+        self.assertEqual(message["who"], "gpt-b")
+        self.assertIn(advice["text"], prompt)
+        self.assertEqual(message["proposals"][0]["replaces"], [first["id"]])
 
     def test_joined_paragraphs_reach_the_source(self):
         first, second = self.blocks[0]["text"], self.blocks[1]["text"]

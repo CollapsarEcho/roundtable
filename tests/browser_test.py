@@ -172,6 +172,9 @@ I wrote the first draft.}
         """A question gets an answer. [[old|new]] in a request changes these words."""
         number, words = {k:n for n,k in extra["places"].items()}, extra["words"]
         swaps = [(k,old,new) for old,new in re.findall(r"(?s)\[\[(.*?)\|(.*?)\]\]", text) for k in number if words[k].count(old) == 1]
+        if extra.get("rewrite"):
+            new = "short" if "Rejected: measured" in extra["notes"] else "measured"
+            swaps = [(extra["focus"][0], "small", new)]
         if "The author wants this earlier reply" in extra["notes"]:  # Join two paragraphs and split the next.
             a, b, c = list(number)[:3]
             swaps = [(a,words[a],"Combined opening."), (b,words[b],""), (c,words[c],"The example.\n\nConclusion.")]

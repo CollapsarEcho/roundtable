@@ -13,6 +13,7 @@
 !/passage.py
 !/tests/
 !/web/
+!/languages/
 __pycache__/
 *.pyc
 /web/avatar.png

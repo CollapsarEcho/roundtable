@@ -710,8 +710,8 @@ function makeReader() {
     $("book-count").textContent = String(pending.size);
     $("book-menu").setAttribute("aria-label","Drafts & handoff, " + pending.size + " pending");
     // The change under review may be decided by now, or lie in other paragraphs. A new version takes its place.
-    const heir = former && !pending.has(focus.key) && [...pending.values()].find(m =>
-      m.follows === former.id || m.replaces?.includes(former.id) || m.comments?.some(id => former.comments?.includes(id)));
+    const heir = former && [...pending.values()].find(m => !known.has(m.id) && (
+      m.follows === former.id || m.replaces?.includes(former.id) || m.comments?.some(id => former.comments?.includes(id))));
     const scope = heir ? locate(heir.book.at) : focus && pending.has(focus.key) ? locate(focus.key) : null;
     if (scope !== focus) { mark(focus,false); focus = scope; }
     if (candidate()?.id !== oldProposal) diff = true;
@@ -989,6 +989,13 @@ function makeReader() {
       const step = lastStep(proposal), back = step && action(icon("undo"),() => stepBack(step,back),"review-step");
       if (step) back.setAttribute("aria-label",back.title = "Undo the last decision");
       const discard = action("Discard" + word, () => decide(false),"danger",true);
+      const partner = proposal.edits && everyone.includes(by) && otherSeat(by);
+      const rewrite = partner ? action(el("span",{},"Rewrite"), () => decide(null,partner),"review-rewrite " + partner,true) : null;
+      if (rewrite) {
+        rewrite.prepend(face(partner));
+        rewrite.setAttribute("aria-label",rewrite.title = "Reject this wording and ask " + NAMES[partner] +
+          (word ? " to rewrite all places" : " to rewrite it"));
+      }
       discard.title = proposal.book.join ? "Keep the paragraphs separate" : "Keep the original text";
       if (proposal.edits) {
         if (several && !word) discard.title = "Keep the original text here";
@@ -1000,7 +1007,7 @@ function makeReader() {
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
         list.length > 1 ? go("left",() => turn(-1),"Previous change") : null,
         list.length > 1 ? go("right",() => turn(1),"Next change") : null],
-        ...[back,scope].filter(Boolean), discard, action("Accept" + word, () => decide(true),"primary",true)));
+        ...[back,scope].filter(Boolean), discard, rewrite, action("Accept" + word, () => decide(true),"primary",true)));
     }
     context(); locationBar(); comments.draw(); drawPlace();
     if (talking) follow();
@@ -1673,7 +1680,7 @@ function makeReader() {
     return {path:focus.path, stamp:focus.stamp, at:focus.key, proposal:candidate()?.id};
   }
 
-  async function decide(accept) {
+  async function decide(accept, partner = null) {
     const m = candidate(), token = generation;
     if (!m) return;
     if (saving) return toast("Saving…");
@@ -1683,18 +1690,22 @@ function makeReader() {
       if (box.bottom <= area.top || box.top >= area.bottom) return toPlace(n);
     }
     // An unsent note is about this change, so stay here until it is sent or cleared.
-    advance = !part && input.value.trim() ? null : {id:m.id, index:reviews().indexOf(m), left:keys.length, next:part && keys.slice(n).concat(keys).find(k => !mine.includes(k))};
+    advance = partner || (!part && input.value.trim()) ? null : {id:m.id, index:reviews().indexOf(m), left:keys.length, next:part && keys.slice(n).concat(keys).find(k => !mine.includes(k))};
     const actions = $("book-actions").querySelector(".review-main");
     for (const button of actions.querySelectorAll("button")) {
       // Incoming comments refresh the composer before the decision returns.
       button.removeAttribute("data-idle");
       button.disabled = true;
     }
-    actions.querySelector(accept ? ".primary" : ".danger").textContent = "Saving…";
+    if (!partner) actions.querySelector(accept ? ".primary" : ".danger").textContent = "Saving…";
     try {
-      saving = m.edits ? saveDecision("-review",{changes:[m.id],accept,...(part ? {places:mine} : {})}) : saveDecision("-decision",{...fields(),accept});
+      const scope = part ? {places:mine} : {};
+      if (partner) saving = saveDecision("-rewrite",{change:m.id,locale:navigator.language,...scope});
+      else if (m.edits) saving = saveDecision("-review",{changes:[m.id],accept,...scope});
+      else saving = saveDecision("-decision",{...fields(),accept});
       const done = await saving;
       if (token !== generation) return;
+      if (partner) setWriter(done.agent);
       if (done.open) toast("Discarded. The comment is open again.");
     }
     catch (error) {
@@ -1750,7 +1761,7 @@ function makeReader() {
 
   async function read(text) {
     const scope = section(), agent = firstReader();
-    await call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent,text});
+    await call("-turn",{path:scope.path,stamp:scope.stamp,at:scope.key,agent,text,locale:navigator.language});
   }
 
   // Which part to read: the section in view, the paragraphs selected last, or any chapter or section with all below it.

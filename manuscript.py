@@ -710,7 +710,7 @@ class Drafts:
         # Share edits and attribution only. Discussion and agent traces stay in the chat.
         fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition",
                   "comments", "edits", "asked", "follows", "replaces", "hand", "undoes", "reopens", "back", "reshapes",
-                  "places", "left", "step")
+                  "places", "left", "step", "rewrite_places")
         # An answer to several comments holds one change for each. They are decided one by one.
         for change in message.get("proposals") or [message]:
             entry = {k: v for k, v in dict(message, **change).items() if k in fields}
@@ -807,6 +807,11 @@ def state(messages):
         elif m.get("edits"):
             # Changes for comments replace single words, so they wait side by side on the same paragraph.
             for old, change in list(pending.items()):
+                if change["id"] == m.get("follows") and m.get("rewrite_places"):
+                    decided.setdefault(change["id"], []).extend(m["rewrite_places"])
+                    if left := undecided(change, m["rewrite_places"]):
+                        pending[old] = left
+                        continue
                 if change["id"] in (m.get("follows"), *m.get("replaces", ())) or change.get("edits") and set(change["comments"]) & set(m["comments"]):
                     del pending[old]
             pending[at] = m
