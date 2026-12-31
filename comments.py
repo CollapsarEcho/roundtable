@@ -342,6 +342,24 @@ def on_screen(text, seen):
     return keys, {ch["path"] for ch in text.chapters[first:last+1]}
 
 
+def quick_marks(text, old, homes, keys):
+    """Keep the original word limits even when the quick edit's comment is no longer attached."""
+    marked = {}
+    for key in keys:
+        original, edits = homes[key]
+        allowed = old["limits"].get(original)
+        if allowed:
+            a, b = allowed
+            before = old["previous"][original]
+            start = mapped(before, text.words(key), a, before[a:b])
+            if start is None:
+                raise ValueError("The marked text changed. Select it again.")
+            marked[key] = [start, start + b - a]
+        else:  # A connection made in the preceding sentence.
+            marked[key] = [edits[0][0], edits[-1][1]]
+    return marked
+
+
 def rewrite(project, drafts, text, old, places, by, attach):
     """Rebuild the request against the working text, even if the other partner has no chat history."""
     homes = text.homes(old)
@@ -360,18 +378,7 @@ def rewrite(project, drafts, text, old, places, by, attach):
     reading["polish"] = all(line.lower() == "polish" for line in requests)
     if old.get("limits"):
         reading["asked"][0]["ask"] = "polish"  # The partner may only edit the originally authorized words.
-        for key in keys:
-            original, edits = homes[key]
-            allowed = old["limits"].get(original)
-            if allowed:
-                a, b = allowed
-                before = old["previous"][original]
-                start = mapped(before, text.words(key), a, before[a:b])
-                if start is None:
-                    raise ValueError("The marked text changed. Select it again.")
-                reading["marked"][1][key] = [start, start + b - a]
-            else:  # A connection made in the preceding sentence.
-                reading["marked"][1][key] = [edits[0][0], edits[-1][1]]
+        reading["marked"][1] = quick_marks(text, old, homes, keys)
     numbers = {k: n for n, k in reading["places"].items()}
     rejected = {k: put(text.words(k), homes[k][1]) for k in keys}
     reading["rewrite"] = dict(old=old, rejected=rejected, selected=[homes[k][0] for k in keys],
@@ -401,6 +408,33 @@ def check_rewrite(project, drafts, retry, changes):
         changes[0]["rewrite_places"] = retry["selected"]
     else:
         changes[0]["replaces"] = [old["id"]]
+
+
+def follow_up_places(text, drafts, message, chosen):
+    """Resolve the explicit selection against the pending proposal, independent of the visible page or comment anchors."""
+    ident, places = message.get("change"), message["places"]
+    old = isinstance(ident, str) and text.pending.get(ident)
+    if (not old or ident in drafts.held or message.get("feedback") or
+            any(c["id"] not in old["comments"] for c in chosen)):
+        raise ValueError("Check the pending change before sending.")
+    homes = text.homes(old)
+    if (not homes or not isinstance(places, list) or not places or
+            not all(isinstance(k, str) and k in homes for k in places) or len(set(places)) != len(places)):
+        raise ValueError("The selected places changed. Check this change again.")
+    selected = {homes[k][0] for k in places}
+    joined = [group for group in together(old) if selected.intersection(group)]
+    if any(not selected.issuperset(group) for group in joined):
+        raise ValueError("These places belong together. Check this change again.")
+    return old, {k: v for k, v in homes.items() if v[0] in selected}, joined
+
+
+def still_pending(project, drafts, reading):
+    """An answer may arrive after a decision elsewhere, or after the underlying text was edited by hand."""
+    text = Text(project, drafts)
+    old = text.pending.get(reading["followup"])
+    homes = old and text.homes(old)
+    return homes and all(k in homes and homes[k][0] == original and text.words(k) == reading["words"][k]
+                         for k, original in reading["again"]["homes"].items())
 
 
 def working_pages(text):
@@ -446,8 +480,18 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
     placed, open_files = [(c, *place(text, c)) for c in chosen], {c["path"] for c in chosen}
     if any(c.get("ask") and not intact for c, _, intact in placed):
         raise ValueError("The marked text changed. Select it again before using a quick edit.")
+    scoped = message and "places" in message
+    if scoped:
+        follows, homes, joined = follow_up_places(text, drafts, message, chosen)
+        seen = list(homes)
+        open_files.update(text.blocks[k][0]["path"] for k in seen)
+    else:
+        follows = message and message.get("change") and next((m for m in drafts.state()[1].values() if m["id"] == message["change"]), None)
+        homes = follows and follows.get("edits") and text.homes(follows)
+        joined = together(follows) if homes else []
     if not chosen:
-        seen, open_files = on_screen(text, message.get("seen"))
+        if not scoped:
+            seen, open_files = on_screen(text, message.get("seen"))
         placed = [(dict(id=None, text=message["text"], path=text.blocks[seen[0]][0]["path"], parts=[]), seen, True)]
     paths = [ch["path"] for ch in text.chapters]
     placed.sort(key=lambda item: (paths.index(item[0]["path"]), text.order(item[1][0]) if item[1] else -1,
@@ -459,17 +503,19 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
         raise ValueError("This is too much text for one turn. Send the comments of one chapter at a time.")
     # What the author already turned down, or has not decided, tells the model what was missing.
     earlier = {i: m for changes in (drafts.records, text.pending.values()) for m in changes if m.get("edits") for i in m["comments"]}
-    follows = message and next((m for m in drafts.state()[1].values() if m["id"] == message.get("change")), None)
     if follows:
         earlier.update({i: follows for i in (None, *follows["comments"])} if follows.get("edits") else {None: follows})
-    homes = follows and follows.get("edits") and text.homes(follows)
     if homes:  # Listed once, for all of its comments.
         earlier = {i: m for i, m in earlier.items() if m is not follows}
-        notes.append(again(follows, homes, text, numbers))
+        if scoped and not chosen and follows.get("asked"):
+            notes.append("Earlier request for context:\n" + follows["asked"])
+        notes.append(again(joined, homes, text, numbers))
     for n, (c, keys, intact) in enumerate(placed, 1):
         places = [numbers[k] for k in keys]
         if not c["id"]:
-            note = [f"## C{n} · the author's latest message", "On the author's screen: P" + "–P".join(map(str, places))]
+            note = [f"## C{n} · the author's latest message"]
+            if not scoped:
+                note.append("On the author's screen: P" + "–P".join(map(str, places)))
             if message.get("feedback"):
                 note += [AGREED if message.get("agreed") else "The author wants this earlier reply put into the text:", message["feedback"]]
             notes.append("\n".join(note + tried(earlier.get(None))))
@@ -501,14 +547,15 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                         "words they replace. If a comment needs the same words changed again, write a replacement that also does what the "
                         "earlier one does, so that the author can take yours alone, and say so.")
     count = len(listed)
-    keys = list(dict.fromkeys(k for _, found, _ in placed for k in found))
+    keys = list(homes) if scoped else list(dict.fromkeys(k for _, found, _ in placed for k in found))
     if retry:
         keys_near = retry
-    elif not chosen and len(keys) > 1:  # Everything between the first and the last paragraph is on the screen too.
+    elif not scoped and not chosen and len(keys) > 1:  # Everything between the first and the last paragraph is on the screen too.
         keys_near = [k for k in numbers if numbers[keys[0]] <= numbers[k] <= numbers[keys[-1]]]
     else:
         keys_near = keys
-    book = dict(path=placed[0][0]["path"], stamp=next(ch["stamp"] for ch in text.chapters if ch["path"] == placed[0][0]["path"]),
+    path = text.blocks[keys[0]][0]["path"] if scoped else placed[0][0]["path"]
+    book = dict(path=path, stamp=next(ch["stamp"] for ch in text.chapters if ch["path"] == path),
                 at="comments", keys=keys, label=f"{count} comment" + "s" * (count > 1) if count else label(text, keys, ""))
     neighbours = bool(chosen or retry or message and (message.get("feedback") or message.get("change")))
     polish = all(c.get("ask") == "polish" for c, _, _ in placed)
@@ -523,7 +570,12 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                  labelled=set().union(*(manuscript.labels(b["text"]) for ch in text.chapters for b in ch["blocks"] if b["kind"] != "prose" and b.get("text"))),
                  pointed=set().union(*(manuscript.pointed(b["text"]) for ch in text.chapters for b in ch["blocks"] if b["kind"] != "prose" and b.get("text"))),
                  waiting={m["id"]: spots for m, spots in waiting},
-                 **({"again": dict(homes={k: old for k, (old, _) in homes.items()}, joined=together(follows))} if homes else {}))
+                 **({"again": dict(homes={k: old for k, (old, _) in homes.items()}, joined=joined)} if homes else {}))
+    if scoped:
+        extra["followup"] = follows["id"]
+        if not chosen and follows.get("limits"):
+            extra["asked"][0]["ask"] = "polish"
+            extra["marked"][1] = quick_marks(text, follows, homes, keys)
     return dict(book=book, writing="rewrite", extra=extra, **({"comments": listed} if listed else {}),
                 **({"follows": follows["id"]} if follows else {}))
 
@@ -593,7 +645,7 @@ def undecided(waiting, text, numbers):
             "it, cover all of its places, and write your replacements from the words of the draft. Do not repeat or mention the others.")
 
 
-def again(change, homes, text, numbers):
+def again(groups, homes, text, numbers):
     """The suggestion that the author's message is about. What the answer leaves out goes on waiting as it is."""
     lines = []
     for key, (_, found) in homes.items():
@@ -601,7 +653,7 @@ def again(change, homes, text, numbers):
         for a, b, new in found:
             lines.append(f"- {text.words(key)[a:b]}\n+ {new or '(deleted)'}")
     here = {old: key for key, (old, _) in homes.items()}
-    joined = [" and ".join(f"P{numbers[here[k]]}" for k in group) for group in together(change)]
+    joined = [" and ".join(f"P{numbers[here[k]]}" for k in group) for group in groups]
     return ("Earlier suggestion, not accepted. The author's latest message is about it, and the draft does not have it:\n" + "\n".join(lines) +
             "\nWrite only those paragraphs anew that the latest message asks to change. Every other paragraph of this suggestion stays as "
             "suggested and goes on waiting for the author, so do not repeat it. In a paragraph that you do write anew, yours takes the place "
@@ -696,8 +748,8 @@ def material(reading, folder):
     text = [table, "[P12] marks a paragraph. The marks are not part of the text. They move when paragraphs come or go, so never "
             "take a number or the wording of a paragraph from memory. The author does not see them. To point to a place, use its ¶ number and its section."]
     if folder and reading["near"]:
-        text.append(("The paragraphs around the comments" if reading["listed"] else "The paragraphs on the author's screen")
-                    + ", in context\n\n" + reading["near"])
+        where = "selected by the author" if reading.get("followup") else "around the comments" if reading["listed"] else "on the author's screen"
+        text.append("The paragraphs " + where + ", in context\n\n" + reading["near"])
     text.append(STRUCTURE)
     if not reading["polish"]:
         text.append(ARGUMENT + (" Read the relevant parts of the working files when the excerpts do not suffice." if folder else
@@ -722,7 +774,14 @@ def task(reading, folder):
     listed = reading["listed"]
     look = (" Read the draft around each place before you decide, and every other place that a request concerns. Read a whole "
             "chapter when its argument, its structure or a word used throughout is at stake." if folder else "")
-    if listed:
+    if reading.get("followup"):
+        selected = ", ".join(f"P{n}" for n, k in reading["places"].items() if k in reading["again"]["homes"])
+        work = (f"The author's latest message concerns only {selected}. 'Here' means this selection. "
+                "The earlier suggestion and original comments are context. Follow the latest instruction within the selection. "
+                "Answer questions without edits. When asked for a revision, change only the selected paragraphs, even if a "
+                "comment points elsewhere. Keep any limits on marked words. Briefly explain what you changed." + look +
+                (" " + passage.feedback_language(reading["language"]) if reading.get("language") else ""))
+    elif listed:
         work = ("The author marked words in the text and wrote a comment about each. Read all comments first, then work through "
                 "them. Decide how far each one reaches: a word, a sentence, or several places, such as a term used throughout." + look +
                 " Every comment asks for a better text, also a question or a complaint: the marked words do not work for a reader "
@@ -869,6 +928,10 @@ def revision(reply, reading, cut=False):
     # Comments that share a replacement are decided together.
     owner = {n: n for n in numbers}
     edits, bad, withdrawn, why = [], set(), set(), {}
+    scope = reading.get("followup") and reading["again"]["homes"]
+    def outside():
+        return "The reply went outside the selected places. The earlier suggestion still waits for review.", [], result({})
+
     for names, number, content in zip(entries[::3], entries[1::3], entries[2::3]):
         who = [int(n) for n in re.findall(r"\d+", names) if int(n) in owner]
         if not who:
@@ -877,6 +940,8 @@ def revision(reply, reading, cut=False):
             old, new = owner[n], owner[who[0]]
             owner = {k: new if v == old else v for k, v in owner.items()}
         named = reading["places"].get(int(number))
+        if scope and named not in scope:
+            return outside()
         pairs = PAIR.findall(content)
         if not pairs or PAIR.sub("", content).strip():
             bad.add(who[0])
@@ -884,6 +949,8 @@ def revision(reply, reading, cut=False):
         for old, new in pairs:
             old, new = old.strip("\n"), new.strip("\n")
             key, spot = spotted(reading, named, old, who)
+            if scope and key not in scope:
+                return outside()
             if not spot:
                 bad.add(who[0])
                 why.setdefault(who[0], "It quotes words that are not there, or stand there more than once.")
@@ -935,6 +1002,8 @@ def revision(reply, reading, cut=False):
     if again := reading.get("again"):  # The places of the earlier suggestion that this answer settles.
         for n, change in enumerate(changes):
             touched = {again["homes"].get(k) for k in (*change["book"]["keys"], *(() if n else withdrawn))} - {None}
+            if scope and any(touched.intersection(group) and not touched.issuperset(group) for group in again["joined"]):
+                return "The reply split linked places. The earlier suggestion still waits for review.", [], result({})
             touched |= {k for group in again["joined"] if touched & set(group) for k in group}
             change["rewrite_places"] = sorted(touched, key=list(again["homes"].values()).index)
     return text.strip(), changes, result(outcome)

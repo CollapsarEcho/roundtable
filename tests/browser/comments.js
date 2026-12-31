@@ -270,7 +270,7 @@ const checkComments=async paras=>{
     { await submit(); await until(()=>room.busy,"Set 7 not sent again"); await onward(); await until(()=>!room.busy && $("book-count").textContent==="1" && find("Set 7").state==="changed","no change to talk about"); await tick();
       const before=room.messages.at(-1), old=before.proposals[0], link=()=>$("message-"+before.id).querySelector(".view-changes");
       link().click(); await until(()=>!bar.hidden && P[8].querySelector("ins"),"the first change does not open"); await settled(); await chatOn();
-      check($("book-context").textContent.includes("This change"),"no change to talk about in the message box"); $("book-release").click(); input.value="Is that right?"; input.dispatchEvent(new Event("input")); await submit();
+      check($("book-context").textContent===marker(P[8]).dataset.number,"no change to talk about in the message box"); $("book-release").click(); input.value="Is that right?"; input.dispatchEvent(new Event("input")); await submit();
       await until(()=>!room.busy && room.messages.at(-1).text==="It is.","no answer"); await tick(); check(link().textContent==="View changes" && $("book-count").textContent==="1","talking decided about the change");
       link().click(); await until(()=>!bar.hidden && P[8].querySelector("ins"),"the first change is gone"); await settled(); await chatOn();
       click($("message-"+room.messages.at(-1).id),"Use feedback"); await submit(); await until(()=>room.busy,"feedback not sent"); await onward();

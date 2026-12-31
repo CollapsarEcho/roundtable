@@ -1284,7 +1284,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   display: grid; justify-self: center; width: min(560px,100%); margin-bottom: 3px; row-gap: 8px; border-radius: calc(var(--r-m) + var(--rim)); pointer-events: auto;
   padding: 2px calc(var(--rim) - 1px) calc(var(--rim) - 1px);
 }
-.text-only:not(.peek) #book-actions:not([hidden]) ~ #book-line #book-context { display: none; } /* It would name the bar right above it. */
+.text-only:not(.peek) #book-actions:not([hidden]) ~ #book-line #book-context:not(.pinned) { display: none; } /* The bar already shows the range. */
 .book-view #book-actions .review-place { flex: 1; text-align: left; }
 .book-view #book-actions .review-main button { flex: 1; white-space: normal; text-wrap: balance; min-height: calc(var(--box) - 2*var(--rim)); border-radius: var(--r-m); padding-inline: 12px; position: relative; }
 #book-actions .review-main button::after { content: ""; position: absolute; inset: 0 0 calc(-1*var(--rim)); } /* A finger may land a little low, never too high. */
@@ -1311,6 +1311,24 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .chip:empty { display: none; }
 .chip .quote { height: 44px; margin: -8px 0 0; padding: 8px 14px 0 12px; }
 .chip .unquote { display: grid; place-items: center; flex: none; width: 40px; height: 44px; margin: -8px 0 0 -12px; padding: 8px 0 0; color: var(--user); }
+/* One compact row above the keyboard. The visible segments have separate, full-height tap targets. */
+#book-context .quote strong { flex: 0 1 auto; }
+#book-context.ranges { background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
+#book-context.ranges .unquote { width: 44px; margin-left: 0; }
+#book-context.ranges :is(.quote,.note-all) {
+  position: relative; isolation: isolate; height: 44px; margin: -8px 0 0; padding: 8px 12px 0;
+  min-width: 0; border: 0; border-radius: 999px; background: none; white-space: nowrap; color: var(--soft); font: var(--s)/1.4 var(--ui);
+}
+#book-context.ranges .quote { padding-left: 14px; min-width: 56px; }
+#book-context.ranges .note-all { flex: none; }
+#book-context.ranges .quote :is(strong,.icon) { color: inherit; font-weight: inherit; }
+#book-context.ranges:not(.off) [aria-pressed=true] { color: var(--user); font-weight: 600; }
+#book-context.ranges [aria-pressed=true]::before {
+  content: ""; position: absolute; z-index: -1; inset: 11px 1px 3px 3px; border-radius: 999px;
+  background: var(--card); box-shadow: 0 1px 3px rgb(0 0 0 / .14);
+}
+#book-context.ranges.off .note-all { display: none; }
+#book-line:has(#book-context.ranges) #book-notes :is(strong span,.icon:last-child) { display: none; }
 .quoted .place { color: var(--user); font-family: var(--ui); font-weight: 600; }
 .quoted { align-items: baseline; gap: 7px; width: auto; padding: 5px 13px; cursor: pointer; }
 .quoted .place { flex: none; min-height: 0; padding: 0; border: 0; background: none; font-size: var(--s); line-height: inherit; }
@@ -1815,12 +1833,25 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .text-only.bars-away #book-actions:not([hidden]) ~ :is(.options,#first-read,#reply-preview,#book-line),
   .text-only.bars-away #book-actions:not([hidden]) ~ .compose-line .entry { translate: 0 calc(var(--dock) + 12px); }
   /* The keyboard leaves little of a phone's screen, so the review bar waits until the writing is done. */
-  @media (hover: none) and (max-width: 599px), (hover: none) and (max-height: 599px) { .text-only .composer:has(textarea:focus) #book-actions:not([hidden]) { display: none; } }
+  @media (hover: none) and (max-width: 599px), (hover: none) and (max-height: 599px) {
+    .text-only .composer:has(#text:focus) #book-actions:not([hidden]) { display: none; }
+    .text-only .composer:has(#text:focus) #book-line #book-context:not(.off,:empty) { display: flex; }
+    /* A keyboard can cover the layout viewport even after the browser has lifted the page. */
+    .book-view .composer:has(#text:focus) { margin-bottom: calc(var(--close, 4px) + var(--keyboard, 0px)); }
+    .book-view #text:focus { max-height: clamp(42px, calc(var(--seen, 100dvh) * .28), 160px); }
+  }
   /* While a paragraph is edited by hand, nothing else floats over the text. */
   .text-only.by-hand-open .composer { visibility: hidden; }
   /* Its menus line up with the message box. */
   .book-view .model-panel { width: min(580px, 100% - 32px); }
   .book-view #command-list { left: 16px; max-width: calc(100% - 32px); }
+}
+@media (max-width: 599px) {
+  .book-view #book-actions:not([hidden]):has(.review-places) { row-gap: 4px; }
+  .review-places { margin-bottom: 4px; }
+  #book-actions .review-range button:not(.review-step) { min-width: 0; flex: 1 1 0; }
+  #book-actions .review-range button.review-unit { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #book-context.ranges :is(.quote,.note-all) { padding-inline: 10px; }
 }
 @media (max-width: 380px) {
   .entry textarea { font-size: 16px; }

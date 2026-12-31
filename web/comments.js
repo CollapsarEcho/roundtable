@@ -532,7 +532,9 @@ function makeComments(reader) {
     capsule.hidden = !rows.length && list.hidden;
     capsule.classList.toggle("off",!sending.length);
     const n = sending.length && sending.length < rows.length ? sending.length + " of " + rows.length : rows.length;
-    capsule.replaceChildren(icon("feedback"),el("strong",{},n + (firstRead && !room.busy ? " held" : rows.length === 1 ? " comment" : " comments")),icon("down"));
+    const label = firstRead && !room.busy ? " held" : rows.length === 1 ? " comment" : " comments";
+    capsule.setAttribute("aria-label",n + label);
+    capsule.replaceChildren(icon("feedback"),el("strong",{},n,el("span",{},label)),icon("down"));
     capsule.setAttribute("aria-expanded",String(!list.hidden));
     capsule.title = sending.length ? "They go with the next message" : "They stay for later";
     if (list.hidden) return redraw();

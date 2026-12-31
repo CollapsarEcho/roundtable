@@ -1958,8 +1958,9 @@ function clearKeyboard() {
   const shown = scale < 1.01 && full-height > 100; // Smaller differences are the browser's own bars.
   keys = shown ? Math.max(0,Math.round(full-height-offsetTop)) : 0;
   const measures = {"--keyboard":keys + "px", "--above":(shown ? Math.round(offsetTop) : 0) + "px", "--seen":shown ? Math.round(height) + "px" : "100dvh"};
-  for (const node of [journal,$("chat-search"),$("profile-dialog"),$("toast"),$("book"),$("comment-box"),...document.querySelectorAll(".editing > .book-number")])
+  for (const node of [journal,$("chat-search"),$("profile-dialog"),$("toast"),$("book"),$("comment-box"),$("composer"),$("text"),...document.querySelectorAll(".editing > .book-number")])
     for (const name in measures) if (node && node.style.getPropertyValue(name) !== measures[name]) node.style.setProperty(name,measures[name]);
+  if (shown) book.showMark();
 }
 for (const type of ["resize","scroll"]) visualViewport?.addEventListener(type,clearKeyboard);
 // From the Home Screen the page begins below the status bar and does not know its height. What stands in the middle of the
@@ -2573,7 +2574,7 @@ async function manuscriptForm() {
       if (request !== page || room?.id !== chat) return;
       room.has_book = true;
       journal.close();
-      book.close();
+      book.close(true);
       await book.open();
     } catch (error) {
       if (request === page) { notice.textContent = error.message; update(); }
@@ -2852,7 +2853,8 @@ function choiceKey(event) {
 }
 // Keep the phone keyboard as it is while switching.
 $("composer").addEventListener("mousedown",event => {
-  if (event.target.closest("#who-strip, #who, #model-card, #model-names, .opt")) event.preventDefault();
+  if (event.target.closest("#who-strip, #who, #model-card, #model-names, .opt") ||
+      document.activeElement === $("text") && event.target.closest("#book-context, .book-view #send")) event.preventDefault();
 });
 
 function setFirstRead(on) {
@@ -2934,7 +2936,7 @@ function drawButtons() {
   $("send").setAttribute("aria-label",$("send").title);
   $("text").placeholder = busy && !direct ? "Add a message" : firstRead ? "What to look for (optional)" : currentMode === "debate" ? "What should they debate?" :
     currentMode === "plan" ? "What should the plan cover?" : direct ? (who === BOTH ? "Feedback from both · note optional" : "Note for " + NAMES[who] + " (optional)") :
-    about ? "What should be different?" : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
+    about ? book.hint() : book.active() ? (asked === BOTH ? "Discuss with both…" : "Ask or revise with " + NAMES[asked] + "…") :
     (asked === BOTH ? "Message" : "Message " + NAMES[asked]) + (letterOf(asked) ? "" : " · / for commands");
   if (!$("who").hidden) drawWho(who,about && about !== "comments");
   drawNames(to);

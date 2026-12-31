@@ -242,6 +242,9 @@ function makeReader() {
   const base = () => room.messages.findLast(m => m.book)?.id;
   const current = b => saved.get(b.key)?.revisions[b.key] ?? b.baseline ?? b.text;
   const candidate = () => focus && pending.get(focus.key); // The change under review.
+  // Keep the address of an unfinished note with the chat's text, even when another change comes into view.
+  const notes = new Map();
+  const note = () => input.value.trim() && notes.get(room?.id);
   const targetText = b => candidate()?.revisions[b.key] ?? (pending.get(b.key)?.book.join
     ? pending.get(b.key).revisions[b.key] : current(b));
   let changedSource = null;
@@ -259,7 +262,7 @@ function makeReader() {
   async function reloadSource() {
     const chat = talking;
     journal.close();
-    close();
+    close(true); // Keep the draft note tied to the old manuscript until the author detaches it.
     await open(chat);
   }
   async function call(path, data) {
@@ -357,7 +360,8 @@ function makeReader() {
     if (!active() || !following) return;
     try {
       localStorage.setItem("reading-" + room.id, JSON.stringify({
-        at:focus?.key, seen:following.key, size, chatHidden, talking, heard:[...heard]
+        at:focus?.key, place:stop.of === focus && focus ? [...focus.keys][stop.n] : undefined,
+        seen:following.key, size, chatHidden, talking, heard:[...heard]
       }));
     } catch {}
   }
@@ -375,7 +379,7 @@ function makeReader() {
     changedSource = null;
     stopEditing(true);
     remember();
-    if (!switching) localFlag("book-" + room.id, false);
+    if (!switching) { localFlag("book-" + room.id, false); notes.delete(room.id); }
     endSlide();
     opened = talking = firstRead = peeking = resume = false;
     fresh.clear(); heard.clear(); drawNews();
@@ -389,7 +393,8 @@ function makeReader() {
     blocks.clear(); aliases.clear(); saved.clear(); pending.clear(); sets.clear();
     comments.reset();
     paragraphs.length = headings.length = 0;
-    focus = following = visibleHeading = shared = fetching = past = null;
+    focus = following = visibleHeading = shared = fetching = past = whole = null;
+    stop = {};
     arrange();
     if (!switching) {
       stick = true;
@@ -440,6 +445,7 @@ function makeReader() {
       return manuscriptForm();
     }
     localFlag("book-" + id, true);
+    if (!input.value.trim()) notes.delete(id); // A send may have finished while this chat was in the background.
     let pos = {};
     try { pos = JSON.parse(localStorage.getItem("reading-" + id)) || {}; } catch {}
     scribe = lead();
@@ -469,6 +475,12 @@ function makeReader() {
     drawNews();
     const start = pos.seen ? locate(pos.seen) || first : headings.find(h => h.path === first.path);
     go(start, !pos.seen);
+    if (manyPlaces()) {
+      const target = note(), key = target && target.at === focus.key ? target.key : pos.place;
+      if (target?.all && target.at === focus.key && target.keys.length === focus.keys.size) { whole = focus; paint(); }
+      if (focus.keys.has(key)) stand([...focus.keys].indexOf(key));
+      else drawPlace();
+    }
     if (!split.matches && (["typed","chosen"].includes(how) || how === "reload" && pos.talking)) {
       discussionOffset = read; // Somebody may have scrolled the chat while the text was loading.
       discuss(true,false);
@@ -784,10 +796,12 @@ function makeReader() {
     $("book-count").textContent = String(pending.size);
     $("book-menu").setAttribute("aria-label","Drafts & handoff, " + pending.size + " pending");
     // The change under review may be decided by now, or lie in other paragraphs. A new version takes its place.
+    // Two pending suggestions can share the original comment after one paragraph was written anew.
     const heir = former && [...pending.values()].find(m => !known.has(m.id) && (
-      m.follows === former.id || m.replaces?.includes(former.id) || m.comments?.some(id => former.comments?.includes(id))));
+      m.follows === former.id || m.replaces?.includes(former.id) ||
+      !m.follows && !m.replaces?.length && m.comments?.some(id => former.comments?.includes(id))));
     const scope = heir ? locate(heir.book.at) : focus && pending.has(focus.key) ? locate(focus.key) : null;
-    if (scope !== focus) { mark(focus,false); focus = scope; }
+    if (scope !== focus) { mark(focus,false); focus = scope; whole = null; }
     if (candidate()?.id !== oldProposal) diff = true;
     // Keep the reading position and preview for unrelated edits.
     const changed = k => previous?.saved[k] !== next.saved[k];
@@ -935,19 +949,91 @@ function makeReader() {
     remember();
   }
 
-  // While a change is under review, the next message is about it. The cross lets go of it.
+  function selection() {
+    const change = candidate();
+    if (!change?.edits) return null;
+    const index = stop.of === focus ? stop.n : manyPlaces() ? place() : 0;
+    const key = [...focus.keys][index], keys = unit(index);
+    const all = whole === focus;
+    const label = all ? "All " + count(keys.length,"place") : localLabel(key);
+    return {at:focus.key, key, keys, all, label, scope:shared.scope};
+  }
+
+  const sameTarget = (a,b) => a && b && a.at === b.at && a.scope === b.scope && a.keys.join() === b.keys.join();
+  const detached = "This suggestion is no longer available. Tap × to detach your note.";
+  function pendingNote(target) {
+    const m = pending.get(target.at);
+    return m && target.scope === shared.scope && target.keys.every(k => k in m.revisions) ? m : null;
+  }
+  function returnTo(target) {
+    if (!target) return jumpChange();
+    if (!pendingNote(target)) return toast(detached);
+    uncover();
+    const scope = locate(target.at);
+    if (scope !== focus) choose(scope);
+    const index = [...focus.keys].indexOf(target.key);
+    if (!shown(places()[index])) {
+      diff = true;
+      focus.keys.forEach(k => render(blocks.get(k)));
+    }
+    whole = target.all && target.keys.length === focus.keys.size ? focus : null;
+    stand(index);
+    paint();
+    toPlace(index);
+  }
+
+  // The range controls on the card and beside the keyboard make the same choice.
+  function setRange(all) {
+    const bound = sameTarget(note(),selection());
+    whole = all ? focus : null;
+    if (bound) notes.set(room.id,selection());
+    paint();
+  }
+
+  function hint() {
+    const target = note() || selection();
+    return target && (manyPlaces() || narrow.matches) ? "Revise " + (target.all ? target.label.toLowerCase() : target.label) + "…" : "What should be different?";
+  }
+
+  // The chip replaces the card while the phone keyboard is up. Its cross releases the note, never the suggestion.
   function context() {
     // Keep older messages in place when the line above the message box changes the height of the log.
     const scroll = $("scroll"), log = $("log");
     const offset = !stick ? scroll.scrollTop - log.offsetTop : 0;
-    const place = candidate() && el("button",{type:"button",class:"quote",onclick:jumpChange},icon("edit"),el("strong",{},"This change"));
-    if (place) place.title = "The next message is about this change. Tap to return to it";
-    $("book-context").replaceChildren(...(place ? [place,el("button",{type:"button",id:"book-release",class:"unquote",title:"Write about something else",
-      "aria-label":"Write about something else",onclick:() => choose(null)},icon("close"))] : []));
+    const chip = $("book-context"), here = selection(), target = note() || here;
+    const away = target && !sameTarget(target,here), several = !away && manyPlaces() && !allLinked();
+    chip.classList.toggle("pinned",!!away);
+    chip.classList.toggle("ranges",!!several);
+    const parts = [];
+    if (target || candidate()) {
+      const label = several ? localLabel(here.key) : target?.label || "This change";
+      const gone = away && !pendingNote(target);
+      const place = action(el("strong",{},label),() => {
+        if (several && whole === focus) setRange(false);
+        else returnTo(target);
+      },"quote");
+      if (gone) place.append(el("span",{},"Unavailable"));
+      place.prepend(icon("edit"));
+      place.title = gone ? detached : several && target.all ? "Revise only " + label : "Return to " + label;
+      parts.push(place);
+      if (several) {
+        place.setAttribute("aria-pressed",String(!target.all));
+        const all = action("All " + count(focus.keys.size,"place"),() => setRange(true),"note-all");
+        all.setAttribute("aria-pressed",String(target.all));
+        all.title = "Use all places of this change";
+        parts.push(all);
+      }
+      parts.push(el("button",{type:"button",id:"book-release",class:"unquote",title:"Write about something else",
+        "aria-label":"Write about something else",onclick:() => {
+          notes.delete(room.id);
+          $("send-error").textContent = "";
+          choose(null);
+        }},icon("close")));
+    }
+    chip.replaceChildren(...parts);
     if (offset > 0) scroll.scrollTop = log.offsetTop + offset;
     else follow();
   }
-
   // Older replies stored offsets only. Use their version, never today's draft.
   function earlierQuote(m) {
     if (!m.book || !m.span || !shared) return;
@@ -993,7 +1079,7 @@ function makeReader() {
   }
 
   // What the next message goes with: a reply to use, comments, or the change under review.
-  const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : !room.busy && candidate() && "change");
+  const about = () => active() && (using() ? "feedback" : comments.attached().length ? "comments" : !room.busy && (note() || candidate()) && "change");
 
   // Both can discuss the text, but one of them changes it: whoever answers here, or else the one chosen to write.
   const writer = () => asked !== BOTH ? asked : scribe;
@@ -1047,7 +1133,7 @@ function makeReader() {
     if (proposal) {
       const list = reviews(), name = action(el("span",{},
         (list.length > 1 ? list.indexOf(proposal)+1 + " of " + list.length + (several ? "" : " · ") : "") + (several && list.length > 1 ? "" : shortLabel(focus))),
-        jumpChange,"review-place");
+        several ? () => toPlace(place()) : jumpChange,"review-place");
       name.title = "Return to this change";
       if (several && list.length < 2) name.firstElementChild.dataset.place = ""; // It names the place that is marked.
       // Worth the space only when some selected paragraphs stay as they are, or their number changes.
@@ -1063,14 +1149,13 @@ function makeReader() {
         if (several && shown(places()[n])) toPlace(n); else jumpChange(); // Both views show the same place.
       };
       const word = whole === focus ? " " + count(focus.keys.size,"place") : "";
-      const scope = several && action("All " + count(focus.keys.size,"place"),() => {
-        whole = word ? null : focus;
-        paint();
+      const scope = several && !allLinked() && action("All " + count(focus.keys.size,"place"),() => {
+        setRange(true);
         area.querySelector(".review-scope").focus({preventScroll:true});
       },"review-scope");
       if (scope) {
         scope.setAttribute("aria-pressed",String(!!word));
-        scope.title = word ? "Decide place by place" : "Decide on all places at once";
+        scope.title = "Review or revise all places of this change";
       }
       const step = lastStep(proposal), back = step && action(icon("undo"),() => stepBack(step,back),"review-step");
       if (step) back.setAttribute("aria-label",back.title = "Undo the last decision");
@@ -1096,13 +1181,16 @@ function makeReader() {
         discard, rewrite, action("Accept" + word, () => decide(true),"primary",true)));
       const main = area.querySelector(".review-main");
       if (scope || back) {
-        const single = scope && action("This place",() => { if (whole === focus) scope.click(); },"review-unit");
+        const single = scope && action("This place",() => {
+          setRange(false);
+          area.querySelector(".review-unit").focus({preventScroll:true});
+        },"review-unit");
         if (single) single.setAttribute("aria-pressed",String(!word));
         main.before(el("div",{class:"review-range"},back || null,single || el("span",{class:"review-unit"},"Last place"),scope || null));
       }
       main.before(el("div",{class:"review-status",role:"status",hidden:true}));
     }
-    context(); locationBar(); comments.draw(); drawPlace();
+    drawPlace(); locationBar(); comments.draw();
     if (talking) follow();
   }
 
@@ -1173,7 +1261,14 @@ function makeReader() {
     // Include the number above the text when navigating to a long paragraph.
     const r = (b.node.closest(".book-line") || b.node).getBoundingClientRect();
     const area = readingArea();
-    const lift = top || r.height > .8*area.height ? 14 : area.line - r.height/2;
+    // On a short phone the arrow and review card can cover the normal reading line.
+    let {line,height} = area;
+    if (folded() && narrow.matches && focus?.keys.has(b.key)) {
+      const sliding = motion ? $("book-actions").offsetHeight + 8 : 0;
+      height = panel.getBoundingClientRect().bottom - area.top - dock.offsetHeight - parseFloat(getComputedStyle(dock).marginBottom) - sliding - 48;
+      line = Math.min(line,height/2);
+    }
+    const lift = top || r.height > .8*height ? 14 : line - r.height/2;
     panel.scrollTop += r.top - area.top - lift;
     showBars();
     // The destination counts as the place being read until the text moves, also when it is a short section.
@@ -1258,10 +1353,11 @@ function makeReader() {
   // The places of one change. The arrows start from the place in view, also after scrolling by hand.
   const places = () => past ? past.spots.map(p => p.blocks[0]) : [...focus.keys].map(k => blocks.get(k)), shown = b => !b.node.hidden; // Preview hides paragraphs that go.
   function place() {
-    if (stop.of === (past || focus) && stop.y === panel.scrollTop) return stop.n;
-    stop = {};
+    // Keep the last visible mark when the keyboard, chat or a reflow moves the reading line.
+    if (stop.of === (past || focus) && (stop.y === panel.scrollTop || !past &&
+        (peeking || talking && !split.matches || touch.matches && document.activeElement === input || note()))) return stop.n;
     const all = places();
-    return all.indexOf(nearest(all.filter(shown),readingLine()));
+    return Math.max(0,all.indexOf(nearest(all.filter(shown),readingLine())));
   }
   function toPlace(n) {
     uncover();
@@ -1270,15 +1366,24 @@ function makeReader() {
   }
   function stand(n) {
     stop = {of:past || focus,n,y:panel.scrollTop};
-    drawPlace();
+    drawPlace(true);
+    remember();
   }
   // A decision is about the place that is marked in the text, together with those that only make sense with it, or about
   // all places at once.
   let whole = null;
   const manyPlaces = () => candidate()?.edits && focus.keys.size > 1;
+  const linkedTo = key => shared.linked?.[candidate().id]?.find(group => group.includes(key));
+  const allLinked = () => linkedTo(focus.keys.values().next().value)?.length === focus.keys.size;
+  function localLabel(key) {
+    const linked = linkedTo(key);
+    if (!linked) return blocks.get(key).mark;
+    const marks = linked.map(k => blocks.get(k).mark).join(" + ");
+    return marks.length <= 16 ? marks : count(linked.length,"linked place");
+  }
   function unit(n = place()) {
-    const keys = [...focus.keys], linked = shared.linked?.[candidate().id] || [];
-    return whole === focus ? keys : linked.find(group => group.includes(keys[n])) || [keys[n]];
+    const keys = [...focus.keys];
+    return whole === focus ? keys : linkedTo(keys[n]) || [keys[n]];
   }
   function stepPlace(by) {
     uncover();
@@ -1290,8 +1395,9 @@ function makeReader() {
       do n = (n + by + all.length) % all.length; while (!shown(all[n]));
     toPlace(n);
   }
-  function drawPlace() {
-    const line = $("book-actions").querySelector(".review-places small"), now = new Set(!past && manyPlaces() ? unit() : []);
+  function drawPlace(moved = false) {
+    const line = $("book-actions").querySelector(".review-places small"), index = line ? place() : 0;
+    const now = new Set(!past && manyPlaces() ? unit(index) : []);
     for (const node of [...article.getElementsByClassName("here")]) if (!now.has(node.dataset.block)) node.classList.remove("here");
     for (const k of now) blocks.get(k).node.classList.add("here");
     if (past) {
@@ -1300,19 +1406,26 @@ function makeReader() {
       if (node.textContent !== text) node.textContent = text;
     }
     if (!line) return;
-    const n = place() + 1, text = n + " of " + places().length;
+    const n = index + 1, text = n + " of " + places().length;
+    moved ||= index !== stop.n || stop.of !== (past || focus);
+    stop = {of:past || focus,n:index,y:panel.scrollTop};
     if (line.dataset.text !== text) line.replaceChildren(line.dataset.text = text,el("span",{}," places"));
     if (past) return;
     const marks = [...now].map(k => blocks.get(k).mark), pair = whole !== focus && marks.length > 1 ? marks.join(" and ") + " belong together, so one decision covers them" : "";
     const name = $("book-actions").querySelector(".review-place > span[data-place]");
     if (name) name.textContent = whole === focus ? marks[0] + " +" + (marks.length-1) : marks.join(" + ");
     const range = $("book-actions").querySelector(".review-unit");
-    if (range) range.textContent = pair ? count(marks.length,"place") + " together" : "This place";
+    if (range?.matches("button")) {
+      const key = [...focus.keys][index], linked = linkedTo(key);
+      range.textContent = linked ? linked.length + " linked places" : "Only " + blocks.get(key).mark;
+      range.title = "Review or revise " + localLabel(key);
+    }
     for (const button of $("book-actions").querySelectorAll(".review-main .danger,.review-main .primary")) {
       button.setAttribute("aria-label",button.textContent + (whole === focus ? "" : pair ? " " + marks.join(" and ") + " together" : " this place"));
     }
     line.classList.toggle("paired",!!pair);
     line.title = pair;
+    if (moved) { context(); drawButtons(); }
   }
 
   // The chat stays when the text is closed. Its links open the text again.
@@ -1908,12 +2021,17 @@ function makeReader() {
   // What is said during a turn, or together with feedback, leaves both where they are.
   let attempt;
   async function send({mode,text,...message}) {
-    const alone = mode !== "ask", change = !alone && !room.busy && !message.feedback && candidate(), ids = alone ? [] : change ?
+    const alone = mode !== "ask", follow = !alone && !message.feedback;
+    if (follow && note() && room.busy) throw Error("Wait for the reply or tap × to detach your note.");
+    const target = follow && !room.busy && (note() || selection());
+    const change = follow && !room.busy && (target ? pendingNote(target) : candidate());
+    if (target && !change) throw Error(detached);
+    const ids = alone ? [] : change ?
       (change.comments || []).filter(id => room.comments.some(c => c.id === id)) : comments.attached().map(c => c.id);
     const i = room.messages.findIndex(m => m.id === message.feedback); // It is about what was on screen for the question.
-    const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : change && [...focus.keys];
+    const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : target?.keys || change && [...focus.keys];
     const versions = Object.fromEntries(ids.map(id => [id,room.comments.find(c => c.id === id)?.revision ?? null]));
-    const data = {...message,mode,text,comments:ids,versions,change:change ? change.id : undefined,seen:seen(place)};
+    const data = {...message,mode,text,comments:ids,versions,change:change ? change.id : undefined,places:target?.keys,seen:seen(place)};
     const signature = JSON.stringify([room.id,shared.scope,data]);
     if (attempt?.signature !== signature) attempt = {signature,operation:operation()};
     await call("-send",{...data,operation:attempt.operation});
@@ -2157,6 +2275,26 @@ function makeReader() {
 
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  // When the keyboard opens, keep the marked words in the space above the note. A later scroll is the reader's own.
+  let keyboardTimer;
+  function showMark() {
+    clearTimeout(keyboardTimer);
+    if (!folded() || !touch.matches || tablet.matches || document.activeElement !== input) return;
+    const target = selection(), y = panel.scrollTop;
+    if (!target || note() && !sameTarget(note(),target)) return;
+    keyboardTimer = setTimeout(() => {
+      if (!folded() || document.activeElement !== input || panel.scrollTop !== y || !sameTarget(target,selection())) return;
+      const b = blocks.get(target.key), node = b?.node;
+      if (!node || node.hidden) return;
+      const top = Math.max(visualViewport.offsetTop,panel.getBoundingClientRect().top + bars()) + 6;
+      const bottom = dock.getBoundingClientRect().top - 8;
+      const box = node.getBoundingClientRect();
+      if (box.bottom <= top || box.top >= panel.getBoundingClientRect().bottom || bottom <= top) return;
+      const words = box.height <= bottom-top ? box : (node.querySelector("ins,del") || node).getBoundingClientRect();
+      if (words.bottom > bottom) panel.scrollTop += Math.min(words.bottom-bottom,Math.max(0,words.top-top));
+    },220);
+  }
+
   // The message box is the same one with the chat and with the text. It rests in one row, and opens to two for writing. On
   // a computer the cursor often stands in it already, so there it opens for a click or the first letter.
   function fit(smooth) {
@@ -2186,11 +2324,22 @@ function makeReader() {
   // After sending, the text has the whole screen again, without the keyboard.
   const rest = () => {
     awake = false;
+    if (!input.value && room && notes.delete(room.id) && active()) context();
     if (folded() && (touch.matches || narrow.matches)) input.blur();
     fit(true);
   };
   input.addEventListener("pointerdown",() => { awake = true; fit(true); });
-  input.addEventListener("input",() => { awake = document.activeElement === input; fit(true); });
+  input.addEventListener("input",() => {
+    awake = document.activeElement === input;
+    if (active()) {
+      if (!input.value.trim()) {
+        if (notes.delete(room.id)) context();
+      } else if (!note() && !firstRead && currentMode === "ask" && about() === "change" && candidate()?.edits) {
+        notes.set(room.id,selection());
+      }
+    }
+    fit(true);
+  });
   input.addEventListener("focus",() => { if (active()) showBars(); fit(true); });
   entry.addEventListener("focusout",e => { // Not when the keys go on to its buttons or models, or another window comes to the front.
     if (!touch.matches && (entry.contains(e.relatedTarget) || $("model-sheet").contains(e.relatedTarget) || document.activeElement === input)) return;
@@ -2408,8 +2557,8 @@ function makeReader() {
     inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
     change:id => pending.get("comment:" + id),
     // The message is about something else for now: a first read, a plan, a debate or a change under review.
-    aside:() => firstRead || !room.busy && (currentMode !== "ask" || !using() && !!candidate()), feedback:() => using(), ready,
-    release() { if (using()) quotes.delete(room.id); firstRead = false; currentMode = "ask"; drawComposer(); choose(null); },
+    aside:() => firstRead || !room.busy && (currentMode !== "ask" || !using() && !!(note() || candidate())), feedback:() => using(), ready,
+    release() { if (using()) quotes.delete(room.id); notes.delete(room.id); firstRead = false; currentMode = "ask"; drawComposer(); choose(null); },
     show(b, spot) {
       uncover();
       if (!spot) return go(b);
@@ -2460,7 +2609,7 @@ function makeReader() {
   $("book-find").onclick = search;
   $("book-menu").onclick = menu;
   $("book-exit").onclick = () => close();
-  return {active,sourceChanged,scope:() => shared?.scope,away,fit,use,useLink,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
+  return {active,sourceChanged,scope:() => shared?.scope,away,fit,use,useLink,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,hint,showMark,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
     uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
     readWhat, readHere() { part = null; },
     section:() => section() && part ? part.name.flatMap(t => typeset(t)) : typeset((following.heading || following).title || shortLabel(following))};

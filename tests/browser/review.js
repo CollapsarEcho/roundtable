@@ -379,7 +379,50 @@ await tick();
   const [first,second]=paraList(), word="measured paragraph", ins=p=>p.querySelector("ins")?.textContent.trim();
   const open=async m=>{ if(!$("scroll").offsetHeight) talkTo("gpt"); await settled(); await viewChanges($("message-"+m.id)); await settled(); };
   const both=await request("[[🪐 measured|🪐 exact]] [["+word+"|changed paragraph]]");
-  await open(both); talkTo("gpt"); await settled();
+  await open(both);
+  const chip=$("book-context"), active=()=>chip.querySelector("[aria-pressed=true]")?.textContent;
+  const type=text=>{ input.value=text; input.dispatchEvent(new Event("input",{bubbles:true})); };
+  const at=n=>n.getBoundingClientRect(), selected=n=>bar.querySelector(".review-unit").textContent==="Only ¶"+n && active()==="¶"+n;
+  check(selected(1) && input.placeholder.includes("¶1") && !chip.offsetWidth,"the first place should be the default");
+  second.click(); await tick();
+  check(selected(2) && input.placeholder.includes("¶2"),"the note did not follow the tapped paragraph");
+  input.focus(); type("Revise this."); await settled();
+  if(handsOn && !tablet) {
+    const buttons=[...chip.querySelectorAll("button")];
+    check(!bar.offsetHeight && chip.offsetHeight===36 && buttons.length===3 && readerFits() &&
+      at(chip).bottom<at(input).top && buttons.every(b=>b.offsetHeight>=44 && b.offsetWidth>=40 &&
+      b.contains(document.elementFromPoint(at(b).left+b.offsetWidth/2,at(b).top+b.offsetHeight/2))),
+      "the range selector above the keyboard is hidden, cut off or unreachable "+[chip.offsetHeight,bar.offsetHeight,at(chip).bottom,at(input).top]);
+    const viewport=Object.getOwnPropertyDescriptor(window,"visualViewport");
+    for (const offsetTop of [0,95]) {
+      Object.defineProperty(window,"visualViewport",{configurable:true,value:{height:305,offsetTop,scale:1}});
+      clearKeyboard(); type("Additional explanation. ".repeat(18)); await settled();
+      check(at($("send")).bottom<=offsetTop+305 && at(chip).top>=offsetTop+80 && selected(2) && readerFits(),
+        "keyboard covered the note or changed its target "+[offsetTop,at(chip).top,at($("send")).bottom]);
+    }
+    Object.defineProperty(window,"visualViewport",viewport);
+    clearKeyboard(); type("Revise this."); await settled();
+  }
+  chip.querySelector(".note-all").click(); await tick();
+  check(active()==="All 2 places" && bar.querySelector(".review-scope").getAttribute("aria-pressed")==="true" &&
+        input.value==="Revise this." && document.activeElement===input,"choosing all dropped the cursor or lost the note");
+  const calls=[], real=api;
+  api=async(path,data)=>{ if(path.endsWith("/book-send")) { calls.push(data); throw Error("Offline"); } return real(path,data); };
+  await submit();
+  check(calls[0].places.join()===[first.dataset.block,second.dataset.block].join() && input.value==="Revise this.","all places lost on a failed send");
+  chip.querySelector(".quote").click(); await tick();
+  check(selected(2) && input.value==="Revise this.","did not return to the original paragraph");
+  doc.scrollTop=doc.scrollHeight; await new Promise(r=>setTimeout(r,200));
+  check(selected(2),"a scroll retargeted a note");
+  input.blur(); await settled(); bar.querySelector('[title="Previous place"]').click(); await tick();
+  if(second.classList.contains("here")) bar.querySelector('[title="Previous place"]').click();
+  check(chip.classList.contains("pinned") && chip.offsetWidth && first.classList.contains("here"),"a note changed places with the arrow");
+  await submit(); api=real;
+  check(calls[1].places.join()===second.dataset.block && calls[1].seen.every(k=>k===second.dataset.block) && calls[1].change===both.proposals[0].id,
+        "the note was sent for another place");
+  chip.querySelector(".quote").click(); await tick();
+  check(selected(2) && !chip.classList.contains("pinned") && second.classList.contains("here"),"the chip did not bring the selected passage back");
+  talkTo("gpt"); await settled();
   check($("book-count").textContent==="1" && ins(first)==="exact" && ins(second)==="changed","two places of a change "+[ins(first),ins(second)]);
   const one=await request("[["+word+"|altered paragraph]]"); await settled();
   check($("book-count").textContent==="2" && ins(second)==="altered" && !$("message-"+both.id).textContent.includes("Replaced"),"a further wish for one place "+[$("book-count").textContent,ins(first),ins(second),$("message-"+both.id).textContent]);
@@ -398,8 +441,8 @@ talkTo("gpt");
 await settled();
 {
   const capsule=$("book-context"), r=capsule.getBoundingClientRect(), release=$("book-release").getBoundingClientRect();
-  check(capsule.textContent==="This change" && capsule.querySelector("strong").scrollWidth<=capsule.querySelector("strong").clientWidth && r.height===36 && r.bottom+4<=input.closest(".entry").getBoundingClientRect().top && r.right<=innerWidth &&
-    release.width>=40 && release.height>=44 && input.placeholder==="What should be different?","the change above the message box "+[capsule.textContent,r.height,release.width]);
+  check(capsule.textContent==="¶1" && capsule.querySelector("strong").scrollWidth<=capsule.querySelector("strong").clientWidth && r.height===36 && r.bottom+4<=input.closest(".entry").getBoundingClientRect().top && r.right<=innerWidth &&
+    release.width>=40 && release.height>=44 && input.placeholder===(narrow.matches ? "Revise ¶1…" : "What should be different?"),"the change above the message box "+[capsule.textContent,r.height,release.width]);
   const again=await request("[[🪐 measured|🪐 careful]]");
   check($("book-count").textContent==="1" && holder(deletion.id) && confirmed.querySelector("ins")?.textContent.trim()==="careful","a further wish did not replace the change "+[$("book-count").textContent,confirmed.innerHTML]);
   { // Feedback goes without the change under review, which waits in grey. A message during a turn leaves it alone as well.

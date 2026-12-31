@@ -1301,6 +1301,8 @@ class Room:
             if not isinstance(versions, dict) or any(not isinstance(i, str) or i not in current or i not in versions
                    or versions[i] != current[i] for i in body.get("comments") or []):
                 raise UserError("The comments changed on another device. Check them before sending.")
+        if action == "book-send" and "places" in body and (not body.get("change") or body.get("comment") or body.get("feedback")):
+            raise UserError("Select a pending change before choosing places.")
         if action == "book-send" and body.get("comment"):
             return self.send_at_once(body)
         if action == "book-send" and (self.busy or not (body.get("comments") or body.get("change"))):
@@ -1509,7 +1511,7 @@ class Room:
         if len(targets) > 1 and len(chosen) == 1 and chosen[0].get("ask"):
             raise UserError("Choose one of them to change the text.")
         note = str(body.get("text") or "").strip()
-        message = {k: body.get(k) for k in ("seen", "change")}
+        message = {k: body[k] for k in ("seen", "change", "places") if k in body}
         source = None
         if body.get("feedback"):  # Put an earlier reply into the text.
             source = self.message(body["feedback"])
@@ -2268,8 +2270,9 @@ class Room:
             sys.stderr.write("Roundtable internal error: %r\n" % exc)
             status, text = "error", "Internal error: %r" % exc
         retry = (turn.reading or {}).get("rewrite") if stage == "rewrite" else None
+        followup = (turn.reading or {}).get("followup") if stage == "rewrite" else None
         # A decision in another chat must not slip between checking the old change and replacing it.
-        with self.lock, self.drafts.lock if retry else nullcontext():
+        with self.lock, self.drafts.lock if retry or followup else nullcontext():
             if status == "error" and stage == "rewrite" and (found := comments.revision(turn.text, turn.reading, True))[1]:
                 status, text = "ok", "\n\n".join(filter(None, [found[0], "The reply broke off. " + text]))
             else:
@@ -2284,6 +2287,10 @@ class Room:
                     self.data["seen"][agent] = upto
             if status == "ok" and stage == "rewrite":
                 text, changes, outcome = (text, *found[1:]) if found else comments.revision(text, turn.reading)
+                if followup and changes and not comments.still_pending(self.project, self.drafts, turn.reading):
+                    text = "The selected places changed while I was replying. Check the latest draft."
+                    changes = []
+                    outcome = [{k: v for k, v in o.items() if k == "id"} for o in outcome]
                 if retry:
                     problem = comments.check_rewrite(self.project, self.drafts, retry, changes if not found else [])
                     if problem:
@@ -2308,6 +2315,8 @@ class Room:
                                        dict(state="changed") if o["id"] in waiting else
                                        dict(state="open", note=o["note"]) if o.get("note") else None
                                        for o in outcome if "id" in o}})
+                if followup and not changes:
+                    self.resolve_comments([followup])
             self.live.pop(agent, None)
             if turn.reading and turn.reading.get("asks"):
                 meta = dict(meta, asks=turn.reading["asks"])  # The answer does not follow its question.

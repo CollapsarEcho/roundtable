@@ -2141,6 +2141,75 @@ class Comments(Base):
         self.decide(False, old)
         self.assertEqual((self.held(), self.current()), ({}, {1: "We saw some drift."}))
 
+    def test_follow_up_is_limited_to_the_selected_place_even_with_a_comment_elsewhere(self):
+        comment = self.add("Tighten.", self.part(0, "large"))
+        a, b, c = [v["key"] for v in self.blocks[:3]]
+        first = self.edit("C1", 1, "large", "high")
+        second = self.edit("C1", 2, "also ")
+        edits = lambda parts: "Done.\n```edits\n" + parts + "```"
+        old = self.ask(edits(first + second), comment)[0]["proposals"][0]["id"]
+        other = self.ask(edits(self.edit("C1", 3, "which is long, ")), text="Cut.", seen=[c, c])[0]["proposals"][0]["id"]
+        ask = lambda reply: self.ask(reply, comment, change=old, text="Revise here.", places=[b], seen=[a, c])
+        replace = self.edit("C1", 2, "also saw", "observed")
+        for reply in ("Why?", edits(first), edits(replace + first), edits(replace + self.edit("C1", 1, "large", "large")),
+                      edits(self.edit("C1", 2, "The noise is large.", "High."))):
+            message, prompt = ask(reply)
+            self.assertNotIn("proposals", message)
+            self.assertIn("concerns only P2.", prompt)
+            self.assertIn("- also ", prompt)
+            self.assertNotIn("+ high", prompt)
+            self.assertEqual(self.held()[comment]["change"], old)
+            self.assertEqual(list(self.drafts()["fitted"][old]), [a, b])
+        for wrong in (None, [], [c], [a, a], [None], [b, c], b):
+            with self.subTest(wrong=wrong), self.assertRaises(r.UserError):
+                self.ask("No.", comment, text="Here.", change=old, places=wrong)
+        change = ask(edits(replace))[0]["proposals"][0]
+        self.assertEqual(change["rewrite_places"], [b])
+        self.assertEqual(self.room.data["messages"][-2]["book"]["keys"], [b])
+        self.restart()
+        self.assertEqual({i: list(v) for i, v in self.drafts()["fitted"].items()}, {old: [a], change["id"]: [b], other: [c]})
+        self.assertFalse(self.current())
+        with self.assertRaises(r.UserError):
+            ask(edits(replace))
+
+    def test_all_places_of_a_follow_up_preserve_linked_edits_and_leave_the_rest_alone(self):
+        a, b, c = [v["key"] for v in self.blocks[:3]]
+        first, second = [v["text"] for v in self.blocks[:2]]
+        edits = lambda parts: "Done.\n```edits\n" + parts + "```"
+        remove = self.edit("C1", 1, first)
+        join = self.edit("C1", 2, second, first + " " + second)
+        cut = self.edit("C1", 3, "which is long, ")
+        old = self.ask(edits(remove + join + cut), text="Combine.", seen=[a, c])[0]["proposals"][0]["id"]
+        ask = lambda parts, keys: self.ask(edits(parts), text="Improve.", change=old, places=keys)
+        with self.assertRaises(r.UserError):
+            ask(remove, [a])
+        message, _ = ask(remove, [a, b])
+        self.assertIn("linked places", message["text"])
+        self.assertEqual(list(self.drafts()["fitted"][old]), [a, b, c])
+        self.assertNotIn("proposals", ask(remove + join, [c])[0])
+        message, prompt = ask(remove + self.edit("C1", 2, second, first + " We observed drift.") + cut, [a, b, c])
+        self.assertIn("P1 and P2 belong together", prompt)
+        change = message["proposals"][0]
+        self.assertEqual(change["rewrite_places"], [a, b, c])
+        self.assertEqual(list(self.drafts()["fitted"]), [change["id"]])
+        self.assertFalse(self.current())
+
+    def test_scoped_follow_up_cannot_revive_a_place_accepted_in_another_chat(self):
+        comment = self.add("Be precise.", self.part(0, "large"))
+        old = self.ask("Edited.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)[0]["proposals"][0]["id"]
+        other = self.app.rooms[self.app.new_room(str(self.p))]
+        def late(*args):
+            self.decide(True, old, room=other)
+            return "Alternative.\n```edits\n" + self.edit("C1", 1, "large", "substantial") + "```"
+        self.room._call = late
+        self.room.paper("book-send", dict(change=old, comments=[comment], places=[self.blocks[0]["key"]],
+                                          text="Improve.", agent="gpt", draft=self.room.drafts.version))
+        self.room.worker.join(10)
+        self.assertIn("places changed", self.room.data["messages"][-1]["text"])
+        self.assertIn("high", self.current()[0])
+        self.assertFalse(self.drafts()["pending"])
+        self.assertFalse(self.held())
+
     def test_a_follow_up_can_withdraw_places_or_leave_all_of_them(self):
         one = self.add("Tighten.", self.part(0, "large"))
         a, b, c = [v["key"] for v in self.blocks[:3]]
@@ -2671,6 +2740,21 @@ class Comments(Base):
         reply, _ = self.rewrite(change, "```edits\n" + self.edit("C1", 1, "signal", "another signal") + "```")
         self.assertNotIn("proposals", reply)
         self.assertIn(change["id"], self.drafts()["fitted"])
+
+    def test_scoped_follow_up_keeps_word_limits_without_the_original_comment(self):
+        ident, _ = self.at_once("Polished.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", text="Polish", ask="polish")
+        old, key = self.held()[ident]["change"], self.blocks[0]["key"]
+        self.room.paper("book-comment", dict(id=ident, remove=True))
+
+        def revise(word, new):
+            return self.ask("Revised.\n```edits\n" + self.edit("C1", 1, word, new) + "```",
+                            text="Try again.", change=old, places=[key])[0]
+
+        self.assertNotIn("proposals", revise("signal", "another signal"))
+        self.assertIn(old, self.drafts()["fitted"])
+        change = revise("large", "strong")["proposals"][0]
+        self.assertEqual(change["limits"][key], self.part(0, "large")["span"])
+        self.assertEqual(list(self.drafts()["fitted"]), [change["id"]])
 
     def test_duplicate_labels_stop_both_changes_and_are_rechecked_individually(self):
         ids = [self.add("Label.", self.part(n, w)) for n, w in enumerate(["large", "drift"])]

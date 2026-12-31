@@ -52,6 +52,10 @@ Choose **Use feedback** on Claude’s reply and ask GPT to correct the claim. Op
 - **Rewrite** sends the other assistant the original request and the wording you rejected. The new version still needs your approval.
 - **Accept** makes this version the starting point for your next edit. The LaTeX source files stay unchanged.
 
+To ask for a different version, type your instructions while the suggestion is open. If it covers several paragraphs, use the up and down arrows or tap a paragraph to choose one. The number above the keyboard shows which passage your note goes with. **All 5 places**, for example, includes all five places in this suggestion. Other suggestions stay pending. Paragraphs that move text between them stay together.
+
+Once you start typing, your note keeps its target as you scroll. Tap its number to return to the passage, or **×** to detach the note and keep the suggestion for later. You still review the new wording before accepting it.
+
 ### 3. Ask the other assistant to rewrite the same passage
 
 Here the author chooses **Rewrite**. GPT left pedestrian comfort as an open question. Claude spells out exactly what the study did and did not measure. The new wording appears in orange.
