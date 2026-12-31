@@ -822,12 +822,14 @@ def reader_chapters(project, drafts):
     return [mark_deleted(project_layout(ch, layout), saved) for ch in load(project)]
 
 
-def reviewable(project, drafts):
-    """Pending suggestions that still match the source, in reading order."""
-    pending = drafts.state()[1].values()
+def reviewable(project, drafts, chapters=None):
+    """Whole-paragraph suggestions that still match the source, in reading order."""
+    pending = [m for m in drafts.state()[1].values() if not m.get("edits")]
     found = []
     try:
-        for ch in reader_chapters(project, drafts) if pending else []:
+        if chapters is None:
+            chapters = reader_chapters(project, drafts) if pending else []
+        for ch in chapters:
             here = []
             for m in pending:
                 if m["book"]["path"] == ch["path"]:

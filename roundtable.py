@@ -1232,24 +1232,27 @@ class Room:
                             for field, group in zip(("saved", "pending"), edits):
                                 snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items() if m["id"] not in self.drafts.held}
                             snapshot["only"] = manuscript.contents(self.project)
+                        text = None
                         if any(m.get("edits") for m in self.drafts.state()[1].values()):
                             text = comments.Text(self.project, self.drafts)
                             snapshot["fitted"] = {k: v for k, v in text.fitted().items() if k not in self.drafts.held}
                             snapshot["linked"] = text.linked(snapshot["fitted"])
+                        def pages():
+                            chapters = text.chapters if text else manuscript.reader_chapters(self.project, self.drafts)
+                            return floats.attach(self.project, chapters)
                         kept = {m["id"]: m["revisions"] for m in self.drafts.records if m.get("revisions")}
                         changed = [kept[i][k] for k, i in snapshot["saved"].items() if k in kept.get(i, ())]
                         changed += [w for fit in snapshot.get("fitted", {}).values() for w in fit.values()]
                         # What the page shows for a changed equation or table.
                         snapshot["drawn"] = floats.redraw(self.project, {(env, w) for w in changed if (env := manuscript.environment(w))})
                         if action == "book":
-                            return {"chapters": floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts)),
-                                    **manuscript.preview(self.project), "drafts": snapshot}
+                            return {"chapters": pages(), **manuscript.preview(self.project), "drafts": snapshot}
                         # A finished edit now comes from the source, so an open reader needs the new text.
                         applied = "landed" in body and body["landed"] != snapshot["landed"]
                         if applied or "draft" in body and any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
                                                    or m.get("reshapes") or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
                                                    for m in snapshot["history"]):
-                            snapshot["chapters"] = floats.attach(self.project, manuscript.reader_chapters(self.project, self.drafts))
+                            snapshot["chapters"] = pages()
                         return snapshot
                 with self.lock, self.drafts.lock:
                     messages = self.data["messages"]

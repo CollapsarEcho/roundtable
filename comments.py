@@ -100,7 +100,7 @@ class Text:
     """The manuscript as the reader shows it, with accepted edits and without suggestions."""
     def __init__(self, project, drafts, chapters=None):
         self.saved, pending = drafts.state()
-        self.chapters = chapters or manuscript.reader_chapters(project, drafts)
+        self.chapters = chapters if chapters is not None else manuscript.reader_chapters(project, drafts)
         self.pending = {m["id"]: m for m in manuscript.in_view(project, pending).values() if m.get("edits")}
         self.blocks, self.aliases = {}, {}
         for ch in self.chapters:
@@ -235,13 +235,20 @@ def back(comment):
 
 def reviewable(project, drafts):
     """All suggestions the author can still decide on."""
-    found = manuscript.reviewable(project, drafts)
-    if any(m.get("edits") for m in drafts.state()[1].values()):
-        try:
-            text = Text(project, drafts)
+    pending = drafts.state()[1].values()
+    if not pending:
+        return []
+    found = []
+    try:
+        # Check whole paragraphs and individual edits against the same reading of the source.
+        chapters = manuscript.reader_chapters(project, drafts)
+        if any(not m.get("edits") for m in pending):
+            found = manuscript.reviewable(project, drafts, chapters)
+        if any(m.get("edits") for m in pending):
+            text = Text(project, drafts, chapters)
             found += [text.pending[i] for i in text.fitted()]
-        except (OSError, ValueError):
-            pass
+    except (OSError, ValueError):
+        pass
     return [m for m in found if m["id"] not in drafts.held]
 
 

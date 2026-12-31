@@ -1431,6 +1431,35 @@ class Comments(Base):
         room = room or self.room
         return room.paper("book-review", dict(changes=list(changes), accept=accept, draft=room.drafts.version))
 
+    def test_overview_reads_the_source_once_for_both_kinds_of_change(self):
+        def check(count, reads=1):
+            with patch.object(r.manuscript, "load", wraps=r.manuscript.load) as load:
+                waiting = [w["count"] for w in self.app.overview()["waiting"] if w["kind"] == "changes"]
+            self.assertEqual(waiting, [count] if count else [])
+            self.assertEqual(load.call_count, reads)
+
+        check(0, 0)
+        comment = self.add("More precise.", self.part(0, "large"))
+        msg, _ = self.ask("Done.\n```edits\n" + self.edit("C1", 1, "large", "high") + "```", comment)
+        check(1)
+        # Older suggestions replace a whole paragraph. Both kinds can wait at once.
+        key = self.blocks[1]["key"]
+        with patch.object(r.manuscript, "load", wraps=r.manuscript.load) as load:
+            pages = self.room.paper("book", {})
+        self.assertEqual(load.call_count, 1)
+        self.assertIn(msg["proposals"][0]["id"], pages["drafts"]["fitted"])
+        book = r.manuscript.scope(pages["chapters"][0], key)[0]
+        self.room.post("gpt", "A rewrite.", stage="rewrite", status="ok", book=book, revisions={key:"Drift."})
+        check(2)
+        self.room.drafts.held.add(msg["proposals"][0]["id"])
+        check(1)
+        self.room.drafts.held.clear()
+        source = self.p/self.INTRO
+        source.write_text(source.read_text().replace("large", "small"))
+        check(1)
+        (self.p/"latex"/"main.tex").unlink()
+        check(0)
+
     @staticmethod
     def edit(who, place, old, new=""):
         place += place > 2  # The equation has a number of its own.
