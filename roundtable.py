@@ -1181,6 +1181,12 @@ class Room:
         shared = any(n.get("book") and ("revisions" in n or n.get("proposals")) for n in notes)
         # Always room -> drafts. Never lock a sibling room or wait for a model here.
         with self.lock, self.drafts.lock if shared else nullcontext():
+            if shared and who == "system" and any(n.get("revisions") for n in notes):
+                roots = {main: manuscript.contents(self.project, main) for main in manuscript.mains(self.project)}
+                for note in notes:
+                    if note.get("revisions"):
+                        book = note["book"]
+                        book["roots"] = [main for main, paths in roots.items() if book["path"] in paths]
             first = len(self.drafts.records) + 1
             messages = [self._message(who, **dict(note, **({"edition": first + i} if shared else {}))) for i, note in enumerate(notes)]
             data = dict(self.data, messages=[*self.data["messages"], *messages], updated=messages[-1]["ts"])
@@ -1226,93 +1232,157 @@ class Room:
         except (OSError, ValueError) as exc:
             raise UserError(str(exc)) from exc
 
+    def book_scope(self):
+        """Selection and included files belong to the project, even with an implicit main file."""
+        epoch = self.app.config.get("manuscript_versions", {}).get(str(self.project))
+        roots = manuscript.mains(self.project)
+        paths = manuscript.contents(self.project)
+        return dict(scope=manuscript.digest(repr((str(self.project), epoch, roots, paths))), roots=roots, only=paths)
+
     def paper(self, action, body):
-        """Only append revisions to the room. Never write into a manuscript project."""
+        """Check the selection and commit under the same project lock as a change of manuscript."""
         try:
-            if action in ("book-files", "book-source"):
-                self.registered()
-                if action == "book-source":
-                    if any(r.busy and r.writing for r in list(self.app.rooms.values()) if r.project == self.project):
-                        raise UserError("Wait for the current revision to finish.")
-                    self.app.choose_manuscript(self.project, body.get("paths"))
-                return {"files": manuscript.candidates(self.project), "chosen": manuscript.mains(self.project)}
-            if action in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
-                          "book-send", "book-review", "book-rewrite", "book-edit", "book-undo"):
-                self.registered()
-                if action == "book-comment":
-                    return self.comment(body)
-                self.app.settle(self.project, self.drafts)
-                if action in ("book", "book-drafts"):
-                    with self.drafts.lock:
-                        snapshot = self.drafts.snapshot(body.get("draft") if action == "book-drafts" else None)
-                        if str(self.project) in manuscript.CHOSEN:
-                            edits = self.drafts.state()
-                            for field, group in zip(("saved", "pending"), edits):
-                                snapshot[field] = {k: m["id"] for k, m in manuscript.in_view(self.project, group).items() if m["id"] not in self.drafts.held}
-                            snapshot["only"] = manuscript.contents(self.project)
-                        text = None
-                        if any(m.get("edits") for m in self.drafts.state()[1].values()):
-                            text = comments.Text(self.project, self.drafts)
-                            snapshot["fitted"] = {k: v for k, v in text.fitted().items() if k not in self.drafts.held}
-                            snapshot["linked"] = text.linked(snapshot["fitted"])
-                        def pages():
-                            chapters = text.chapters if text else manuscript.reader_chapters(self.project, self.drafts)
-                            return floats.attach(self.project, chapters)
-                        kept = {m["id"]: m["revisions"] for m in self.drafts.records if m.get("revisions")}
-                        changed = [kept[i][k] for k, i in snapshot["saved"].items() if k in kept.get(i, ())]
-                        changed += [w for fit in snapshot.get("fitted", {}).values() for w in fit.values()]
-                        # What the page shows for a changed equation or table.
-                        snapshot["drawn"] = floats.redraw(self.project, {(env, w) for w in changed if (env := manuscript.environment(w))})
-                        if action == "book":
-                            return {"chapters": pages(), **manuscript.preview(self.project), "drafts": snapshot}
-                        # A finished edit now comes from the source, so an open reader needs the new text.
-                        applied = "landed" in body and body["landed"] != snapshot["landed"]
-                        if applied or "draft" in body and any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
-                                                   or m.get("reshapes") or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
-                                                   for m in snapshot["history"]):
-                            snapshot["chapters"] = pages()
-                        return snapshot
+            if action == "book-status":
                 with self.lock, self.drafts.lock:
-                    messages = self.data["messages"]
-                    if action == "book-send" and body.get("comment"):
-                        return self.send_at_once(body)
-                    if action == "book-send" and (self.busy or not (body.get("comments") or body.get("change"))):
-                        return self.send_comments(body)  # The words count, not the version of the draft on screen.
-                    if action == "book-edit":  # The words count here too. A model that is answering does not get in the way.
-                        return {"id": self.post("system", **manuscript.edit_paragraph(self.project, body, self.drafts))["id"]}
-                    if body.get("draft") != self.drafts.version:
-                        raise UserError("The shared draft changed. Check the latest version or reload the reader.")
-                    if action == "book-copy":
-                        return {"text": manuscript.handoff(self.project, messages, body.get("base"), self.drafts)}
-                    if self.busy:
-                        raise UserError("Wait for this turn to finish.")
-                    if action == "book-send":
-                        return self.send_comments(body)
-                    if action == "book-review":
-                        return self.review_comments(body)
-                    if action == "book-rewrite":
-                        return self.rewrite_with_partner(body)
-                    if action == "book-undo":
-                        return self.take_back(str(body.get("change") or ""))
-                    if action == "book-decision":
-                        decision = manuscript.decide(self.project, messages, body, self.drafts)
-                        return {"id": self.post("system", **decision)["id"]}
-                    if action == "book-restore":
-                        change = manuscript.restore_paragraph(self.project, messages, body, self.drafts)
-                        return {"id": self.post("system", **change)["id"]}
-                    if body.get("agent") not in self.seats:
-                        raise UserError("Choose a reader.")
-                    meta = manuscript.first_read(self.project, messages, body, self.drafts)
-                    reading, wish = meta.pop("extra"), str(body.get("text") or "").strip()
-                    reading["language"] = languages.detect(wish) or self.author_language(body)
-                    if wish:
-                        meta["wish"] = reading["wish"] = wish
-                    else:
-                        meta["automatic"] = True
-                    return self.send(wish or passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
-            raise UserError("Unknown action")
+                    op = body.get("operation")
+                    if not isinstance(op, str) or not op:
+                        raise UserError("Unknown request number.")
+                    if item := self.receipt(op):
+                        return {"recorded": True, "request": item["id"]}
+                    log = self.app.comment_log.get(self.data["project"], {})
+                    saved = isinstance(body.get("comment"), str) and log.get(body["comment"])
+                    return {"recorded": bool(saved and saved["operation"] == op)}
+            reading = action in ("book", "book-drafts", "book-files")
+            with self.lock if not reading else nullcontext(), self.drafts.lock:
+                self.registered()
+                if not reading and "scope" in body and body["scope"] != self.book_scope()["scope"]:
+                    raise UserError("The manuscript selection changed. Reload the manuscript before continuing.")
+                result = self._paper(action, body)
+                if action == "book-send" and body.get("operation") and (item := self.receipt(body["operation"])):
+                    return dict(result or {}, request=item["id"])
+                return result
         except ValueError as exc:
             raise UserError(str(exc)) from exc
+
+    def _paper(self, action, body):
+        """Only append revisions to the room. Never write into a manuscript project."""
+        if action in ("book-files", "book-source"):
+            if action == "book-source":
+                if any(r.busy and (r.writing or r.queue) for r in list(self.app.rooms.values()) if r.project == self.project):
+                    raise UserError("Wait for the current revision to finish.")
+                self.app.choose_manuscript(self.project, body.get("paths"))
+            scope = self.book_scope()
+            if action == "book-source":
+                self.broadcast(self.drafts.clients, {"type": "source", **scope})
+            return {"files": manuscript.candidates(self.project), "chosen": scope["roots"], **scope}
+        if action not in ("book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
+                          "book-send", "book-review", "book-rewrite", "book-edit", "book-undo"):
+            raise UserError("Unknown action")
+        if action == "book-comment":
+            return self.comment(body)
+        if action == "book-send" and "ticket" in body:
+            raise UserError("Unknown request number.")
+        if action == "book-send" and body.get("operation"):
+            ticket = self.request_ticket(body)
+            if prior := self.receipt(ticket["operation"]):
+                if prior["fingerprint"] != ticket["fingerprint"]:
+                    raise UserError("This request was already sent with different content.")
+                return {"id": prior["comment_id"]} if body.get("comment") else {}
+            body = dict(body, ticket=ticket)
+        self.app.settle(self.project, self.drafts)
+        if action in ("book", "book-drafts"):
+            return self.book_snapshot(action, body)
+        messages = self.data["messages"]
+        if action == "book-send" and "versions" in body:
+            if not isinstance(body.get("comments", []), list):
+                raise UserError("Choose comments before sending.")
+            versions = body["versions"]
+            current = {c["id"]: c.get("revision") for c in self.app.comments.get(self.data["project"], [])}
+            if not isinstance(versions, dict) or any(not isinstance(i, str) or i not in current or i not in versions
+                   or versions[i] != current[i] for i in body.get("comments") or []):
+                raise UserError("The comments changed on another device. Check them before sending.")
+        if action == "book-send" and body.get("comment"):
+            return self.send_at_once(body)
+        if action == "book-send" and (self.busy or not (body.get("comments") or body.get("change"))):
+            return self.send_comments(body)  # The words count, not the version of the draft on screen.
+        if action == "book-edit":  # The words count here too. A model that is answering does not get in the way.
+            edits = body.get("edits", [body])
+            if not isinstance(edits, list) or not 1 <= len(edits) <= 2 or not all(isinstance(e, dict) for e in edits):
+                raise UserError("Choose a paragraph to edit.")
+            notes = [manuscript.edit_paragraph(self.project, e, self.drafts) for e in edits]
+            if len(notes) > 1:
+                if edits[0]["path"] != edits[1]["path"] or edits[0]["at"] == edits[1]["at"]:
+                    raise UserError("Choose the title and its paragraph.")
+                notes[0]["step"] = notes[1]["step"] = uuid.uuid4().hex[:12]
+            return {"id": self.post_all("system", notes)[-1]["id"]}
+        if body.get("draft") != self.drafts.version:
+            raise UserError("The shared draft changed. Check the latest version or reload the reader.")
+        if action == "book-copy":
+            text = manuscript.handoff(self.project, messages, body.get("base"), self.drafts)
+            saved = manuscript.in_view(self.project, self.drafts.state()[0])
+            return {"text": text, "records": list(dict.fromkeys(m["id"] for m in saved.values()))}
+        if self.busy:
+            raise UserError("Wait for this turn to finish.")
+        if action == "book-send":
+            return self.send_comments(body)
+        if action == "book-review":
+            return self.review_comments(body)
+        if action == "book-rewrite":
+            return self.rewrite_with_partner(body)
+        if action == "book-undo":
+            return self.take_back(str(body.get("change") or ""))
+        if action == "book-decision":
+            decision = manuscript.decide(self.project, messages, body, self.drafts)
+            return {"id": self.post("system", **decision)["id"]}
+        if action == "book-restore":
+            change = manuscript.restore_paragraph(self.project, messages, body, self.drafts)
+            return {"id": self.post("system", **change)["id"]}
+        if body.get("agent") not in self.seats:
+            raise UserError("Choose a reader.")
+        meta = manuscript.first_read(self.project, messages, body, self.drafts)
+        reading, wish = meta.pop("extra"), str(body.get("text") or "").strip()
+        reading["language"] = languages.detect(wish) or self.author_language(body)
+        if wish:
+            meta["wish"] = reading["wish"] = wish
+        else:
+            meta["automatic"] = True
+        return self.send(wish or passage.FIRST_READ, "ask", [body["agent"]], 1, reply=meta, reading=reading)
+
+    def book_snapshot(self, action, body):
+        """Use the same selection and working text for the page and its open changes."""
+        snapshot = self.drafts.snapshot(body.get("draft") if action == "book-drafts" else None)
+        snapshot.update(self.book_scope())
+        paths = set(snapshot["only"])
+        edits = self.drafts.state()
+        for field, group in zip(("saved", "pending"), edits):
+            snapshot[field] = {k: m["id"] for k, m in group.items()
+                               if manuscript.in_scope(m, paths) and m["id"] not in self.drafts.held}
+        snapshot["missing"] = manuscript.missing_files(self.project, edits[0], snapshot["saved"])
+        snapshot["found"] = [m["id"] for m in self.drafts.records if m["book"]["path"] in paths and
+                             m["who"] == "system" and m.get("revisions") and
+                             all(self.drafts.landed.get(k) == m["id"] for k in m["revisions"])]
+        text = None
+        if any(m.get("edits") and m["book"]["path"] in paths for m in edits[1].values()):
+            text = comments.Text(self.project, self.drafts)
+            snapshot["fitted"] = {k: v for k, v in text.fitted().items() if k not in self.drafts.held}
+            snapshot["linked"] = text.linked(snapshot["fitted"])
+        def pages():
+            chapters = text.chapters if text else manuscript.reader_chapters(self.project, self.drafts)
+            return floats.attach(self.project, chapters)
+        kept = {m["id"]: m["revisions"] for m in self.drafts.records if m.get("revisions")}
+        changed = [kept[i][k] for k, i in snapshot["saved"].items() if k in kept.get(i, ())]
+        changed += [w for fit in snapshot.get("fitted", {}).values() for w in fit.values()]
+        # What the page shows for a changed equation or table.
+        snapshot["drawn"] = floats.redraw(self.project, {(env, w) for w in changed if (env := manuscript.environment(w))})
+        if action == "book":
+            return {"chapters": pages(), **manuscript.preview(self.project), "drafts": snapshot}
+        # A finished edit now comes from the source, so an open reader needs the new text.
+        applied = "landed" in body and body["landed"] != snapshot["landed"]
+        if applied or body.get("check_source") is True or "draft" in body and any(m["book"].get("join") or m["book"].get("split") or m["book"].get("layout")
+                                   or m.get("reshapes") or m["who"] == "system" and "" in [*m["revisions"].values(), *m.get("previous", {}).values()]
+                                   for m in snapshot["history"]):
+            snapshot["chapters"] = pages()
+        return snapshot
 
     # -- Comments belong to the manuscript. Every chat and device sees the same ones.
     def author_language(self, body, request=""):
@@ -1325,6 +1395,18 @@ class Room:
                   for m in room.data["messages"] if m["who"] == "user"]
         return passage.author_language(sorted(others, key=lambda m: m["ts"])) or languages.fallback(body.get("locale"))
 
+    @staticmethod
+    def request_ticket(body):
+        op = body.get("operation")
+        if not isinstance(op, str) or not re.fullmatch(r"[a-f0-9]{12,64}", op):
+            raise UserError("Unknown request number.")
+        data = {k: v for k, v in body.items() if k not in ("base", "draft", "ticket")}
+        return dict(operation=op, fingerprint=manuscript.digest(json.dumps(data, sort_keys=True)))
+
+    def receipt(self, operation):
+        """The saved user message is the send receipt, even if a reply has already cleared the comment."""
+        return next((m for m in reversed(self.data["messages"]) if m["who"] == "user" and m.get("operation") == operation), None)
+
     def comment(self, body):
         """Add, change or remove one comment. Undo brings a removed one back under its old name."""
         ident = body.get("id") or uuid.uuid4().hex[:12]
@@ -1333,19 +1415,42 @@ class Room:
         with self.drafts.lock:
             items = self.app.comments.get(self.data["project"], [])
             old = next((c for c in items if c["id"] == ident), None)
+            intent = body.get("intent")
+            ticket = self.request_ticket(body) if intent else None
+            previous = self.app.comment_log.get(self.data["project"], {}).get(ident)
+            if ticket and previous and previous["operation"] == ticket["operation"]:
+                if previous["fingerprint"] != ticket["fingerprint"]:
+                    raise UserError("This save used different wording. Check the latest comment.")
+                return {"id": ident, "revision": previous["revision"]}
+            if intent:
+                if intent not in ("create", "update", "remove", "restore") or bool(body.get("remove")) != (intent == "remove"):
+                    raise UserError("Unknown comment operation.")
+                if intent in ("remove", "update") and not old:
+                    raise UserError("Deleted elsewhere. Your wording has been kept.")
+                if (intent in ("create", "restore") and old or intent == "create" and previous
+                        or old and old.get("revision") != body.get("revision")):
+                    raise UserError("Updated elsewhere. Check the latest comment before saving.")
+                if old and old["path"] not in manuscript.contents(self.project):
+                    raise UserError("Open the manuscript this comment belongs to.")
             if old and old["state"] == "sent":
                 raise UserError("This comment is being answered. Change it after the reply.")
+            revision = ticket["operation"] if ticket else uuid.uuid4().hex[:16]
+            receipt = dict(ticket, revision=revision, id=ident) if ticket else None
             if body.get("remove"):
-                self.app.keep_comments(self, [c for c in items if c is not old])
-                return {"id": ident}
+                self.app.keep_comments(self, [c for c in items if c is not old], receipt)
+                return {"id": ident, "revision": revision}
             if not old and len(items) >= comments.MOST:
                 raise UserError("Remove some comments first. A manuscript holds up to %d." % comments.MOST)
-            new = dict(old or {}, id=ident, ts=time.time(), state="open", **comments.checked(self.project, body))
+            new = dict(old or {}, id=ident, revision=revision, ts=time.time(), state="open", **comments.checked(self.project, body))
+            if old and not body.get("reselect") and intent == "update":
+                # Only an explicit reselection can move the author's mark. A concurrent hand edit
+                # may already have shifted its interval without changing the comment's revision.
+                new.update(path=old["path"], parts=old["parts"])
             new.pop("note", None)
             if not body.get("ask"):
                 new.pop("ask", None)  # The author has written something else since.
-            self.app.keep_comments(self, [new if c is old else c for c in items] if old else [*items, new])
-            return {"id": ident}
+            self.app.keep_comments(self, [new if c is old else c for c in items] if old else [*items, new], receipt)
+            return {"id": ident, "revision": revision}
 
     def mark_comments(self, changes):
         """Change the state of comments, or remove those mapped to None."""
@@ -1379,16 +1484,21 @@ class Room:
         before = self.app.comments.get(self.data["project"], [])
         if not isinstance(body["comment"], dict) or body["comment"].get("remove"):
             raise UserError("Unknown comment.")
+        log = self.app.comment_log.get(self.data["project"], {})
+        op = body.get("operation")
         try:
             ident = self.comment(body["comment"])["id"]
-            self.send_comments({k: body.get(k) for k in ("targets", "agent", "seen", "locale")} | {"comments": [ident]})
+            self.send_comments({k: body.get(k) for k in ("targets", "agent", "seen", "locale", "ticket")} | {"comments": [ident]})
         except Exception:
-            self.app.keep_comments(self, before)
+            # Never roll back an already published user message or another device's changes.
+            if (not op or not self.receipt(op)) and self.app.comments.get(self.data["project"], []) != before:
+                self.app.keep_comments(self, before, previous_log=log)
             raise
         return {"id": ident}
 
     def send_comments(self, body):
         """A message while the manuscript is open, with or without comments."""
+        ticket = body.get("ticket")
         wanted, mode, quote = body.get("comments") or [], body.get("mode", "ask"), body.get("quote")
         targets = [a for a in self.seats if a in (body.get("targets") or [body.get("agent")])]
         chosen = [c for c in self.app.comments.get(self.data["project"], []) if isinstance(wanted, list) and c["id"] in wanted]
@@ -1419,21 +1529,21 @@ class Room:
         reading, note = reply.pop("extra"), passage.check_text(
             note or ("Please give your feedback on these comments." if len(targets) > 1 else "Please address these comments."))
         if self.busy and not (chosen or writes):
-            return self.send(note, mode, targets, 1, quote=quote, seen=body["seen"])
+            return self.send(note, mode, targets, 1, quote=quote, seen=body["seen"], ticket=ticket)
         if not str(body.get("text") or "").strip():
             reply["bare"] = bool(chosen or source)  # The chat shows only the comments, or the reply to use.
         if self.busy and chosen and not writes and mode == "ask":  # They wait for the running answer.
             about = {k: reply[k] for k in ("comments", "bare", *(("book", "writing") if len(targets) == 1 else ())) if reply.get(k)}
-            self.send(note, "ask", targets, 1, reply=about, quote=quote, seen=body.get("seen"), waits=True)
+            self.send(note, "ask", targets, 1, ticket=ticket, reply=about, quote=quote, seen=body.get("seen"), waits=True)
             if len(targets) == 1:
                 self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="", queued=True) for c in chosen})
             return
         if len(targets) > 1 or mode != "ask":  # They discuss the text or the comments. One of them can change it afterwards.
             about = {k: reply[k] for k in ("comments", "bare") if reply.get(k)}
-            return self.send(note, mode, targets, body.get("rounds", 1), reply=about, quote=quote, seen=body.get("seen"), reading=reading)
+            return self.send(note, mode, targets, body.get("rounds", 1), ticket=ticket, reply=about, quote=quote, seen=body.get("seen"), reading=reading)
         if source:
             reply["uses"] = source["id"]
-        self.send(note, "ask", targets, 1, reply={k: v for k, v in reply.items() if v is not False}, quote=quote, reading=reading)
+        self.send(note, "ask", targets, 1, ticket=ticket, reply={k: v for k, v in reply.items() if v is not False}, quote=quote, reading=reading)
         self.mark_comments({c["id"]: dict(state="sent", back=c["state"], chat=self.data["id"], note="") for c in chosen})
 
     def address(self, group, upto):
@@ -1442,6 +1552,10 @@ class Room:
         try:
             with self.lock, self.drafts.lock:
                 chosen = [c for c in self.app.comments.get(self.data["project"], []) if c["id"] in ids]
+                if len(targets) > 1:
+                    # A queued discussion reads the requests that are visible in its chat message.
+                    frozen = {c["id"]: c for sent in group for c in self.message(sent["id"])["comments"]}
+                    chosen = [frozen[c["id"]] for c in chosen]
                 if not chosen:
                     return False  # Feedback from both leaves them open, so the author may have removed them.
                 reply = comments.prepare(self.project, chosen, self.drafts, dict(seen=group[-1]["seen"], text=""), beside=self.made,
@@ -1474,7 +1588,9 @@ class Room:
 
     def table(self, pages):
         """Lay the working draft out as files that both models can read. The project itself stays as it is."""
-        folder = self.app.home / "table" / hashlib.sha256(self.data["project"].encode()).hexdigest()[:16]
+        # Turns in one chat run serially. Parallel seats receive the very same pages, while another chat
+        # can prepare a different edition without modifying the files of either reader.
+        folder = self.app.home / "table" / manuscript.digest(self.data["project"] + "\0" + self.data["id"])
         for path, page in pages.items():
             target = folder / path
             if ".." in target.parts:
@@ -1518,11 +1634,18 @@ class Room:
     def review_comments(self, body):
         """Decide on the change for one comment, or on several in a row."""
         ids, accept, places = body.get("changes"), body.get("accept"), body.get("places")
-        if not isinstance(ids, list) or not 0 < len(ids) <= comments.MOST:
+        if not isinstance(ids, list) or not 0 < len(ids) <= comments.MOST or not all(isinstance(i, str) for i in ids):
             raise UserError("Choose a change.")
         done, unfit = comments.decide(self.project, ids, accept, self.drafts, lambda records: self.post_all("system", records), places)
-        if not done:
+        if not done and not (unfit and len(ids) > 1):
+            if unfit and "Text changed" not in unfit.values():
+                raise UserError(next(iter(unfit.values())) + ". Check this change before accepting.")
             raise UserError("The text of this change is different now. Its comment is open again." if unfit else "This change was already decided.")
+        mine = self.resolve_comments(done)
+        return {"done": len(done), "unfit": len(unfit), **({"conflicts": unfit} if unfit else {}),
+                **({"open": True} if any(v and v.get("state") for v in mine.values()) else {})}
+
+    def resolve_comments(self, done):
         # While some places of a change wait, so does its comment. In the end one accepted place settles it.
         # Places that were written anew are a change of their own, and the comment waits for both.
         waiting = [m for m in self.drafts.state()[1].values() if m.get("edits")]
@@ -1536,7 +1659,7 @@ class Room:
             rest = next((m["id"] for m in waiting if m["id"] in kin and c["id"] in m["comments"]), None)
             mine[c["id"]] = dict(change=rest) if rest else None if kin & accepted else dict(state="open", change=None)
         self.mark_comments(mine)
-        return {"done": len(done), "unfit": len(unfit), **({"open": True} if any(v and v.get("state") for v in mine.values()) else {})}
+        return mine
 
     def take_back(self, ident):
         """Undo what was decided about a change. It waits for a decision again, and so do its comments."""
@@ -1568,7 +1691,7 @@ class Room:
         return {"id": done, "change": note["reopens"]}
 
     # -- Entry points
-    def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None, waits=False):
+    def send(self, text, mode, targets, rounds, *, reply=None, quote=None, seen=None, reading=None, waits=False, ticket=None):
         if mode not in ("ask", "plan", "debate"):
             raise UserError("Unknown discussion mode.")
         text = text.strip()
@@ -1584,6 +1707,10 @@ class Room:
             if self.busy and (reply and not waits or mode != "ask"):
                 raise UserError("Wait for the current discussion to finish.")
             fields = dict(reply or {}, **({"seen": seen} if seen else {}))
+            if ticket:
+                fields.update(ticket, recipients=targets)
+                if len(fields.get("comments", [])) == 1:
+                    fields["comment_id"] = fields["comments"][0]["id"]
             if quote is not None:
                 origin = self.message(quote)
                 if (origin.get("review_of") or origin.get("task_id") or origin.get("change")
@@ -1734,8 +1861,13 @@ class Room:
                         return
                     if self.queue and (mode == "ask" or not pending):
                         to = self.queue[0]["targets"]
-                        group = [sent for sent in self.queue if sent["targets"] == to]
-                        self.queue = [sent for sent in self.queue if sent["targets"] != to]
+                        # Two requests for different versions of the same comment need separate answers.
+                        included = set()
+                        for sent in self.queue:
+                            if sent["targets"] == to and included.isdisjoint(sent["comments"]):
+                                group.append(sent)
+                                included.update(sent["comments"])
+                        self.queue = [sent for sent in self.queue if sent not in group]
                     upto = len(self.data["messages"])
                 if group:
                     # Messages without comments for the same model get their answer in this turn too.
@@ -2507,9 +2639,11 @@ class App:
         self.landed = {}
         if (self.home / "landed.json").exists():
             self.landed = json.loads((self.home / "landed.json").read_text("utf-8"))
-        self.comments = {}
+        self.comments, self.comment_log = {}, {}
         if (self.home / "comments.json").exists():
             self.comments = json.loads((self.home / "comments.json").read_text("utf-8"))
+            for receipt in self.comments.pop("_operations", []):
+                self.comment_log.setdefault(receipt["project"], {})[receipt["id"]] = receipt
             for items in self.comments.values():
                 for c in items:
                     if c["state"] in ("sent", "answered"):  # Stopped before the answer came, or only answered by an older version.
@@ -2529,8 +2663,14 @@ class App:
                 self.rooms[data["id"]] = Room(self, data)
             except (ValueError, KeyError) as exc:
                 sys.stderr.write("Skipped an unreadable record %s: %r\n" % (path, exc))
-        for drafts in self.drafts.values():
+        for project, drafts in self.drafts.items():
             drafts.restore()
+            # A crash can land a durable decision before the separate comment file was refreshed.
+            if self.comments.get(project):
+                room = next(r for r in self.rooms.values() if r.drafts is drafts)
+                done = {m["proposal"] for m in manuscript.standing(drafts.records) if m["who"] == "system" and m.get("proposal")}
+                if done:
+                    room.resolve_comments(done)
         # Reconcile a derived index after a crash. Never rewrite a legacy-only board on startup.
         managed = {r.board for r in self.rooms.values()
                    if any(p.get("version") for p in r.data.get("plans", {}).values())
@@ -2545,13 +2685,22 @@ class App:
         """Remember which files /revise opens in this project. The files stay unchanged."""
         paths, key = manuscript.choose(project, paths), str(project)
         with self.lock:
-            chosen = self.config.setdefault("manuscripts", {})
+            chosen = dict(self.config.get("manuscripts", {}))
             if paths == manuscript.usual(project):
-                chosen.pop(key, None)  # The usual main.tex needs no entry.
-                manuscript.CHOSEN.pop(key, None)
+                chosen.pop(key, None)
             else:
-                chosen[key] = manuscript.CHOSEN[key] = paths
-            write_json(self.home / "config.json", self.config)
+                chosen[key] = paths
+            if chosen == self.config.get("manuscripts", {}):
+                return
+            versions = dict(self.config.get("manuscript_versions", {}))
+            versions[key] = uuid.uuid4().hex
+            config = dict(self.config, manuscripts=chosen, manuscript_versions=versions)
+            write_json(self.home / "config.json", config)
+            self.config.update(config)
+            if key in chosen:
+                manuscript.CHOSEN[key] = paths
+            else:
+                manuscript.CHOSEN.pop(key, None)
 
     def settle(self, project, drafts):
         """Remember finished edits, so later changes in the project cannot reopen them."""
@@ -2563,12 +2712,20 @@ class App:
             self.landed[str(project)] = landed
             write_json(self.home / "landed.json", self.landed)
 
-    def keep_comments(self, room, items):
+    def keep_comments(self, room, items, receipt=None, previous_log=None):
         """Save the comments of one manuscript project and show them on every device. The caller holds the draft lock."""
         with self.landed_lock:
-            kept = dict(self.comments, **{room.data["project"]: items})
-            write_json(self.home / "comments.json", {project: found for project, found in kept.items() if found})
-            self.comments = kept
+            key = room.data["project"]
+            kept, log = dict(self.comments, **{key: items}), self.comment_log.copy()
+            if receipt:
+                log[key] = {**log.get(key, {}), receipt["id"]: dict(receipt, project=key, state="receipt")}
+            elif previous_log is not None:
+                log[key] = previous_log
+            data = {project: found for project, found in kept.items() if found}
+            if log:
+                data["_operations"] = [entry for group in log.values() for entry in group.values()]
+            write_json(self.home / "comments.json", data)
+            self.comments, self.comment_log = kept, log
         room.broadcast(room.drafts.clients, {"type": "comments", "comments": items})
 
     def sync_index(self, board):
@@ -3071,9 +3228,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.app.check_agents(force=bool(body.get("force")), agent=body.get("agent"))
         if len(parts) == 4 and parts[:2] == ["api", "threads"]:
             room, action = self.room(parts[2]), parts[3]
-            if action in ("book-files", "book-source",
+            if action in ("book-files", "book-source", "book-status",
                           "book", "book-drafts", "book-turn", "book-restore", "book-decision", "book-copy", "book-comment",
                           "book-send", "book-review", "book-rewrite", "book-edit", "book-undo"):
+                if action not in ("book", "book-files", "book-drafts", "book-status"):
+                    body.setdefault("scope", None)  # A page from before selection checks must reload before writing.
+                if action == "book-comment" or action == "book-send" and body.get("comment"):
+                    comment = body if action == "book-comment" else body["comment"]
+                    if not isinstance(comment, dict) or not comment.get("intent") or not comment.get("id"):
+                        raise UserError("Reload the manuscript before saving a comment.")
+                    if action == "book-send" and comment.get("operation") != body.get("operation"):
+                        raise UserError("The save and send must share one request number.")
+                if action == "book-send" and (body.get("comments") or body.get("comment")):
+                    if not body.get("operation") or body.get("comments") and not isinstance(body.get("versions"), dict):
+                        raise UserError("Reload the manuscript before sending comments.")
                 result = room.paper(action, body)
                 if action in ("book-review", "book-decision") and body.get("include_draft") is True:
                     # The decision is durable. Reuse the normal incremental read after

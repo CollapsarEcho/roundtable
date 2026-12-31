@@ -1,8 +1,10 @@
 """Comments on a manuscript. The author marks any words and says what is wrong with them.
 A model reads all comments at once, finds the places to change, and names the comment behind each change."""
 import json
+import os
 import re
 import uuid
+from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
 
@@ -58,26 +60,48 @@ def checked(project, body):
     # Words in an equation or table look different in the source. `shown` holds them as the author saw them.
     if any(not isinstance(p.get("shown", ""), str) or len(p.get("shown", "")) > TEXT for p in parts):
         raise ValueError("Select a shorter piece of text.")
-    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in ("key", "span", "text", "shown") if p.get(k)} for p in parts],
+    for p in parts:
+        context = p.get("context", ["", ""])
+        if (not isinstance(context, list) or len(context) != 2 or not all(isinstance(s, str) and len(s) <= 24 for s in context)
+                or not isinstance(p.get("stamp", ""), str) or len(p.get("stamp", "")) > 80):
+            raise ValueError("Select the passage again.")
+    fields = ("key", "span", "text", "shown", "context", "stamp")
+    return dict(text=text.strip(), path=path, parts=[{k: p[k] for k in fields if p.get(k)} for p in parts],
                 **({"ask": body["ask"]} if body.get("ask") else {}))
 
 
-def nearest(text, words, at):
-    """Where these words stand now. Several equal places: the one closest to where they were."""
-    spots = [m.start() for m in re.finditer("(?=" + re.escape(words) + ")", text)] if words else []
-    return min(spots, key=lambda n: abs(n - at)) if spots else None
-
-
-def moved(before, now, at):
-    """Where a place in an earlier wording lies in today's wording."""
-    a, b = (re.findall(r"\w+|\W", t) for t in (before, now))
-    start = 0
-    for _, i, j, m, n in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        length = sum(map(len, a[i:j]))
-        if at < start + length:
-            return sum(map(len, b[:m])) + min(at - start, sum(map(len, b[m:n])))
-        start += length
-    return len(now)
+def mapped(before, now, at, words):
+    """Follow an unchanged interval, never the nearest surviving copy of a deleted phrase."""
+    end = at + len(words)
+    if before[at:end] != words or not words:
+        return None
+    if before == now:
+        return at
+    if words not in now:
+        return None
+    # In a repeated passage a prefix and suffix can imply two different alignments.
+    left, right = now.startswith(before[:end]), now.endswith(before[at:])
+    if left and right and len(before) != len(now):
+        return None
+    if left or right:
+        pos = at if left else at + len(now) - len(before)
+        # Deleting the first of two similar sentences can leave a matching prefix from the second.
+        if len(before) != len(now) and (before.count(words) > 1 or now.count(words) > 1):
+            prefix = len(os.path.commonprefix((before, now)))
+            suffix = len(os.path.commonprefix((before[::-1], now[::-1])))
+            if prefix + suffix > min(len(before), len(now)):
+                if left and pos + len(words) > len(now) - suffix and suffix >= prefix:
+                    return None
+                if right and pos < prefix and prefix >= suffix:
+                    return None
+        return pos
+    # An edit on each side. Require the entire interval to survive in the same matching run.
+    if before.count(words) > now.count(words) or max(len(before), len(now)) > 12000:
+        return None
+    for i, j, size in SequenceMatcher(None, before, now).get_matching_blocks():
+        if i <= at and end <= i + size:
+            return j + at - i
+    return None
 
 
 def follow(items, records):
@@ -87,10 +111,23 @@ def follow(items, records):
         parts = []
         for p in c["parts"]:
             for m in records:
+                if m.get("who") != "system":
+                    continue
                 before, now = m.get("back", {}).get(p["key"]) or (m.get("previous", {}).get(p["key"]), m.get("revisions", {}).get(p["key"]))
-                if before and now and now.count(p["text"]) > 1:
-                    a = nearest(now, p["text"], moved(before, now, p["span"][0]))
-                    p = dict(p, span=[a, a + len(p["text"])])
+                if before is None or now is None:
+                    continue
+                if p.get("lost"):
+                    if manuscript.digest(now) == p["lost"]:
+                        p = {k: v for k, v in p.items() if k != "lost"}
+                    continue
+                a = mapped(before, now, p["span"][0], p["text"])
+                if a is None:
+                    p = dict(p, lost=manuscript.digest(before))
+                else:
+                    b = a + len(p["text"])
+                    p = dict(p, span=[a, b])
+                    if "context" in p:
+                        p["context"] = [now[max(0, a-24):a], now[b:b+24]]
             parts.append(p)
         result.append(c if parts == c["parts"] else dict(c, parts=parts))
     return result
@@ -102,10 +139,12 @@ class Text:
         self.saved, pending = drafts.state()
         self.chapters = chapters if chapters is not None else manuscript.reader_chapters(project, drafts)
         self.pending = {m["id"]: m for m in manuscript.in_view(project, pending).values() if m.get("edits")}
-        self.blocks, self.aliases = {}, {}
+        self.blocks, self.aliases, self.deleted = {}, {}, set()
         for ch in self.chapters:
             for b in ch["blocks"]:
                 # A suggested join shows one paragraph where there are still two.
+                if b.get("deleted"):
+                    self.deleted.add(b["key"])
                 if b["kind"] != "prose" or b.get("deleted") or "baseline" in b:
                     continue
                 self.blocks[b["key"]] = (ch, b)
@@ -120,10 +159,12 @@ class Text:
 
     def find(self, path, key, wanted):
         """The paragraph with this key, or the only one in the file that has all these words."""
-        key = key if key in self.blocks else self.aliases.get(key)
-        if key and all(w in self.words(key) for w in wanted):
-            return key
-        others = [k for k, (ch, _) in self.blocks.items() if ch["path"] == path and all(w in self.words(k) for w in wanted)]
+        if key in self.deleted:
+            return None
+        if key in self.blocks:
+            return key if self.blocks[key][0]["path"] == path and all(w in self.words(key) for w in wanted) else None
+        others = [k for k, (ch, b) in self.blocks.items() if ch["path"] == path and
+                  (key not in self.aliases or key in b.get("aliases", [])) and all(w in self.words(k) for w in wanted)]
         return others[0] if len(others) == 1 else None
 
     def homes(self, change):
@@ -133,7 +174,16 @@ class Text:
             groups.setdefault((edit["path"], edit["key"]), []).append(edit)
         for (path, key), edits in groups.items():
             here = self.find(path, key, [e["old"] for e in edits])
-            found = here and located(self.words(here), edits, change["previous"].get(key))
+            before = change["previous"].get(key)
+            found = here and located(self.words(here), edits, before)
+            if found and here != key and key not in self.aliases and before:
+                # A changed source key needs support from the surrounding sentence, not just a single word.
+                words = self.words(here)
+                for e in edits:
+                    a, b = e["at"], e["at"] + len(e["old"])
+                    context = [before[max(0, a-16):b], before[a:b+16]]
+                    if not any(w in words and (len(w) >= min(12, len(before)) or words == before) for w in context):
+                        return None
             if not found or here in result:
                 return None
             result[here] = key, found
@@ -207,8 +257,7 @@ def located(text, edits, before=None):
     """Where these edits go in the text, or None if they do not fit. Other edits may have moved the words since."""
     spots = []
     for e in edits:
-        shifted = before and before != text and text.count(e["old"]) > 1
-        a = nearest(text, e["old"], moved(before, text, e["at"]) if shifted else e["at"])
+        a = mapped(text if before is None else before, text, e["at"], e["old"])
         if a is None:
             return None
         spots.append((a, a + len(e["old"]), e["new"]))
@@ -257,7 +306,10 @@ def place(text, comment):
     keys, intact = [], True
     for part in comment["parts"]:
         key = text.find(comment["path"], part["key"], [part["text"]])
-        if not key:
+        a, b = part["span"]
+        words, (left, right) = text.words(key) if key else "", part.get("context", ("", ""))
+        if (not key or part.get("lost") or words[a:b] != part["text"]
+                or not words[:a].endswith(left) or not words[b:].startswith(right)):
             intact = False
             key = part["key"] if part["key"] in text.blocks else text.aliases.get(part["key"])
         if key and key not in keys:
@@ -306,6 +358,20 @@ def rewrite(project, drafts, text, old, places, by, attach):
     reply["follows"] = old["id"]
     reading = reply["extra"]
     reading["polish"] = all(line.lower() == "polish" for line in requests)
+    if old.get("limits"):
+        reading["asked"][0]["ask"] = "polish"  # The partner may only edit the originally authorized words.
+        for key in keys:
+            original, edits = homes[key]
+            allowed = old["limits"].get(original)
+            if allowed:
+                a, b = allowed
+                before = old["previous"][original]
+                start = mapped(before, text.words(key), a, before[a:b])
+                if start is None:
+                    raise ValueError("The marked text changed. Select it again.")
+                reading["marked"][1][key] = [start, start + b - a]
+            else:  # A connection made in the preceding sentence.
+                reading["marked"][1][key] = [edits[0][0], edits[-1][1]]
     numbers = {k: n for n, k in reading["places"].items()}
     rejected = {k: put(text.words(k), homes[k][1]) for k in keys}
     reading["rewrite"] = dict(old=old, rejected=rejected, selected=[homes[k][0] for k in keys],
@@ -378,6 +444,8 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
     if any(c["path"] not in files for c in chosen):
         raise ValueError("Open the manuscript these comments belong to.")
     placed, open_files = [(c, *place(text, c)) for c in chosen], {c["path"] for c in chosen}
+    if any(c.get("ask") and not intact for c, _, intact in placed):
+        raise ValueError("The marked text changed. Select it again before using a quick edit.")
     if not chosen:
         seen, open_files = on_screen(text, message.get("seen"))
         placed = [(dict(id=None, text=message["text"], path=text.blocks[seen[0]][0]["path"], parts=[]), seen, True)]
@@ -444,12 +512,12 @@ def prepare(project, chosen, drafts, message=None, attach=False, beside=(), text
                 at="comments", keys=keys, label=f"{count} comment" + "s" * (count > 1) if count else label(text, keys, ""))
     neighbours = bool(chosen or retry or message and (message.get("feedback") or message.get("change")))
     polish = all(c.get("ask") == "polish" for c, _, _ in placed)
-    extra = dict(asked=[{k: c[k] for k in ("id", "text")} for c, _, _ in placed], notes="\n\n".join(notes),
+    extra = dict(asked=[{k: c[k] for k in ("id", "text", "ask") if k in c} for c, _, _ in placed], notes="\n\n".join(notes),
                  listed=count, focus=keys_near, near=around(text, numbers, sections, keys_near, neighbours), pages=pages, whole=whole,
                  contents=contents, polish=polish, places={n: k for k, n in numbers.items()},
                  paths={k: text.blocks[k][0]["path"] for k in numbers}, words={k: text.words(k) for k in numbers},
                  stamps={ch["path"]: ch["stamp"] for ch in text.chapters},
-                 marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, _) in enumerate(placed, 1)},
+                 marked={n: {k: p["span"] for k, p in zip(found, c["parts"])} for n, (c, found, intact) in enumerate(placed, 1) if intact},
                  labels={k: label(text, [k], "") for k in numbers},
                  alone={k: b for k in numbers if manuscript.alone(b := text.blocks[k][1])},
                  labelled=set().union(*(manuscript.labels(b["text"]) for ch in text.chapters for b in ch["blocks"] if b["kind"] != "prose" and b.get("text"))),
@@ -703,13 +771,40 @@ def exact(text, words, near):
 
 def spotted(reading, named, old, who):
     """The paragraph and the place of the original words. A wrong number does no harm while they stand in one place only."""
-    near = lambda key: next((reading["marked"][n][key] for n in who if key in reading["marked"][n]), None)
+    near = lambda key: next((reading["marked"][n][key] for n in who if key in reading["marked"].get(n, {})), None)
     if named and (spot := exact(reading["words"][named], old, near(named))):
         return named, spot
     if named and old in reading["words"][named]:
         return named, None  # Twice in the right paragraph is unclear, not misplaced.
     found = [(key, spot) for key, words in reading["words"].items() if len(old) >= 12 and (spot := exact(words, old, near(key)))]
     return found[0] if len(found) == 1 else (named, None)
+
+
+def permitted(reading, who, key, spot, new):
+    """Quick edits can quote context, but cannot change that context."""
+    if any(not reading["asked"][n-1].get("ask") for n in who):
+        return True
+    start, old = spot
+    prefix = len(os.path.commonprefix((old, new)))
+    suffix = len(os.path.commonprefix((old[prefix:][::-1], new[prefix:][::-1])))
+    a, b = start + prefix, start + len(old) - suffix
+    for n in who:
+        marks = reading["marked"].get(n, {})
+        if key in marks and marks[key][0] <= a <= b <= marks[key][1]:
+            return True
+        if marks and reading["asked"][n-1]["ask"] == "connect":
+            first = next(iter(marks))
+            keys = list(reading["words"])
+            i = keys.index(first)
+            end = marks[first][0]
+            if not reading["words"][first][:end].strip() and i and reading["paths"][keys[i-1]] == reading["paths"][first]:
+                first = keys[i-1]
+                end = len(reading["words"][first])
+            if key == first and key not in reading["alone"] and b <= end:
+                previous = reading["words"][key][:end].rstrip().rstrip(".!?。！？")
+                if not re.search(r"[.!?]\s|[。！？]", previous[a:]):
+                    return True
+    return False
 
 
 def refused(before, after, alone):
@@ -734,14 +829,14 @@ def refused(before, after, alone):
     return None
 
 
-def silent(text, count):
+def silent(text, count, include_uncertain=False):
     """Comments that a reply to several leaves out. Without any numbers in bold nobody can tell."""
     heads = re.findall(r"(?m)^\W*\*\*((?:[C\d\s.,、&+–-]|and|和)+)\*\*", text)
     named = {int(n) for head in heads for n in re.findall(r"\d+", head)}
     for head in heads:
         for a, b in re.findall(r"(\d+)\s*[–-]\s*C?(\d+)", head):
             named.update(range(int(a), min(int(b), count) + 1))
-    return [n for n in range(1, count + 1) if n not in named] if count > 1 and named else []
+    return [n for n in range(1, count + 1) if n not in named] if count > 1 and (named or include_uncertain) else []
 
 
 def revision(reply, reading, cut=False):
@@ -763,7 +858,9 @@ def revision(reply, reading, cut=False):
     cut = cut or bool(rest.strip())
     if len(asked) == 1:  # One request needs no number.
         text = re.sub(r"^\s*\*\*C?1\.?\*\*\.?\s*", "", text)
-    left_out = {n: dict(note=SILENT) for n in silent(text, len(asked))}
+    absent = silent(text, len(asked), include_uncertain=True)
+    missing = "Check coverage. The reply did not identify individual comments." if len(absent) == len(asked) else SILENT
+    left_out = {n: dict(note=missing) for n in absent}
     result = lambda found: [{**({"id": c["id"]} if c["id"] else {}), **(found.get(n) or left_out.get(n, {}))} for n, c in enumerate(asked, 1)]
     head, *entries = HEADER.split(body)
     if not entries:
@@ -790,6 +887,9 @@ def revision(reply, reading, cut=False):
             if not spot:
                 bad.add(who[0])
                 why.setdefault(who[0], "It quotes words that are not there, or stand there more than once.")
+            elif spot[1] != new and not permitted(reading, who, key, spot, new):
+                bad.add(who[0])
+                why[who[0]] = "The quick edit went outside the marked text."
             elif spot[1] != new:
                 edits.append((who[0], dict(path=reading["paths"][key], key=key, at=spot[0], old=spot[1], new=new)))
             else:
@@ -828,6 +928,8 @@ def revision(reply, reading, cut=False):
                             asked="\n".join(asked[n-1]["text"] for n in members),
                             book=dict(path=path, stamp=reading["stamps"][path], at=AT + ident, keys=keys, label=name),
                             previous={k: reading["words"][k] for k in keys}, revisions={k: after[k] for k in keys}))
+        if all(asked[n-1].get("ask") for n in members):
+            changes[-1]["limits"] = {k: span for n in members for k, span in reading["marked"].get(n, {}).items()}
         outcome.update({n: dict(change=ident) for n in members})
     takes_over(changes, reading.get("waiting", {}))
     if again := reading.get("again"):  # The places of the earlier suggestion that this answer settles.
@@ -838,15 +940,74 @@ def revision(reply, reading, cut=False):
     return text.strip(), changes, result(outcome)
 
 
+def conflicts(text, changes):
+    """Check all requested changes against one draft. Do not let list order pick a winner."""
+    blocked, intervals, labels, drops, pointers = {}, {}, {}, {}, {}
+    counts, refs = Counter(), Counter()
+    check_labels = any("\\label" in s for change in changes for s in (*change["previous"].values(), *change["revisions"].values()))
+    for ch in text.chapters if check_labels else []:
+        for b in ch["blocks"]:
+            words = text.words(b["key"]) if b["key"] in text.blocks else b.get("text", "")
+            if not b.get("deleted") and "\\" in words:
+                counts.update(manuscript.label_names(words))
+                refs.update(manuscript.pointed(words))
+    for change in changes:
+        ident = change["id"]
+        spots = text.spots(change)
+        if not spots:
+            blocked[ident] = "Text changed"
+            continue
+        before, after = [], []
+        for key, found in spots.items():
+            words = text.words(key)
+            new = put(words, found)
+            before.append(words)
+            after.append(new)
+            if not new or len(manuscript.fragments(new)) > 1:
+                found = [(0, len(words), new)]
+            others = intervals.setdefault(key, [])
+            for a, b, _ in found:
+                for i, j, earlier in others:
+                    if a < j and i < b:
+                        blocked[ident] = blocked[earlier] = "Overlapping changes"
+                others.append((a, b, ident))
+        if not check_labels:
+            continue
+        old = Counter(name for words in before for name in manuscript.label_names(words))
+        added = Counter(name for words in after for name in manuscript.label_names(words)) - old
+        for name, count in added.items():
+            if count > 1 or counts[name] or name in labels:
+                blocked[ident] = "Duplicate label " + name
+                if name in labels:
+                    blocked[labels[name]] = blocked[ident]
+            labels[name] = ident
+        for name in set(old) - set().union(*map(manuscript.labels, after)):
+            drops[name] = ident
+        for name in set().union(*map(manuscript.pointed, after)):
+            pointers.setdefault(name, set()).add(ident)
+        local = Counter(name for words in before for name in manuscript.pointed(words))
+        if label := manuscript.needed(before, after, set(refs - local)):
+            blocked[ident] = "Label still in use " + label
+    for name in drops.keys() & pointers.keys():
+        for ident in pointers[name] | {drops[name]}:
+            blocked[ident] = "Label still in use " + name
+    return blocked
+
+
 def decide(project, idents, accept, drafts, post, places=None):
-    """Decide on changes in a row, each on the text that the ones before it left. Returns those done and those that
-    no longer fit because another change rewrote their words. Each file gets its own record. A decision about one change
-    can be limited to some of its places, given as paragraphs of today's text. The others go on waiting."""
-    if type(accept) is not bool or places is not None and not (len(idents) == 1 and places and isinstance(places, list)):
+    """Resolve all intervals on one base. Independent changes keep separate undo records in a single save."""
+    if type(accept) is not bool or places is not None and not (len(idents) == 1 and places and isinstance(places, list)
+                                                              and all(isinstance(k, str) for k in places)):
         raise ValueError("Choose a change.")
-    pending = drafts.state()[1]
-    text, done, unfit, records, step = None, [], [], [], uuid.uuid4().hex[:12]
+    pending = manuscript.in_view(project, drafts.state()[1])
+    text, done, unfit, records, step = None, [], {}, [], uuid.uuid4().hex[:12]
+    applied, previous = {}, {}
+    if accept and places is None:
+        text = Text(project, drafts)
+        unfit = conflicts(text, [text.pending[i] for i in dict.fromkeys(idents) if i in text.pending and i not in drafts.held])
     for ident in idents:
+        if ident in unfit or ident in drafts.held:
+            continue
         change = pending.pop(AT + str(ident), None)
         if not change:
             continue  # Decided on another device in the meantime.
@@ -871,11 +1032,18 @@ def decide(project, idents, accept, drafts, post, places=None):
             done.append(ident)
             continue
         text = text or Text(project, drafts)
-        fit = text.fit(change)
-        if not fit:
-            unfit.append(ident)
+        if places is not None and (problems := conflicts(text, [change])):
+            unfit.update(problems)
             continue
-        mine, homes = {}, text.homes(change)
+        homes = text.homes(change)
+        # Rebuild from right to left on the original text, including earlier independent decisions.
+        combined = {k: sorted(applied.get(k, []) + spots) for k, (_, spots) in (homes or {}).items()}
+        fit = {k: put(text.words(k), spots) for k, spots in combined.items()}
+        if not fit or any(refused(text.words(k), after, text.blocks[k][1] if manuscript.alone(text.blocks[k][1]) else None)
+                          for k, after in fit.items()):
+            unfit[ident] = "Text changed"
+            continue
+        mine = {}
         for key, after in fit.items():
             ch = text.blocks[key][0]
             record = mine.setdefault(ch["path"], dict(
@@ -885,7 +1053,7 @@ def decide(project, idents, accept, drafts, post, places=None):
             if part:
                 record["places"].append(homes[key][0])
             record["book"]["keys"].append(key)
-            record["previous"][key] = text.words(key)
+            record["previous"][key] = previous.get(key, text.words(key))
             parts = [after] if manuscript.alone(text.blocks[key][1]) else manuscript.fragments(after)
             if len(parts) == 1:
                 record["revisions"][key] = after
@@ -895,11 +1063,8 @@ def decide(project, idents, accept, drafts, post, places=None):
             record["revisions"].update(zip(split, parts))
         records += mine.values()
         done.append(ident)
-        if any(m["book"]["layout"] or "" in m["revisions"].values() for m in mine.values()):
-            post(records)  # Paragraphs came or went, so read the text anew.
-            text, records = None, []
-        else:
-            text.saved.update({key: m for m in mine.values() for key in m["revisions"]})
+        applied.update(combined)
+        previous.update(fit)
     if records:
         post(records)
     return done, unfit

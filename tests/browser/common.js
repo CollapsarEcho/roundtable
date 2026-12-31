@@ -55,7 +55,7 @@ const plan={id:"draft",who:"gpt",model:"g-test",effort:"medium",text:"Long\n\n"+
 const byline=node=>node.querySelector(".speaker")?.textContent;
 const aligned=(a,b)=>Math.abs(a-b)<0.1;
 // Every place of a change at once.
-const every=(root,label)=>{ const scope=root.querySelector(".review-scope"); if(scope?.getAttribute("aria-pressed")==="false") scope.click(); click(root,scope ? label+" all" : label); };
+const every=(root,label)=>{ const scope=root.querySelector(".review-scope"); if(scope?.getAttribute("aria-pressed")==="false") scope.click(); click(root,scope ? label+" "+scope.textContent.slice(4) : label); };
 const click=(root,label)=>{
   const button=[...root.querySelectorAll("button")].find(b=>b.textContent===label && !b.closest("[hidden]"));
   check(button && !button.disabled,"unavailable "+label);

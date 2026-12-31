@@ -1938,8 +1938,9 @@ class Comments(Base):
         self.room.worker.join(10)
         for words in ("chose this reply", "claude response", "Too vague.", "Why?", "Only the first.", "```edits"):
             self.assertIn(words, self.calls()[-1]["prompt"])
-        self.assertEqual(self.held(), {})  # Answered, so both are done.
-        one, two = self.add("Too vague.", self.part(0, "large")), self.add("Why?", self.part(1, "drift"))
+        # A reply without numbers cannot say which of the two it settled.
+        self.assertEqual(set(self.held()), {one, two})
+        self.assertTrue(all(c["note"].startswith("Check coverage") for c in self.held().values()))
         reply, _ = self.ask("**1.** Done.\n\n**2.** It is needed.\n```edits\n" + self.edit("C1", 1, "is large", "is 5\\%") + "```",
                             one, two, feedback=source["id"], text="Only the first.")
         question = self.room.data["messages"][-2]
@@ -2598,8 +2599,13 @@ class Comments(Base):
         self.room.broadcast = lambda clients, event: heard.append(event["type"])
         before = len(self.room.data["messages"])
         with patch.object(self.room, "save", wraps=self.room.save) as save:
-            self.assertEqual(self.decide(True, *[p["id"] for p in reply["proposals"]]), {"done": 3, "unfit": 1})
-        self.assertEqual((save.call_count, heard.count("draft"), len(self.room.data["messages"]) - before), (1, 1, 3))
+            proposals = [p["id"] for p in reply["proposals"]]
+            self.assertEqual(self.decide(True, *proposals), {"done": 2, "unfit": 2,
+                             "conflicts": {i: "Overlapping changes" for i in proposals[:2]}})
+        self.assertEqual((save.call_count, heard.count("draft"), len(self.room.data["messages"]) - before), (1, 1, 2))
+        self.assertNotIn(0, self.current())
+        self.assertEqual(set(self.drafts()["fitted"]), set(proposals[:2]))
+        self.decide(True, proposals[0])
         self.assertIn("The noise is loud and \\cite{a} hides", self.current()[0])
         self.assertEqual({i: c["state"] for i, c in self.held().items()}, {ids[1]: "changed"})  # The page shows it as open.
         self.assertEqual(self.drafts()["fitted"], {})
@@ -2611,6 +2617,194 @@ class Comments(Base):
         self.assertIn("Earlier suggestion, not accepted:", prompt)
         self.decide(True, again["proposals"][0]["id"])
         self.assertEqual(self.held(), {})
+
+    def test_removed_mark_cannot_jump_to_the_other_copy_and_undo_restores_it(self):
+        before = self.blocks[0]["text"]
+        one = self.add("First occurrence.", self.part(0, "noise"))
+        change = self.ask("```edits\n" + self.edit("C1", 1, "noise", "variance") + "```", one)[0]["proposals"][0]["id"]
+        for replacement in [before.replace("noise", "sound", 1), before.split(". ", 1)[1]]:
+            hand = self.room.paper("book-edit", dict(path=self.INTRO, at=self.blocks[0]["key"], was=before, text=replacement))
+            self.assertNotIn(change, self.drafts()["fitted"])
+            self.assertTrue(self.held()[one]["parts"][0].get("lost"))
+            with self.assertRaisesRegex(r.UserError, "different now"):
+                self.decide(True, change)
+            self.room.paper("book-undo", dict(change=hand["id"], draft=self.room.drafts.version))
+            self.assertIn(change, self.drafts()["fitted"])
+            self.assertNotIn("lost", self.held()[one]["parts"][0])
+
+    def test_two_independent_replacements_of_equal_words_share_one_base(self):
+        key, before = self.blocks[0]["key"], self.blocks[0]["text"]
+        start = before.rindex("noise")
+        a = self.add("First.", self.part(0, "noise"))
+        b = self.add("Last.", dict(key=key, span=[start, start+5], text="noise"))
+        answer = self.edit("C1", 1, "noise", "noise and more noise") + self.edit("C2", 1, "noise", "variance")
+        reply, _ = self.ask("```edits\n" + answer + "```", a, b)
+        first, second = [m["id"] for m in reply["proposals"]]
+        self.assertEqual(self.decide(True, first, second), {"done": 2, "unfit": 0})
+        self.assertEqual(self.current()[0], before.replace("noise", "noise and more noise", 1).replace("noise \\", "variance \\"))
+        self.room.paper("book-undo", dict(change=second, draft=self.room.drafts.version))
+        self.assertEqual(self.current()[0], before.replace("noise", "noise and more noise", 1))
+
+    def test_unicode_comment_moves_by_code_points_and_deleted_words_return_on_undo(self):
+        before = "A e\u0301, 🌏, text."
+        words, start = "text", before.index("text")
+        part = dict(key="k", span=[start, start + len(words)], text=words, context=[before[:start], "."])
+        def follow(items, old, new):
+            return r.comments.follow(items, [dict(who="system", previous={"k": old}, revisions={"k": new})])
+        now = "🌏 " + before
+        kept = follow([dict(parts=[part])], before, now)
+        shifted = kept[0]["parts"][0]
+        self.assertEqual(shifted["span"], [start+2, start+6])
+        self.assertEqual(shifted["context"][0], now[:start+2])
+        lost = follow(kept, now, "")
+        self.assertTrue(lost[0]["parts"][0]["lost"])
+        self.assertEqual(follow(lost, "", now), kept)
+
+    def test_quick_edits_are_limited_to_the_mark_even_when_the_quote_is_long(self):
+        for n, old in [(2, "drift"), (1, "signal")]:
+            ident, _ = self.at_once("```edits\n" + self.edit("C1", n, old, "unrelated") + "```", text="Polish", ask="polish")
+            self.assertIn("outside the marked text", self.held()[ident]["note"])
+            self.assertFalse(self.drafts()["pending"])
+        ident, _ = self.at_once("```edits\n" + self.edit("C1", 1, "is large.", "is high.") + "```", text="Shorten", ask="shorten")
+        change = self.room.data["messages"][-1]["proposals"][0]
+        self.assertIn(self.held()[ident]["change"], self.drafts()["fitted"])
+        reply, _ = self.rewrite(change, "```edits\n" + self.edit("C1", 1, "signal", "another signal") + "```")
+        self.assertNotIn("proposals", reply)
+        self.assertIn(change["id"], self.drafts()["fitted"])
+
+    def test_duplicate_labels_stop_both_changes_and_are_rechecked_individually(self):
+        ids = [self.add("Label.", self.part(n, w)) for n, w in enumerate(["large", "drift"])]
+        answer = self.edit("C1", 1, "large", r"large\label{one}") + self.edit("C2", 2, "drift", r"drift\label{one}")
+        reply, _ = self.ask("```edits\n" + answer + "```", *ids)
+        a, b = [m["id"] for m in reply["proposals"]]
+        for order in [(a, b), (b, a)]:
+            result = self.decide(True, *order)
+            self.assertEqual((result["done"], result["unfit"], set(result["conflicts"])), (0, 2, {a, b}))
+            self.assertFalse(self.current())
+        self.decide(True, b)
+        with self.assertRaisesRegex(r.UserError, "Duplicate label"):
+            self.decide(True, a)
+        self.assertEqual(len(self.current()), 1)
+
+    def test_same_project_new_selection_invalidates_an_older_reader_even_after_switching_back(self):
+        peer = self.app.rooms[self.app.new_room(str(self.p))]
+        scope = self.drafts()["scope"]
+        old = dict(scope=scope, path=self.INTRO, at=self.blocks[0]["key"], was=self.blocks[0]["text"], text="Changed.")
+        (self.p/"other.tex").write_text("\\section{Other}\nDifferent text.")
+        peer.paper("book-source", dict(paths=["other.tex"], scope=scope))
+        with self.assertRaisesRegex(r.UserError, "selection changed"):
+            self.room.paper("book-source", dict(paths=["latex/main.tex"], scope=scope))
+        current = peer.paper("book-files", {})["scope"]
+        peer.paper("book-source", dict(paths=["latex/main.tex"], scope=current))
+        self.restart()
+        self.assertNotEqual(scope, self.drafts()["scope"])
+        for action in ["book-copy", "book-edit", "book-comment", "book-send", "book-undo", "book-review"]:
+            with self.assertRaisesRegex(r.UserError, "selection changed"):
+                self.room.paper(action, old)
+        self.assertFalse(self.current())
+
+    def test_default_scope_excludes_another_paper_but_reports_a_missing_chapter(self):
+        (self.p/"other.tex").write_text("\\section{Other}\nDifferent text.")
+        self.room.paper("book-source", dict(paths=["other.tex"]))
+        b = next(b for b in self.room.paper("book", {})["chapters"][0]["blocks"] if b["kind"] == "prose")
+        self.room.paper("book-edit", dict(path="other.tex", at=b["key"], was=b["text"], text="Revised elsewhere."))
+        self.room.paper("book-source", dict(paths=["latex/main.tex"]))
+        self.assertFalse(self.drafts()["saved"])
+        change = self.room.paper("book-edit", dict(path=self.INTRO, at=self.blocks[0]["key"], was=self.blocks[0]["text"], text="Here."))
+        fields = dict(draft=self.room.drafts.version, base=change["id"])
+        self.assertNotIn("elsewhere", self.room.paper("book-copy", fields)["text"])
+        (self.p/"latex"/"main.tex").write_text("\\input{chapters/results}\n")
+        with self.assertRaisesRegex(r.UserError, "missing manuscript files"):
+            self.room.paper("book-copy", fields)
+
+    def test_stale_writes_and_sends_cannot_overwrite_or_revive_comments(self):
+        peer = self.app.rooms[self.app.new_room(str(self.p))]
+        note = dict(id="0123456789ab", intent="create", operation="0123456789abcd", path=self.INTRO,
+                    parts=[self.part(0, "large")], text="Old.")
+        created = self.room.paper("book-comment", note)
+        ident = created["id"]
+        self.assertEqual(self.room.paper("book-comment", note), created)
+        with self.assertRaisesRegex(r.UserError, "different wording"):
+            self.room.paper("book-comment", dict(note, text="Different."))
+        mine = dict(note, intent="update", revision=created["revision"], operation="0123456789abce", text="Mine.")
+        updated = peer.paper("book-comment", dict(mine, operation="0123456789abcf", text="Another."))
+        with self.assertRaisesRegex(r.UserError, "Updated elsewhere"):
+            self.room.paper("book-comment", mine)
+        with self.assertRaisesRegex(r.UserError, "Updated elsewhere"):
+            self.room.paper("book-comment", dict(mine, intent="remove", remove=True))
+        with self.assertRaisesRegex(r.UserError, "another device"):
+            self.room.paper("book-send", dict(versions={ident: created["revision"]}, comments=[ident], agent="gpt"))
+        self.assertEqual(self.held()[ident]["text"], "Another.")
+        remove = dict(updated, intent="remove", operation="0123456789abd0", remove=True)
+        result = peer.paper("book-comment", remove)
+        self.restart()
+        self.assertEqual(self.room.paper("book-comment", remove), result)
+        with self.assertRaisesRegex(r.UserError, "Deleted elsewhere"):
+            self.room.paper("book-comment", mine)
+        with self.assertRaisesRegex(r.UserError, "Updated elsewhere"):
+            self.room.paper("book-comment", note)
+        self.assertFalse(self.held())
+        self.room.paper("book-comment", dict(note, intent="restore", operation="0123456789abd1"))
+        self.assertNotEqual(self.held()[ident]["revision"], updated["revision"])
+
+    def test_instant_send_receipt_survives_restart_without_a_second_request(self):
+        self.room._call = lambda *args: "Answered."
+        note = dict(id="abcdef123456", intent="create", operation="123456abcdef", path=self.INTRO,
+                    parts=[self.part(0, "large")], text="What does this mean?")
+        request = dict(comment=note, operation=note["operation"], targets=["gpt"])
+        result = self.room.paper("book-send", request)
+        self.room.worker.join(10)
+        self.restart()
+        self.assertFalse(self.held())
+        self.assertEqual(self.room.paper("book-status", request | {"comment": note["id"]})["request"], result["request"])
+        self.assertEqual(self.room.paper("book-send", request), result)
+        self.assertEqual(len([m for m in self.room.data["messages"] if m["who"] == "user"]), 1)
+        with self.assertRaisesRegex(r.UserError, "different content"):
+            self.room.paper("book-send", dict(request, targets=["claude"]))
+
+    def test_queued_reviewers_share_the_request_that_was_sent(self):
+        steps = self.turns("Answer.", "Review.", "Review.")
+        self.room.send("Question.", "ask", ["gpt"], 1)
+        self.assertTrue(steps[0].started.wait(5))
+        ident = self.add("Original.", self.part(0, "large"))
+        self.submit(ident, targets=["gpt", "claude"], agent=None)
+        self.add("New wording.", self.part(0, "large"), id=ident)
+        for step in steps:
+            step.go.set()
+        self.room.worker.join(10)
+        self.assertEqual([s.reading["asked"][0]["text"] for s in steps[1:]], ["Original."] * 2)
+        self.assertEqual(self.held()[ident]["text"], "New wording.")
+        first = self.room.table({self.INTRO: "Original."})
+        other = self.app.rooms[self.app.new_room(str(self.p))]
+        second = other.table({self.INTRO: "New wording."})
+        self.assertNotEqual(first, second)
+        self.assertEqual((first / self.INTRO).read_text(), "Original.")
+
+    def test_startup_reconciles_a_decision_written_before_comment_save_failed(self):
+        ident = self.add("Shorter.", self.part(0, "large"))
+        change = self.ask("```edits\n" + self.edit("C1", 1, "large", "big") + "```", ident)[0]["proposals"][0]
+        write = r.write_json
+        def fail(path, data):
+            if path.name == "comments.json":
+                raise OSError("Interrupted")
+            write(path, data)
+        with patch.object(r, "write_json", side_effect=fail), self.assertRaises(OSError):
+            self.decide(True, change["id"])
+        self.restart()
+        self.assertIn("big", self.current()[0])
+        self.assertNotIn(ident, self.held())
+
+    def test_paired_hand_edits_validate_before_one_save_and_undo_together(self):
+        a, b = [dict(path=self.INTRO, at=item["key"], was=item["text"], text="New words.") for item in self.blocks[:2]]
+        with self.assertRaisesRegex(r.UserError, "changed"):
+            self.room.paper("book-edit", dict(edits=[a, dict(b, was="Out of date.")]))
+        self.assertFalse(self.current())
+        with patch.object(self.room, "save", wraps=self.room.save) as save:
+            hand = self.room.paper("book-edit", dict(edits=[a, b]))
+            self.assertEqual(save.call_count, 1)
+        self.assertEqual(set(self.current()), {0, 1})
+        self.room.paper("book-undo", dict(change=hand["id"], draft=self.room.drafts.version))
+        self.assertFalse(self.current())
 
     def test_equal_words_keep_their_place_when_the_text_before_them_moves(self):
         text = self.blocks[0]["text"]

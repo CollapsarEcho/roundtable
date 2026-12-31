@@ -319,7 +319,7 @@ for(const n of [0,1]){ // Each change opens in the text, also in another chat.
 check(!book.comments.picked(),"nothing was selected");
 const source=await api("/api/threads/"+ids[1]+"/book",{});
 const nextKey=newParagraphs[1].dataset.block;
-await api("/api/threads/"+ids[1]+"/book-send",{draft:source.drafts.version,comments:[],seen:[nextKey,nextKey],agent:"gpt",text:"[[Next|measured]]"});
+await api("/api/threads/"+ids[1]+"/book-send",{scope:source.drafts.scope,draft:source.drafts.version,comments:[],seen:[nextKey,nextKey],agent:"gpt",text:"[[Next|measured]]"});
 await until(()=>pages.textContent.includes("1 pending"),"live draft not synced");
 check(!room.messages.length && fits(),"foreign chat copied or overflow");
 check(!$("book-count").hidden && $("book-count").textContent==="1" &&
@@ -484,13 +484,13 @@ click(bar,"Preview");
 check(paraList()[0].textContent==="Combined opening." && paraList()[1].hidden && !marker(paraList()[1]).offsetHeight &&
   paraList()[2].querySelector(".paragraph-break") && readerFits(),"preview of three places");
 // Each place can be decided on its own. The marked one is next, and the last decision can be taken back.
-{ click(bar,"Changes"); const said=room.messages.length, marks=()=>[...paraList()].map((p,i)=>p.classList.contains("here") ? i : -1).filter(i=>i>=0).join(), at=()=>bar.querySelector(".review-places small")?.textContent, buttons=()=>[...bar.querySelectorAll(".review-main button")].map(b=>b.textContent || b.title).join();
-  check(marks()==="0" && at()==="1 of 3 places" && buttons()==="All 3,Discard,Rewrite,Accept" && bar.querySelector(".review-place").textContent==="¶1" && readerFits(),"the first place is not marked "+[marks(),at(),buttons()]);
-  bar.querySelector(".review-scope").click(); check(marks()==="0,1,2" && buttons()==="All 3,Discard all,Rewrite,Accept all" && document.activeElement===bar.querySelector(".review-scope") && readerFits(),"not all of them "+[marks(),buttons()]);
-  bar.querySelector(".review-scope").click(); paraList()[1].click(); check(marks()==="1" && at()==="2 of 3 places" && buttons()==="All 3,Discard,Rewrite,Accept","a tap does not choose the place "+[marks(),at(),getSelection().toString().slice(0,60),getSelection().isCollapsed]);
+{ click(bar,"Changes"); const said=room.messages.length, marks=()=>[...paraList()].map((p,i)=>p.classList.contains("here") ? i : -1).filter(i=>i>=0).join(), at=()=>bar.querySelector(".review-places small")?.textContent, buttons=()=>[...bar.querySelectorAll(".review-range button:not(.review-unit),.review-main button")].map(b=>b.textContent || b.title).join();
+  check(marks()==="0" && at()==="1 of 3 places" && buttons()==="All 3 places,Discard,Rewrite,Accept" && bar.querySelector(".review-place").textContent==="¶1" && readerFits(),"the first place is not marked "+[marks(),at(),buttons()]);
+  bar.querySelector(".review-scope").click(); check(marks()==="0,1,2" && buttons()==="All 3 places,Discard 3 places,Rewrite,Accept 3 places" && document.activeElement===bar.querySelector(".review-scope") && readerFits(),"not all of them "+[marks(),buttons(),document.activeElement?.className,bar.clientWidth,bar.scrollWidth]);
+  bar.querySelector(".review-unit").click(); paraList()[1].click(); check(marks()==="1" && at()==="2 of 3 places" && buttons()==="All 3 places,Discard,Rewrite,Accept","a tap does not choose the place "+[marks(),at(),getSelection().toString().slice(0,60),getSelection().isCollapsed]);
   bar.querySelector('[title="Previous place"]').click(); await settled(); check(marks()==="0","the arrow leaves the mark behind "+marks());
   click(bar,"Accept"); await until(()=>at()==="1 of 2 places" && paraList()[0].textContent==="Combined opening.","the first place alone "+[at(),paraList()[0].textContent]); await settled();
-  check(marks()==="1" && !paraList()[0].querySelector("ins,del") && paraList()[1].querySelector("del") && paraList()[2].querySelector("ins") && buttons()==="Undo the last decision,All 2,Discard,Rewrite,Accept" && $("book-count").textContent==="1" && readerFits(),"what waits after the first decision "+[marks(),buttons(),$("book-count").textContent]);
+  check(marks()==="1" && !paraList()[0].querySelector("ins,del") && paraList()[1].querySelector("del") && paraList()[2].querySelector("ins") && buttons()==="Undo the last decision,All 2 places,Discard,Rewrite,Accept" && $("book-count").textContent==="1" && readerFits(),"what waits after the first decision "+[marks(),buttons(),$("book-count").textContent]);
   click(bar,"Discard"); await until(()=>!at() && buttons()==="Undo the last decision,Discard,Rewrite,Accept","the last place "+[at(),buttons()]); await settled();
   check(paraList()[1].textContent===secondText && !paraList()[1].querySelector("del") && $("message-"+revision.id).querySelector(".view-changes").textContent==="View changes" && !room.messages.slice(said).some(m=>$("message-"+m.id)),"one place is left, and the chat says so");
   $("book-menu").click(); await tick(); check(pages.querySelector('[data-draft="Pending"] .draft-entry').textContent.includes("1 of 3 places left"),"Drafts does not count what is left "+pages.textContent.slice(0,200)); $("journal-close").click();
@@ -601,8 +601,8 @@ check(room.messages.at(-2).text==="Check the logic" && room.messages.at(-2).wish
   click(debated(),"View changes"); await until(()=>!bar.hidden && doc.querySelector("ins"),"the change does not open from the consensus"); await settled();
   click(bar,"Accept"); await until(()=>states()==="Used,Draft plan" && $("book-count").hidden,"an accepted change is not marked "+states()); await settled();
   check(menu()==="Use again,Close" && debated().querySelector(".view-changes").dataset.outcome.startsWith("Accepted · "),"what is left to do with a used consensus "+menu());
-  await api("/api/threads/"+room.id+"/book-undo",{change,draft:room.draft_version}); await until(()=>states()==="View changes,Draft plan","undone, but still marked as used "+states()); await settled();
-  await api("/api/threads/"+room.id+"/book-review",{changes:[change],accept:false,draft:room.draft_version}); await until(()=>states()==="Use consensus,Draft plan" && $("book-count").hidden,"a discarded change blocks the consensus "+states());
+  await api("/api/threads/"+room.id+"/book-undo",{scope:book.scope(),change,draft:room.draft_version}); await until(()=>states()==="View changes,Draft plan","undone, but still marked as used "+states()); await settled();
+  await api("/api/threads/"+room.id+"/book-review",{scope:book.scope(),changes:[change],accept:false,draft:room.draft_version}); await until(()=>states()==="Use consensus,Draft plan" && $("book-count").hidden,"a discarded change blocks the consensus "+states());
   if(!beside() && !$("scroll").offsetHeight){ talkTo(PARTNER); await settled(); }
   check(names()==="Use consensus,Draft plan," && menu()==="Close","the consensus cannot be used again "+names());
   book.close(); await tick(); check(names()==="Draft plan,","a consensus goes into a closed text "+names());

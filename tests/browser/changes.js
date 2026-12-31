@@ -8,7 +8,7 @@ await openText();
   await until(()=>!room.busy && room.messages.at(-1)?.id!==previous && room.messages.at(-1)?.who==="gpt","no answer about the text");
   const accepted=async text=>{
     const m=await request(text);
-    await api("/api/threads/"+room.id+"/book-review",{changes:[m.proposals[0].id],accept:true,draft:room.draft_version});
+    await api("/api/threads/"+room.id+"/book-review",{scope:book.scope(),changes:[m.proposals[0].id],accept:true,draft:room.draft_version});
   };
   await accepted("[[Learned estimators|measured estimators]]"); await until(()=>doc.textContent.includes("measured estimators"),"the first change is missing");
   await accepted("[[One 🪐 small step.|Combined opening.]] [[Next paragraph.|]] [[Other text.|The example.\n\nConclusion.]]");
@@ -121,7 +121,7 @@ if(splitView){ // The header stays, except in a slim window without the chat.
 { // The arrow above the message box brings up the newest messages as a card over the text. The text stands still.
   const rise=$("chat-rise"), card=$("book-card"), shell=doc.closest(".room"), entry=input.closest(".entry"), box=n=>n.getBoundingClientRect(), key=doc.querySelector(".book-para").dataset.block;
   const high=Math.max(innerHeight*(innerHeight>=1000 ? .333 : .4),Math.min(320,innerHeight-80)), up=()=>shell.classList.contains("peek"), middle=n=>{ const b=box(n); return n.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)); };
-  const ask=text=>api("/api/threads/"+room.id+"/book-send",{draft:room.draft_version,comments:[],seen:[key,key],agent:"gpt",text});
+  const ask=text=>api("/api/threads/"+room.id+"/book-send",{scope:book.scope(),draft:room.draft_version,comments:[],seen:[key,key],agent:"gpt",text});
   const drop=async()=>{ await until(()=>!room.busy && !bar.querySelector(":disabled"),"still busy"); click(bar,"Discard"); await until(()=>$("book-count").hidden && bar.hidden,"not discarded"); };
   const raised=what=>{ const c=box(card), talk=box($("scroll")), e=box(entry), a=box(rise), last=$("message-"+room.messages.at(-1).id);
     check(up() && !book.talking() && aligned(c.height,high) && aligned(c.bottom,innerHeight) && aligned(a.top+15,c.top) && aligned(a.left+a.width/2,c.left+c.width/2) && talk.top>=c.top+15 && talk.bottom<=e.top && e.left>=c.left && e.right<=c.right &&
@@ -261,13 +261,26 @@ if(narrow.matches && !splitView){
   const handoff=copied.length;
   $("book-menu").click();
   const accepted=pages.querySelectorAll('[data-draft="Accepted"] .draft-entry').length;
+  const write=navigator.clipboard.writeText;
+  navigator.clipboard.writeText=async()=>{ throw Error("Clipboard unavailable"); };
+  click(modal,"Copy accepted edits");
+  await until(()=>$("journal-title").textContent==="Ready to copy","no manual copy fallback");
+  check(copied.length===handoff && $("copy-manually").value.includes("[Replacement]"),"manual copy reported success or lost the edits");
+  navigator.clipboard.writeText=write;
+  $("journal-close").click();
+  $("book-menu").click();
   click(modal,"Copy accepted edits");
   await until(()=>copied.length>handoff,"final handoff");
   $("journal-close").click();
   // The project's editor applies them while this page stays open.
   const before=$("book").innerText.replace(/\s+/g," "), at=doc.scrollTop;
   await api("/api/test-land",{text:copied.at(-1)});
-  await book.sync(true);
+  $("book-menu").click();
+  click(pages,"Check source again");
+  await until(()=>/\b([1-9]\d*) of \1 copied edits found in source/.test(pages.querySelector(".handoff-state")?.textContent),
+    "the source check did not confirm the copied changes");
+  $("journal-close").click();
+  await settled();
   check($("book").innerText.replace(/\s+/g," ")===before,"applied edits changed the open text");
   check(Math.abs(doc.scrollTop-at)<3,"applied edits moved the reader "+[at,doc.scrollTop]);
   $("book-menu").click();
@@ -276,10 +289,10 @@ if(narrow.matches && !splitView){
     "applied edits still wait for a handoff "+[accepted,pages.innerText]);
   const fold=group("Earlier").querySelector(".draft-group"), rest=()=>group("Earlier").querySelector(".draft-entry")?.offsetHeight;
   check(!rest() && /^Earlier · \d+$/.test(fold.textContent.trim()) && fold.offsetHeight>=44,"earlier changes are not folded "+fold.textContent); fold.click(); check(rest() && fits(),"earlier changes do not unfold");
-  const paper=[...group("Earlier").querySelectorAll(".draft-entry")].filter(n=>n.textContent.includes("In the paper"));
+  const paper=[...group("Earlier").querySelectorAll(".draft-entry")].filter(n=>n.textContent.includes("Found in source"));
   check(paper.length && paper.every(n=>![...n.querySelectorAll("button")].some(b=>b.textContent==="Undo")),"applied edits are not marked "+group("Earlier").textContent);
   paper[0].querySelector(".draft-head").click(); paper[0].querySelector(".place-row")?.click(); await settled();
-  check(!modal.open && doc.querySelector(".show-diff") && $("book-actions").textContent.includes("In the paper") && !$("book-actions").textContent.includes("Undo"),"applied edit cannot be looked up in the text "+$("book-actions").textContent);
+  check(!modal.open && doc.querySelector(".show-diff") && $("book-actions").textContent.includes("Found in source") && !$("book-actions").textContent.includes("Undo"),"applied edit cannot be looked up in the text "+$("book-actions").textContent);
   leaveReader();
   await api("/api/test-land",{text:""});
   const real=api; let loads=0;

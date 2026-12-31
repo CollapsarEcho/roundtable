@@ -3,12 +3,28 @@
 // Comments on any words of the manuscript. They stay with the text on every device, and the author sends
 // them together. The reader hands over what is needed to find words on the page and to move around in it.
 function makeComments(reader) {
-  const {active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still, foot, post, writer} = reader;
+  const {operation, active, inScope, locate, wording, paragraphs, change, visit, show, aside, feedback, release, ready, call, redraw, split, still, foot, post, writer} = reader;
   const article = $("book-pages"), panel = $("book"), shell = panel.closest(".room");
   const box = $("comment-box"), list = $("comment-list"), capsule = $("book-notes");
   const touch = matchMedia("(hover: none) and (pointer: coarse)");
-  const places = new Map(), choices = new Map(), removed = new Map();
-  let editing, field, timer, pending, waiting, picked; // `picked`: the paragraphs of the words selected last.
+  const places = new Map(), choices = new Map(), removed = new Map(), attempts = new WeakMap(), versions = new Map();
+  let editing, reselect, field, timer, pending, waiting, picked; // `picked`: the paragraphs of the words selected last.
+
+  const paused = new Map();
+  function pause(key) {
+    if (editing && field.value.trim()) paused.set(key,{c:editing,text:field.value});
+    shut();
+  }
+  function resume(key) {
+    const pending = paused.get(key);
+    if (!pending || editing) return;
+    open(pending.c);
+    if (!field) return;
+    field.value = pending.text;
+    field.dispatchEvent(new Event("input"));
+    paused.delete(key);
+    toast("Unsent comment restored");
+  }
 
   const all = () => active() ? (room.comments || []).filter(c => inScope(c.path)) : [];
   // A change that no longer fits, or that somebody took back, leaves its comment open.
@@ -21,7 +37,7 @@ function makeComments(reader) {
   function going() {
     if (aside()) return () => false;
     const source = feedback(), given = source ? answered(source) : heard();
-    return c => source ? given.has(c.id) && choices.get(c.id) !== false : choices.get(c.id) ?? !given.has(c.id);
+    return c => source ? given.has(c.id) && choices.get(c.id) !== false : choices.get(c.id) ?? (!given.has(c.id) && !c.note?.startsWith("Check coverage"));
   }
   const both = m => m.stage === "paired_answer" && m.status === "ok";
   // The comments that a message answers. Others may have been sent in between.
@@ -45,22 +61,24 @@ function makeComments(reader) {
   /* ---------- Where a comment stands ---------- */
 
   const units = (text, points) => [...text].slice(0,points).join("").length;
-  function nearest(text, words, at) {
-    let best = -1;
-    for (let i = text.indexOf(words); i >= 0; i = text.indexOf(words,i+1))
-      if (best < 0 || Math.abs(i-at) < Math.abs(best-at)) best = i;
-    return best;
-  }
-  // The same rule as in comments.py: its own paragraph first, then the only other one with these words.
+  // The server follows each marked interval through revisions. Never jump to a nearby copy.
   function find(c) {
     return c.parts.map(part => {
       const {key,span,text} = part;
       let b = locate(key), at = -1;
-      if (b?.kind !== "prose" || b.deleted) b = null;
-      if (b) at = nearest(wording(b),text,units(wording(b),span[0]));
-      if (at < 0) {
+      if (b?.deleted) return null;
+      if (b?.kind !== "prose") b = null;
+      if (b && !part.lost) {
+        const pos = units(wording(b),span[0]);
+        if (wording(b).startsWith(text,pos)) at = pos;
+      }
+      if (!b && !part.lost) {
         const others = paragraphs.filter(p => p.path === c.path && p !== b && wording(p).includes(text));
-        if (others.length === 1) { b = others[0]; at = wording(b).indexOf(text); }
+        if (others.length === 1 && wording(others[0]).indexOf(text) === wording(others[0]).lastIndexOf(text)) { b = others[0]; at = wording(b).indexOf(text); }
+      }
+      if (b && at >= 0 && part.context) {
+        const [left,right] = part.context;
+        if (!wording(b).slice(0,at).endsWith(left) || !wording(b).slice(at+text.length).startsWith(right)) at = -1;
       }
       return b && {b, part, words:at < 0 ? null : [at,at+text.length]};
     }).filter(Boolean);
@@ -159,6 +177,11 @@ function makeComments(reader) {
       parts.push({key:b.key,span:found.span,text:found.text});
       path = b.path;
     }
+    for (const p of parts) {
+      const block = locate(p.key), points = [...wording(block)], [a,b] = p.span;
+      p.context = [points.slice(Math.max(0,a-24),a).join(""),points.slice(b,b+24).join("")];
+      p.stamp = block.stamp;
+    }
     return parts.length ? {path,parts} : undefined;
   }
 
@@ -174,7 +197,9 @@ function makeComments(reader) {
     const range = selected(), picked = range && pick(range);
     if (picked === null) toast(reader.looking() ? "Tap Done before selecting this text." : "Choose Preview before selecting changed text.");
     if (!picked || (editing && (editing.id || field.value.trim()))) return;
-    open({text:"",...picked},range.getBoundingClientRect());
+    const c = reselect;
+    reselect = null;
+    open(c ? {...c,...picked,reselect:true,note:""} : {text:"",...picked},range.getBoundingClientRect());
   }
   document.addEventListener("selectionchange",() => {
     if (!touch.matches) return;
@@ -218,11 +243,14 @@ function makeComments(reader) {
       button.title = name + " with " + NAMES[writer()];
       return button;
     }));
+    const route = el("div",{class:"comment-route"});
     const problem = el("p",{class:"problem",role:"alert"});
     const grow = () => {
       save.disabled = !input.value.trim();
       go.classList.toggle("idle",save.disabled);
       if (asks) asks.hidden = !save.disabled;
+      route.textContent = asks && !asks.hidden ? "Quick edits · " + NAMES[writer()] + " writes" :
+        (room.busy ? "Send next · " : "") + (to.length > 1 ? "Both review" : "Send to " + NAMES[to[0]]);
       input.style.height = "auto";
       input.style.height = input.scrollHeight + 2 + "px";
     };
@@ -238,8 +266,16 @@ function makeComments(reader) {
       event.clipboardData.setData("text/plain",quote);
       event.preventDefault();
     };
-    const hint = c.note || (c.id && outdated(c) ? CHANGED : "");
-    box.replaceChildren(words,hint ? el("p",{class:"hint"},hint) : "",asks || "",input,problem,el("div",{class:"comment-acts"},trash,save,go));
+    const stale = c.id && outdated(c), hint = c.note || (stale ? CHANGED : "");
+    const again = stale && action("Reselect text",() => {
+      reselect = {...c,text:input.value};
+      shut(); fold();
+      const first = find(c)[0];
+      if (first) show(first.b);
+      getSelection().removeAllRanges();
+      toast("Select the new text for this comment.");
+    },"reselect");
+    box.replaceChildren(words,hint ? el("p",{class:"hint"},hint,again || "") : "",asks || "",input,problem,el("div",{class:"comment-acts"},trash,save,route,go));
     box.hidden = false;
     field = input;
     if (place) place.append(box);
@@ -250,6 +286,8 @@ function makeComments(reader) {
 
   function open(c, near) {
     if (editing) finish();
+    if (editing) return;
+    reselect = null;
     if (!c.id) picked = c.parts.map(p => p.key);
     if (c.id && state(c) === "sent") return toast(busyWith(c));
     if (!c.id && document.activeElement === $("text")) $("text").blur();
@@ -303,7 +341,7 @@ function makeComments(reader) {
   }
   // Leaving the window keeps what was typed. Only the bin throws it away.
   function finish() {
-    if (!editing) return;
+    if (!editing || box.querySelector(".comment-conflict")) return;
     const text = field.value.trim();
     if (text && text !== editing.text) keep();
     else shut();
@@ -311,8 +349,8 @@ function makeComments(reader) {
 
   function keep() {
     const text = field.value.trim();
-    if (editing.id && text === editing.text) return shut();
-    return put(text);
+    if (editing.id && !editing.reselect && text === editing.text) return shut();
+    return put(text,text === editing.text ? editing.ask : undefined);
   }
   // Without waiting for others. The words in the message box stay there.
   function sendOff() {
@@ -320,48 +358,97 @@ function makeComments(reader) {
     return put(text,text === editing.text ? editing.ask : undefined,recipients());
   }
 
-  // Saves the comment, and with `to` also sends it at once. The server does both or nothing.
+  function conflict(c, message) {
+    const current = room.comments.find(item => item.id === c.id);
+    const problem = box.querySelector(".problem");
+    if (!problem) return;
+    const keep = action(current ? "Use latest" : "Close",() => {
+      shut(); draw();
+      if (current && !list.hidden) edit(current,list.querySelector('[data-comment="' + c.id + '"]'));
+      else if (current) open(current);
+    });
+    const another = action("Save as new",() => {
+      if (!field.value.trim()) return field.focus();
+      editing = {path:c.path,parts:c.parts};
+      put(field.value.trim());
+    });
+    problem.replaceChildren(message, current ? el("div",{class:"comment-latest"},current.text) : "",
+      el("div",{class:"comment-conflict"},keep,another));
+  }
+
+  // Keep the same number on an ambiguous retry. Only undo this optimistic row, never a newer event.
   async function put(text, ask, to) {
-    const c = editing, fresh = !c.id;
-    const next = {...c,id:c.id || [...crypto.getRandomValues(new Uint8Array(6))].map(n => n.toString(16).padStart(2,"0")).join(""),
-      text,ask,state:to?.length === 1 ? "sent" : "open",note:""};
-    const before = room.comments, chat = room.id;
-    room.comments = fresh ? [...before,next] : before.map(x => x.id === c.id ? next : x);
+    const c = editing;
+    if (!c || !text || box.querySelector(".comment-conflict") && c.id) return;
+    if (reader.stale()) {
+      box.querySelector(".problem").textContent = "Manuscript changed. Your wording will stay here when you switch back.";
+      return;
+    }
+    const fresh = !c.id, signature = JSON.stringify([text,ask,to]);
+    let attempt = attempts.get(c);
+    if (attempt?.signature !== signature) {
+      attempt = {id:c.id || operation().slice(0,12),operation:operation(),signature};
+      attempts.set(c,attempt);
+    }
+    const next = {...c,id:attempt.id,text,ask,revision:attempt.operation,state:to?.length === 1 ? "sent" : "open",note:""};
+    const before = room.comments.find(x => x.id === c.id), chat = room.id;
+    if (!fresh && (!before || before.revision !== c.revision)) return conflict(c,before ? "Updated elsewhere" : "Deleted elsewhere");
+    room.comments = fresh ? [...room.comments,next] : room.comments.map(x => x === before ? next : x);
+    versions.set(next.id,next.revision);
     choices.delete(next.id);
     shut();
     if (fresh) getSelection().removeAllRanges();
     draw();
-    const comment = {id:next.id,path:next.path,parts:next.parts,text,ask};
-    try { await (to ? post(comment,to) : call("-comment",comment)); }
-    catch (error) {
+    const comment = {id:next.id,path:next.path,parts:next.parts,text,ask,operation:attempt.operation,
+      intent:fresh ? "create" : "update",revision:c.revision,reselect:c.reselect};
+    try {
+      await (to ? post(comment,to) : call("-comment",comment));
+      if (to && room?.id === chat && room.comments.find(x => x.id === next.id)?.queued) toast("Queued for " + crowd(to[0]));
+    } catch (error) {
       if (room?.id !== chat) return;
-      // Nothing typed is lost: the window opens again with it.
-      room.comments = before;
+      room.comments = room.comments.flatMap(x => x !== next ? [x] : before ? [before] : []);
+      if (before) versions.set(c.id,before.revision);
       draw();
+      if (!active()) return toast(error.message);
       open(c);
+      if (!field) return;
       field.value = fresh && ask ? "" : text;
       field.dispatchEvent(new Event("input"));
-      box.querySelector(".problem").textContent = error.message;
+      if (/Updated elsewhere|Deleted elsewhere/.test(error.message)) conflict(c,error.message);
+      else box.querySelector(".problem").textContent = error.message;
     }
   }
 
   async function remove(c) {
-    const listed = !list.hidden;
+    const listed = !list.hidden, chat = room.id;
+    if (!room.comments.some(x => x.id === c.id && x.revision === c.revision)) {
+      if (editing === c) conflict(c,"Changed elsewhere");
+      return;
+    }
     shut();
-    const before = room.comments;
     if (listed) removed.set(c.id,c);
-    room.comments = before.filter(x => x.id !== c.id);
+    const optimistic = room.comments = room.comments.filter(x => x.id !== c.id);
     draw();
-    try { await call("-comment",{id:c.id,remove:true}); }
-    catch (error) { removed.delete(c.id); room.comments = before; draw(); toast(error.message); }
+    try { await call("-comment",{id:c.id,intent:"remove",revision:c.revision,operation:operation(),remove:true}); }
+    catch (error) {
+      if (room?.id !== chat) return;
+      removed.delete(c.id);
+      if (room.comments === optimistic) room.comments = [...room.comments,c];
+      draw(); toast(error.message);
+    }
   }
   async function restore(c) {
     removed.delete(c.id);
-    const before = room.comments;
-    room.comments = [...before,{...c,state:"open"}];
+    const op = operation(), next = {...c,state:"open",revision:op}, chat = room.id;
+    versions.set(c.id,op);
+    room.comments = [...room.comments,next];
     draw();
-    try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text,ask:c.ask}); }
-    catch (error) { room.comments = before; draw(); toast(error.message); }
+    try { await call("-comment",{id:c.id,path:c.path,parts:c.parts,text:c.text,ask:c.ask,operation:op,intent:"restore"}); }
+    catch (error) {
+      if (room?.id !== chat) return;
+      room.comments = room.comments.filter(x => x !== next);
+      draw(); toast(error.message);
+    }
   }
 
   function go(c) {
@@ -412,6 +499,7 @@ function makeComments(reader) {
   // On a computer the row itself becomes the form. On a touch screen it opens above the keyboard.
   function edit(c, line) {
     if (editing) finish();
+    if (editing) return;
     editing = c;
     if (!touch.matches && line) {
       form(c,line);
@@ -430,11 +518,21 @@ function makeComments(reader) {
   function draw() {
     waiting = false;
     refresh();
-    const rows = unsent(), sending = attached();
+    const rows = unsent();
+    for (const c of rows) {
+      if (versions.has(c.id) && versions.get(c.id) !== c.revision) {
+        choices.set(c.id,false);
+        if (editing?.id === c.id) conflict(editing,"Updated elsewhere");
+        else toast("Updated elsewhere. Check this comment before sending.");
+      }
+      versions.set(c.id,c.revision);
+    }
+    if (editing?.id && !room.comments.some(c => c.id === editing.id)) conflict(editing,"Deleted elsewhere");
+    const sending = attached();
     capsule.hidden = !rows.length && list.hidden;
     capsule.classList.toggle("off",!sending.length);
     const n = sending.length && sending.length < rows.length ? sending.length + " of " + rows.length : rows.length;
-    capsule.replaceChildren(icon("feedback"),el("strong",{},n + (rows.length === 1 ? " comment" : " comments")),icon("down"));
+    capsule.replaceChildren(icon("feedback"),el("strong",{},n + (firstRead && !room.busy ? " held" : rows.length === 1 ? " comment" : " comments")),icon("down"));
     capsule.setAttribute("aria-expanded",String(!list.hidden));
     capsule.title = sending.length ? "They go with the next message" : "They stay for later";
     if (list.hidden) return redraw();
@@ -468,6 +566,7 @@ function makeComments(reader) {
   },true);
   document.addEventListener("keydown",event => {
     if (event.key !== "Escape" || event.isComposing) return;
+    reselect = null;
     if (editing) finish();
     else fold();
   });
@@ -498,8 +597,8 @@ function makeComments(reader) {
       })))));
   }
 
-  return {all,attached,at,open,edit,writing:() => !!editing,picked:() => picked,draw,mark,refresh,finish,fold,sent,pick,
+  return {all,attached,at,open,edit,pause,resume,writing:() => !!editing,picked:() => picked,draw,mark,refresh,finish,fold,sent,pick,
     count:() => unsent().length,
     sentOff(ids) { for (const id of ids) choices.delete(id); fold(); },
-    reset() { shut(); picked = null; list.hidden = true; choices.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
+    reset() { shut(); picked = reselect = null; list.hidden = true; choices.clear(); versions.clear(); removed.clear(); places.clear(); if (paints) for (const paint of Object.values(paints)) paint.clear(); }};
 }

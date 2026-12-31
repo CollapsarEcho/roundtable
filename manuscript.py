@@ -159,8 +159,12 @@ def complete(text):
     return closing(text) is not None
 
 
+def label_names(text):
+    return re.findall(r"\\label\s*\{([^{}]*)\}", bare(text))
+
+
 def labels(text):
-    return set(re.findall(r"\\label\s*\{([^{}]*)\}", bare(text)))
+    return set(label_names(text))
 
 
 def pointed(text):
@@ -371,11 +375,11 @@ def notation(definitions):
     return result
 
 
-def contents(project):
+def contents(project, root=None):
     """The chapters a book includes, or the main file itself when it holds the text."""
     chosen = bool(CHOSEN.get(str(project)))
     result = []
-    for main in mains(project):
+    for main in [root] if root else mains(project):
         source = "\n".join(map(code, passage.read_text(project, main).splitlines()))
         source = source.split(r"\begin{document}", 1)[-1].split(r"\end{document}", 1)[0]
         paths = included(project, main, source, chosen)
@@ -808,12 +812,16 @@ def settle(project, drafts):
     return bool(found)
 
 
+def in_scope(message, paths):
+    return message["book"]["path"] in paths and all(e["path"] in paths for e in message.get("edits", ()))
+
+
 def in_view(project, edits):
     """Edits of a manuscript that is not open now wait until the author chooses it again."""
-    if not CHOSEN.get(str(project)):
-        return edits
+    if not edits:
+        return {}
     paths = contents(project)
-    return {k: m for k, m in edits.items() if m["book"]["path"] in paths}
+    return {k: m for k, m in edits.items() if in_scope(m, paths)}
 
 
 def reader_chapters(project, drafts):
@@ -888,7 +896,7 @@ class Drafts:
         # Share edits and attribution only. Discussion and agent traces stay in the chat.
         fields = ("id", "ts", "who", "model", "effort", "book", "proposal", "revisions", "previous", "edition",
                   "comments", "edits", "asked", "follows", "replaces", "hand", "undoes", "reopens", "back", "reshapes",
-                  "places", "left", "step", "rewrite_places")
+                  "places", "left", "step", "rewrite_places", "limits")
         # An answer to several comments holds one change for each. They are decided one by one.
         for change in message.get("proposals") or [message]:
             entry = {k: v for k, v in dict(message, **change).items() if k in fields}
@@ -1219,6 +1227,8 @@ def take_back(project, ident, drafts):
             and ident and ident in (m["id"], m.get("proposal"), m.get("step"))]
     if not done:
         raise ValueError("This was already undone.")
+    if done[0].get("hand") and done[0].get("step"):
+        done = [m for m in standing(drafts.records) if m.get("hand") and m.get("step") == done[0]["step"]]
     if any(m["book"]["path"] not in contents(project) for m in done):
         raise ValueError(CHANGED)
     for m in done:
@@ -1240,11 +1250,27 @@ def take_back(project, ident, drafts):
 DELETE = ("(Delete this paragraph and leave one blank line between neighboring paragraphs.)", "(Delete these lines and nothing else.)")
 
 
+def missing_files(project, all_saved, saved):
+    """Report a broken selection separately from changes that belong to a different manuscript."""
+    roots = CHOSEN.get(str(project)) or mains(project)
+    missing = {p for p in roots if not is_file(project, p)}
+    for k, item in all_saved.items():
+        book = item["book"]
+        if k not in saved and (set(book.get("roots", [])) & set(roots) or
+                               not book.get("roots") and not is_file(project, book["path"])):
+            missing.add(book["path"])
+    return sorted(missing)
+
+
 def handoff(project, messages, base, drafts):
     latest = next((m["id"] for m in reversed(messages) if m.get("book")), None)
     if base != latest:
         raise ValueError("The draft changed. Check the latest version first.")
-    saved = in_view(project, drafts.state()[0])
+    all_saved = drafts.state()[0]
+    saved = in_view(project, all_saved)
+    missing = missing_files(project, all_saved, saved)
+    if missing:
+        raise ValueError("Check missing manuscript files before copying: " + ", ".join(missing))
     layout = layout_records(drafts)
     pieces = []
     for ch in load(project):

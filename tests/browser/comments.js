@@ -112,7 +112,7 @@ const checkComments=async paras=>{
   { activateCommand("read"); await tick();
     firstReadFits(["gpt",PARTNER].find(seat=>$("first-read").classList.contains(seat)));
     const top=rect($("first-read")), low=rect(notes), taps=rect($("first-drop"));
-    check(top.bottom+8<=low.top && low.bottom+4<=rect(entry).top && low.top-taps.bottom>=8 && notes.classList.contains("off") && notes.textContent==="3 comments","first read above the comments "+[top.bottom,low.top,low.bottom,taps.bottom,notes.className,notes.textContent]);
+    check(top.bottom+8<=low.top && low.bottom+4<=rect(entry).top && low.top-taps.bottom>=8 && notes.classList.contains("off") && notes.textContent==="3 held","first read above the comments "+[top.bottom,low.top,low.bottom,taps.bottom,notes.className,notes.textContent]);
       toast("A notice above the capsules, long enough to take two lines on a small phone."); await tick();
     check(rect($("toast")).bottom<=top.top,"a notice covers the first read "+[rect($("toast")).bottom,top.top]); $("toast").hidden=true;
     check(document.elementFromPoint(low.left+20,low.top-4)?.closest("button")!==notes,"the comments reach up to the first read");
@@ -249,6 +249,7 @@ const checkComments=async paras=>{
     $("book-menu").click(); await tick(); check(!pages.querySelector('[data-draft="Pending"]') && ![...pages.querySelectorAll(".draft-entry")].some(n=>n.textContent.includes("Set 4")),"Drafts shows a change that waits for others"); $("journal-close").click();
     await onward(); await until(()=>!room.busy && cards().length===2 && !$("book-count").hidden,"no second answer"); await chatOn(); await tick();
     const lines=()=>[...cards()[1].querySelectorAll(".answers li")], every=()=>cards()[1].querySelector(".accept-all");
+    check(every()?.textContent==="Accept 3 changes","batch action does not say how many changes");
     check($("book-count").textContent==="3" && !cards()[0].querySelector(".with-others,.view-changes,.answers") && lines().map(l=>l.querySelector("span").textContent+l.querySelector("button").textContent).join()==="Set 4View changes,Set 5View changes,Set 6View changes" && !cards()[1].querySelector(".answers b") && every() && !every().disabled,
       "the changes do not come together "+[$("book-count").textContent,cards().map(n=>n.textContent)]);
     click(lines()[0],"View changes"); await until(()=>!bar.hidden && P[5].querySelector("ins"),"the first of them does not open"); await settled();
@@ -256,7 +257,7 @@ const checkComments=async paras=>{
     await chatOn(); every().click(); await until(()=>[5,6,7].every(n=>P[n].textContent.startsWith("Setting "+(n-1))) && room.comments.length===1 && $("book-count").hidden,"not accepted together "+$("toast").textContent);
     await until(()=>lines().every(l=>l.querySelector(".view-changes").textContent==="Accepted") && !every(),"outcomes of the batch "+cards()[1].textContent);
     // A suggestion that was never decided, and whose paragraph then went another way, is a thing of the past.
-    const act=(name,body)=>api("/api/threads/"+room.id+"/"+name,body), entryOf=text=>[...pages.querySelectorAll(".draft-entry")].find(n=>n.textContent.includes(text));
+    const act=(name,body)=>api("/api/threads/"+room.id+"/"+name,{scope:book.scope(),...body}), entryOf=text=>[...pages.querySelectorAll(".draft-entry")].find(n=>n.textContent.includes(text));
     await textOn(); await write("Set 7",words(P[8],"Background 7")); await chatOn(); await submit(); await until(()=>room.busy,"not sent"); await onward();
     await until(()=>!room.busy && $("book-count").textContent==="1","no suggestion for Set 7"); const was7=P[8].textContent, part7=find("Set 7").parts[0], change7=find("Set 7").change;
     await act("book-edit",{path:find("Set 7").path,at:part7.key,was:part7.text===was7 ? part7.text : room.messages.at(-1).proposals[0].previous[part7.key],text:"Written by hand."});
@@ -300,6 +301,18 @@ const checkComments=async paras=>{
     { const real=window.fetch; await textOn(); await choose(words(P[1],"Background 0")); window.fetch=(url,...rest)=>String(url).includes("book-send") ? Promise.reject(new TypeError("offline")) : real(url,...rest);
       click(asks(),"Polish"); await until(()=>!box.hidden && box.querySelector(".problem").textContent,"no word about the failed request"); window.fetch=real;
       check(!field().value && names().startsWith("Polish") && !asks().hidden && JSON.stringify(room.comments)===kept,"a failed request left something behind"); box.querySelector(".comment-delete").click(); }
+    // Lose just the HTTP acknowledgement after the request was durably posted.
+    { const real=api; let checks=0,sends=0;
+      api=async(path,...args)=>{ const reply=await real(path,...args);
+        if(path.endsWith("/book-send")){ sends++; throw Error("Lost acknowledgement"); }
+        if(path.endsWith("/book-status")) checks++;
+        return reply; };
+      try {
+        await textOn(); await choose(words(P[1],"Background 0")); type("Just this one, once.");
+        n=count(); go().click(); await settle(n); await until(()=>checks===1,"did not check the receipt");
+        check(sends===1 && box.hidden && room.messages.at(-2).comments[0].text==="Just this one, once.","a retry duplicated the request");
+      } finally { api=real; }
+    }
     input.value=""; input.dispatchEvent(new Event("input")); $("toast").hidden=true; }
 };
 // The first /revise in a project without main.tex asks for the manuscript.
@@ -357,5 +370,34 @@ const checkComments=async paras=>{
   setQuote(null); room.messages.pop(); check(book.about()==="comments" && !$("book-notes").classList.contains("off"),"comments did not come back with the text");
   check(room.comments.length===1 && $("book-notes").textContent==="1 comment","comments lost when leaving "+$("book-notes").textContent);
   if(!splitView){ leaveChat(); await settled(); }
+  // Another device edits a comment while this page has unsaved wording.
+  const path="/api/threads/"+room.id+"/book-", old=room.comments[0], windowBox=$("comment-box");
+  book.comments.open(old); const field=windowBox.querySelector("textarea");
+  field.value="Keep these words"; field.dispatchEvent(new Event("input"));
+  const edited=await api(path+"comment",{scope:book.scope(),intent:"update",id:old.id,revision:old.revision,
+    operation:"aabbcc100020",parts:old.parts,path:old.path,text:"Updated on the other device"});
+  await until(()=>windowBox.querySelector(".comment-conflict"),"editing conflict was silent");
+  check(field.value==="Keep these words" && windowBox.textContent.includes("Updated on the other device"),"lost one side of the edit");
+  click(windowBox,"Save as new");
+  await until(()=>room.comments.length===2 && windowBox.hidden,"save as new did not keep both");
+  check(room.comments.some(c=>c.text==="Keep these words") && room.comments.some(c=>c.revision===edited.revision),"another device was overwritten");
+  // A stale selection is never silently adopted. The manuscript can be reloaded in place.
+  const files=await api(path+"files",{}), prior=book.scope();
+  book.comments.open(room.comments.find(c=>c.id===old.id));
+  const writing=windowBox.querySelector("textarea");
+  writing.value="Still working on this"; writing.dispatchEvent(new Event("input"));
+  await api(path+"source",{scope:prior,paths:files.files.map(f=>f.path)});
+  await until(()=>$("book-index").textContent.includes("Reload manuscript"),"the other selection is missing");
+  check(book.scope()===prior && paras().length===22,"the source replaced the open reader");
+  $("book-index").click();
+  await until(()=>book.active() && book.scope()!==prior && paras().length===23,"could not open the new manuscript");
+  check(windowBox.hidden && !room.comments.some(c=>c.text==="Still working on this"),"the old wording moved to the new manuscript");
+  await api(path+"source",{scope:book.scope(),paths:files.chosen});
+  await until(()=>$("book-index").textContent.includes("Reload manuscript"),"the earlier manuscript did not return");
+  $("book-index").click();
+  await until(()=>book.active() && paras().length===22 && windowBox.querySelector("textarea")?.value==="Still working on this","unsubmitted wording was lost");
+  windowBox.querySelector("textarea").value="";
+  book.comments.finish();
+  if(!splitView && book.talking()){ leaveChat(); await settled(); }
   leaveReader();
 }

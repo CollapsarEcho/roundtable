@@ -60,7 +60,7 @@ const checkEditing=async paras=>{
   marker(paras()[n]).click(); type(before+" By hand."); click(acts(),"Save"); await until(()=>!field() && words()===before+" By hand.","not saved again "+$("toast").textContent); await until(()=>room.messages.at(-1).hand,"no second record");
   // If the paragraph changed elsewhere, both versions stay in sight.
   marker(paras()[n]).click(); type("My words."); const b=paras()[n].dataset.block, path=room.messages.at(-1).book.path;
-  const source=room.messages.at(-1).revisions[b]; await api("/api/threads/"+room.id+"/book-edit",{path,at:b,was:source,text:before}); await until(()=>!field() && words()===before,"the other change did not arrive");
+  const source=room.messages.at(-1).revisions[b]; await api("/api/threads/"+room.id+"/book-edit",{scope:book.scope(),path,at:b,was:source,text:before}); await until(()=>!field() && words()===before,"the other change did not arrive");
   check(line(n).classList.contains("unsaved"),"my words were lost"); marker(paras()[n]).click(); check(field().value===before && own.querySelector(".hint.by-hand").textContent.includes("My words."),"the two versions");
   tapText(n+1); check(!field() && line(n).classList.contains("unsaved"),"looking at both threw my words away"); marker(paras()[n]).click(); check(own.querySelector(".hint.by-hand")?.textContent.includes("My words."),"my words are gone"); click(acts(),"Cancel"); check(!own.querySelector(".by-hand,.hand-acts,.editing") && !line(n).classList.contains("unsaved"),"traces of the editor"); check(!localStorage.getItem("unsaved-"+room.project),"words left in the browser");
 };

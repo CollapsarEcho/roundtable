@@ -759,6 +759,7 @@ function connectThread(id, pending, how) {
   stream.onerror = () => {
     if (events !== stream) return;
     if (!room) $("title").textContent = "Reconnecting…";
+    else if (book.active()) book.composer();
     if (stream.readyState === EventSource.CLOSED) api("/api/state").catch((error) => toast(error.message));
   };
 }
@@ -790,7 +791,7 @@ function receive(event, landing = false, how) {
       showModels(false);
     }
     if (book.active()) {
-      book.sync();
+      book.sync(true);
       // Reconnecting can skip comment and busy events without changing the draft.
       // Refresh the open reader's comments and review buttons even in that case.
       book.comments.draw();
@@ -810,6 +811,10 @@ function receive(event, landing = false, how) {
   } else if (event.type === "comments") {
     room.comments = event.comments;
     if (book.active()) book.comments.draw();
+  } else if (event.type === "source") {
+    room.has_book = !!event.roots.length;
+    book.sourceChanged(event);
+    refreshSide();
   } else if (event.type === "draft") {
     room.draft_version = event.version;
     if (book.active()) book.sync();
@@ -871,6 +876,7 @@ function receive(event, landing = false, how) {
   } else if (event.type === "busy") {
     const flipped = !room.busy !== !event.busy, batch = room.batch !== event.batch && room.batch;
     room.busy = event.busy;
+    room.writing = event.writing;
     room.batch = event.batch;
     syncCards(event);
     drawComposer();
@@ -878,6 +884,7 @@ function receive(event, landing = false, how) {
       if (book.active()) book.comments.draw();
       renewUses();
       document.querySelectorAll("[data-idle]").forEach(b => b.disabled = !!room.busy);
+      if (book.active()) book.composer();
       refresh().catch(() => {});
       renewPlans();
     }
@@ -2562,7 +2569,7 @@ async function manuscriptForm() {
   const open = action("Open", async () => {
     open.disabled = true;
     try {
-      await call("source",{paths:[...picked(), typed.value.trim()].filter(Boolean)});
+      await call("source",{scope:data.scope,paths:[...picked(), typed.value.trim()].filter(Boolean)});
       if (request !== page || room?.id !== chat) return;
       room.has_book = true;
       journal.close();
@@ -2581,7 +2588,7 @@ async function manuscriptForm() {
   update();
 }
 
-async function copyChecked(value, done) {
+async function copyChecked(value, done, manualTitle = "Copy manually") {
   const chat = room?.id;
   try {
     // Safari requires clipboard.write inside the original tap, before the source check completes.
@@ -2594,7 +2601,7 @@ async function copyChecked(value, done) {
     try {
       const text = await value;
       if (room?.id !== chat) return;
-      showPage("Copy manually");
+      showPage(manualTitle);
       selectForCopy(text);
     } catch (error) { toast(error.message); }
   }

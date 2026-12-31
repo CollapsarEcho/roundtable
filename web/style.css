@@ -1286,7 +1286,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 }
 .text-only:not(.peek) #book-actions:not([hidden]) ~ #book-line #book-context { display: none; } /* It would name the bar right above it. */
 .book-view #book-actions .review-place { flex: 1; text-align: left; }
-.book-view #book-actions .review-main button { flex: 1; min-height: calc(var(--box) - 2*var(--rim)); border-radius: var(--r-m); padding-inline: 12px; position: relative; }
+.book-view #book-actions .review-main button { flex: 1; white-space: normal; text-wrap: balance; min-height: calc(var(--box) - 2*var(--rim)); border-radius: var(--r-m); padding-inline: 12px; position: relative; }
 #book-actions .review-main button::after { content: ""; position: absolute; inset: 0 0 calc(-1*var(--rim)); } /* A finger may land a little low, never too high. */
 .book-view.discuss:not(.sliding) .composer #book-actions:not([hidden]) { display: none; }
 /* While text and chat share the screen, it sits at the foot of the text. */
@@ -1368,6 +1368,7 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .comment-quote > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comment-quote .pub-field { display: inline; }
 #comment-box > .hint { margin: 0 8px 4px; color: var(--user); font-size: var(--s); }
+#comment-box .reselect { color: var(--user); background: none; padding: 6px 8px; border: 0; font-size: inherit; font-weight: 600; }
 #comment-box textarea {
   display: block; width: 100%; max-height: min(30dvh, 220px); min-height: 0; padding: 8px 10px; resize: none; border: 1px solid var(--line); border-radius: var(--r-m);
   background: var(--paper); color: inherit; font: var(--m)/1.45 var(--ui); outline: none;
@@ -1378,9 +1379,17 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .comment-acts { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .comment-acts button { min-height: 40px; }
 #comment-box .comment-acts .comment-delete { display: grid; margin-right: auto; place-items: center; width: 44px; padding: 0; border: 0; background: none; color: var(--soft); }
-#comment-box .comment-acts .comment-save { padding: 0 20px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink); font-weight: 600; }
+#comment-box .comment-acts .comment-save { padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--ink); font-weight: 600; }
 #comment-box .comment-acts .comment-save:disabled { opacity: .4; }
 #comment-box .comment-acts .comment-send { display: grid; place-items: center; flex: none; width: 40px; margin-right: calc((var(--disc) - 40px)/2); padding: 0; border: 0; background: none; }
+#comment-box .comment-route { flex: 1; text-align: right; color: var(--soft); font-size: var(--s); line-height: 1.2; }
+#comment-box .comment-acts button { flex-shrink: 0; }
+#comment-box .comment-latest { color: var(--ink); max-height: 20vh; overflow: auto; }
+#comment-box .comment-conflict { display: flex; gap: 8px; margin: 8px 0 2px; }
+#comment-box .comment-conflict button { flex: 1; min-height: 44px; color: var(--user); }
+#comment-box .comment-conflict button:last-child { background: var(--user); color: var(--card); }
+#comment-box .problem:has(.comment-conflict) + .comment-acts { display: none; }
+#comment-box .problem { overflow-wrap: anywhere; }
 .comment-send svg { width: var(--disc); height: var(--disc); border-radius: 50%; stroke-width: 2.6; }
 /* The usual requests, sent with one tap. The first one is at the right, next to the thumb. They make room once the author writes something. */
 .comment-asks { display: flex; flex-direction: row-reverse; gap: 8px; padding: 2px 0 10px; }
@@ -1541,10 +1550,15 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 #book-actions:where(.review-bar) button { min-height: 44px; padding: 5px 12px; font-size: var(--m); border: 0; background: none; line-height: 1.2; }
 #book-actions:where(.review-bar) .review-main button { padding-inline: 24px; border-radius: 999px; font-weight: 600; }
 #book-actions:where(.review-bar) .primary { background: var(--accent); }
-.book-view #book-actions .review-main :is(.review-scope,.review-step) { flex: none; }
-#book-actions:where(.review-bar) .review-main .review-scope { background: color-mix(in srgb, var(--ink) 7%, var(--card)); color: var(--soft); font-weight: 500; padding-inline: 14px; }
-#book-actions:where(.review-bar) .review-main .review-scope[aria-pressed=true] { background: var(--user-soft, color-mix(in srgb, var(--user) 16%, var(--card))); color: var(--user); font-weight: 600; }
-#book-actions:where(.review-bar) .review-main .review-step { padding-inline: 0; color: var(--soft); font-weight: 400; }
+#book-actions .review-range { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--soft); font-size: var(--s); }
+#book-actions .review-unit { flex: 1; padding-inline: 6px; font-size: var(--s); }
+#book-actions .review-range button:not(.review-step) { min-height: 40px; flex: 1 1 auto; padding: 5px 8px; white-space: normal; border-radius: 999px; background: color-mix(in srgb, var(--ink) 7%, var(--card)); color: var(--soft); font-size: var(--s); }
+#book-actions .review-range button[aria-pressed=true] { background: color-mix(in srgb, var(--user) 16%, var(--card)); color: var(--user); font-weight: 600; }
+#book-actions .review-status { font-size: var(--s); color: var(--soft); text-align: center; }
+.handoff-state { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: var(--s); }
+.handoff-state > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.handoff-state small { display: block; color: var(--soft); font-size: inherit; margin-top: 4px; }
+.handoff-state button { color: var(--user); font-size: inherit; min-height: 44px; }
 .book-view #book-actions .review-main .review-rewrite {
   display: flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 6px;
   color: var(--who); background: color-mix(in srgb, var(--who) 10%, var(--card));
@@ -1552,19 +1566,11 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
 .review-rewrite .face { position: relative; width: 19px; height: 19px; background: none; }
 .review-rewrite .face svg { width: 100%; height: 100%; }
 .review-rewrite .face .letter { width: 11px; height: 11px; font: 700 8px/11px var(--ui); }
-/* Keep the partner's mark when place selection and undo share the same row. */
 @container (max-width: 435px) {
-  .book-view #book-actions .review-main button,
-  .book-view #book-actions .review-main .review-scope { padding-inline: 5px; font-size: 14px; }
-  .book-view #book-actions .review-main :is(.review-scope,.review-step) { min-width: 44px; }
-  .book-view #book-actions .review-main .review-step + .review-scope ~ .review-rewrite { flex: 0 0 44px; }
-  .review-main .review-step + .review-scope ~ .review-rewrite > span:last-child { display: none; }
-}
-@container (max-width: 332px) {
-  .book-view #book-actions .review-main :is(.review-scope,.review-step) ~ .review-rewrite { flex: 0 0 44px; }
-  .review-main :is(.review-scope,.review-step) ~ .review-rewrite > span:last-child { display: none; }
+  .book-view #book-actions .review-main button { padding-inline: 5px; font-size: 14px; }
 }
 @container (max-width: 307px) {
+  .book-view #book-actions .review-main .review-rewrite { gap: 3px; }
   .book-view #book-actions .review-main button { padding-inline: 3px; font-size: 13px; }
 }
 .review-places small.paired::before { content: "+ "; color: var(--user); font-weight: 600; }

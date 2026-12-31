@@ -244,8 +244,43 @@ function makeReader() {
   const candidate = () => focus && pending.get(focus.key); // The change under review.
   const targetText = b => candidate()?.revisions[b.key] ?? (pending.get(b.key)?.book.join
     ? pending.get(b.key).revisions[b.key] : current(b));
-  const call = (path, data) => api("/api/threads/" + room.id + "/book" + path,
-    {base:base(), draft:shared?.version, ...data}, 25);
+  let changedSource = null;
+  const draftKey = () => JSON.stringify([room.id,shared?.roots]);
+  const operation = () => [...crypto.getRandomValues(new Uint8Array(8))].map(n => n.toString(16).padStart(2,"0")).join("");
+  function sourceChanged(next) {
+    if (!active() || !shared || next.scope === shared.scope) return;
+    changedSource = next.roots || [];
+    showBars();
+    locationBar();
+    composer();
+    toast("Manuscript changed. Tap Reload manuscript to switch.");
+    if (journal.open && page === menuPage) menu();
+  }
+  async function reloadSource() {
+    const chat = talking;
+    journal.close();
+    close();
+    await open(chat);
+  }
+  async function call(path, data) {
+    const url = "/api/threads/" + room.id + "/book", token = generation;
+    if (changedSource && path && path !== "-drafts") throw Error("The manuscript selection changed. Reload the manuscript.");
+    try {
+      return await api(url + path,{base:base(), draft:shared?.version, scope:shared?.scope,...data},25);
+    } catch (error) {
+      if (token === generation && error.message.includes("manuscript selection changed")) sync(true);
+      if (data.operation && (!error.status || error.status >= 500)) {
+        // A dropped acknowledgement must never replay a model request automatically.
+        if (token === generation) toast(path === "-send" ? "Checking send…" : "Checking save…");
+        const status = await api(url + "-status",{operation:data.operation,comment:path === "-comment" ? data.id : undefined},5).catch(() => null);
+        if (status?.recorded) {
+          if (token === generation) toast(path === "-send" ? "Request received" : "Saved");
+          return status;
+        }
+      }
+      throw error;
+    }
+  }
 
   function readingArea() {
     const box = panel.getBoundingClientRect(), top = box.top + bars();
@@ -335,7 +370,9 @@ function makeReader() {
     if (motion) { motion.done = null; settle(); }
     endCarry();
     clearTimeout(scrollTimer);
-    comments.finish(); // A comment still being written is kept.
+    if (changedSource) comments.pause(draftKey());
+    else comments.finish(); // A comment still being written is kept.
+    changedSource = null;
     stopEditing(true);
     remember();
     if (!switching) localFlag("book-" + room.id, false);
@@ -436,6 +473,7 @@ function makeReader() {
       discussionOffset = read; // Somebody may have scrolled the chat while the text was loading.
       discuss(true,false);
     }
+    comments.resume(draftKey());
     if (Object.keys(initial.saved).some(k => !locate(k)) || Object.keys(initial.pending).some(k => !k.startsWith("comment:") && !pending.has(k))) {
       toast("The source changed. Earlier versions are in Drafts.");
     }
@@ -794,9 +832,10 @@ function makeReader() {
   }
 
   // One request at a time. Whoever asks meanwhile waits for the same one.
-  async function sync(force = false) {
+  async function sync(force = false, checkSource = false) {
+    if (checkSource && fetching) await fetching;
     if (saving && !force) return saving.catch(() => {});
-    if (active() && !fetching && (force || room.draft_version !== shared.version)) fetching = load();
+    if (active() && !fetching && (force || room.draft_version !== shared.version)) fetching = load(checkSource);
     return fetching;
   }
 
@@ -808,7 +847,7 @@ function makeReader() {
     try {
       const result = await call(path,{...data,landed:before.landed,include_draft:true});
       const next = result.drafts;
-      if (token === generation && next && shared === before && !fetching &&
+      if (token === generation && next && next.scope === before.scope && shared === before && !fetching &&
           (room.draft_version === before.version || room.draft_version === next.version)) {
         room.draft_version = next.version;
         applyDraft(next);
@@ -823,19 +862,21 @@ function makeReader() {
     }
   }
 
-  async function load() {
+  async function load(checkSource) {
     const token = generation;
     try {
       // If another edit arrived in transit, fetch again instead of painting a stale version.
       let next;
       do {
         const wanted = room.draft_version;
-        next = await call("-drafts",{landed:shared.landed});
+        next = await call("-drafts",{landed:shared.landed,check_source:checkSource});
         if (token !== generation) return;
         if (wanted === room.draft_version) break;
       } while (next.version !== room.draft_version);
+      if (shared.scope !== next.scope) return sourceChanged(next);
       room.draft_version = next.version;
-      if (shared.version !== next.version || shared.landed !== next.landed) applyDraft(next);
+      if (checkSource || shared.version !== next.version || shared.landed !== next.landed) applyDraft(next);
+      if (checkSource) toast("Source checked");
     } catch (error) {
       if (token === generation) toast(error.message);
     } finally {
@@ -965,7 +1006,14 @@ function makeReader() {
   function composer() {
     if (!active()) return;
     drawButtons();
-    for (const button of $("book-actions").querySelectorAll("[data-idle]")) button.disabled = !!room.busy;
+    const area = $("book-actions"), status = area.querySelector(".review-status");
+    for (const button of area.querySelectorAll("[data-idle]")) button.disabled = !!room.busy || !!changedSource;
+    if (status) {
+      const offline = events && events.readyState !== EventSource.OPEN;
+      status.hidden = !room.busy && !changedSource && !offline;
+      status.textContent = changedSource ? "Reload manuscript" : offline ? "Checking connection…" :
+        room.busy ? (room.writing ? "Writing…" : "Waiting for reply…") : "";
+    }
     offer();
   }
 
@@ -1014,7 +1062,8 @@ function makeReader() {
         paint();
         if (several && shown(places()[n])) toPlace(n); else jumpChange(); // Both views show the same place.
       };
-      const word = whole === focus ? " all" : "", scope = several && action("All " + focus.keys.size,() => {
+      const word = whole === focus ? " " + count(focus.keys.size,"place") : "";
+      const scope = several && action("All " + count(focus.keys.size,"place"),() => {
         whole = word ? null : focus;
         paint();
         area.querySelector(".review-scope").focus({preventScroll:true});
@@ -1044,7 +1093,14 @@ function makeReader() {
         Object.values(proposal.revisions).some(Boolean) ? viewSwitch(diff,show) : null,
         list.length > 1 ? go("left",() => turn(-1),"Previous change") : null,
         list.length > 1 ? go("right",() => turn(1),"Next change") : null],
-        ...[back,scope].filter(Boolean), discard, rewrite, action("Accept" + word, () => decide(true),"primary",true)));
+        discard, rewrite, action("Accept" + word, () => decide(true),"primary",true)));
+      const main = area.querySelector(".review-main");
+      if (scope || back) {
+        const single = scope && action("This place",() => { if (whole === focus) scope.click(); },"review-unit");
+        if (single) single.setAttribute("aria-pressed",String(!word));
+        main.before(el("div",{class:"review-range"},back || null,single || el("span",{class:"review-unit"},"Last place"),scope || null));
+      }
+      main.before(el("div",{class:"review-status",role:"status",hidden:true}));
     }
     context(); locationBar(); comments.draw(); drawPlace();
     if (talking) follow();
@@ -1086,7 +1142,7 @@ function makeReader() {
 
   function locationBar() {
     pannable();
-    const title = (visibleHeading || following.heading || following).title;
+    const title = changedSource ? "Reload manuscript" : (visibleHeading || following.heading || following).title;
     const index = $("book-index").firstElementChild;
     if (index.dataset.title !== title) {
       index.dataset.title = title;
@@ -1250,6 +1306,11 @@ function makeReader() {
     const marks = [...now].map(k => blocks.get(k).mark), pair = whole !== focus && marks.length > 1 ? marks.join(" and ") + " belong together, so one decision covers them" : "";
     const name = $("book-actions").querySelector(".review-place > span[data-place]");
     if (name) name.textContent = whole === focus ? marks[0] + " +" + (marks.length-1) : marks.join(" + ");
+    const range = $("book-actions").querySelector(".review-unit");
+    if (range) range.textContent = pair ? count(marks.length,"place") + " together" : "This place";
+    for (const button of $("book-actions").querySelectorAll(".review-main .danger,.review-main .primary")) {
+      button.setAttribute("aria-label",button.textContent + (whole === focus ? "" : pair ? " " + marks.join(" and ") + " together" : " this place"));
+    }
     line.classList.toggle("paired",!!pair);
     line.title = pair;
   }
@@ -1328,23 +1389,36 @@ function makeReader() {
       el("span",{},(p.asked || "").replace(/\s+/g," ")),changeLink(p))]) : [];
     for (const a of all) if (a.note) rows.push([place(a.id),el("li",{},number(a.id),el("span",{class:"bad"},a.note))]);
     if (!rows.length) return null;
-    const every = changes.length > 1 && action("Accept all",async () => {
+    const every = changes.length > 1 && action("Accept " + count(changes.length,"change"),async () => {
       if (saving) return toast("Saving…");
+      if (!active() && !await ready()) return;
       const left = waiting(), token = generation;
-      if (!left.length) return toast("These changes were already decided.");
+      if (!left.length) return toast("No matching changes in this manuscript.");
+      if (every.textContent !== "Accept " + count(left.length,"change")) {
+        every.textContent = "Accept " + count(left.length,"change");
+        return toast("Check the updated list before accepting.");
+      }
       every.removeAttribute("data-idle");
       every.disabled = true;
       every.textContent = "Saving…";
       try {
         saving = saveDecision("-review",{changes:left,accept:true});
-        const {done,unfit} = await saving;
+        const {done,unfit,conflicts} = await saving;
         if (token !== generation) return;
-        toast(count(done,"change") + " accepted." + (unfit ? " " + unfit + " overlapped with another change. " + (unfit > 1 ? "Their comments are" : "Its comment is") + " open again." : ""));
+        for (const [id,reason] of Object.entries(conflicts || {})) {
+          const link = every.closest(".answers")?.querySelector('[data-change="' + id + '"]');
+          if (link) {
+            link.title = reason + " · Review separately";
+            link.textContent = "Review separately";
+            link.closest("li").querySelector("span").textContent = reason + " · " + changes.find(c => c.id === id).asked;
+          }
+        }
+        toast(count(done,"change") + " accepted." + (unfit ? " " + unfit + " left for individual review." : ""));
       } catch (error) { if (token === generation) toast(error.message); }
       finally {
         every.dataset.idle = "";
         every.disabled = !!room?.busy;
-        every.textContent = "Accept all";
+        every.textContent = "Accept " + count(waiting().length,"change");
       }
     },"accept-all",true);
     return el("div",{class:"answers"},el("ol",{},...rows.sort((a,b) => a[0]-b[0]).map(r => r[1])),every || null);
@@ -1372,7 +1446,6 @@ function makeReader() {
   // Match the exact proposal, including decisions made in another chat.
   // Keep the original note if this log doesn't contain that proposal.
   function showDecisions(records = shared?.history || room.messages) {
-    let decided = false;
     const links = new Map([...$("log").querySelectorAll(".view-changes[data-change]:not([data-use])")].map(link => [link.dataset.change,link]));
     for (const m of records) {
       if (m.undoes) { // Undone, so the change waits again.
@@ -1391,7 +1464,6 @@ function makeReader() {
       if (link.dataset.outcome || m.left) continue; // Some of its places still wait.
       const [used,all] = m.places ? tally(m.proposal) : [Object.keys(m.revisions).length], accepted = used > 0;
       const label = !accepted ? "Discarded" : used < all ? "Accepted " + used + " of " + all : "Accepted";
-      decided = true;
       link.dataset.outcome = label + " · " + clock(m.ts);
       link.classList.add(accepted ? "accepted" : "kept");
       link.replaceChildren(icon(accepted ? "approved" : "history"),label);
@@ -1399,15 +1471,18 @@ function makeReader() {
       link.setAttribute("aria-label",label + " · View changes");
     }
     for (const [id,link] of links) if (!link.dataset.outcome && overtaken(id)) {
-      decided = true;
       link.dataset.outcome = "Replaced by a newer change";
       link.classList.add("kept");
       link.replaceChildren(icon("history"),"Replaced");
       link.title = "View changes · " + link.title + " · " + link.dataset.outcome;
       link.setAttribute("aria-label","Replaced · View changes");
     }
-    if (decided) for (const list of $("log").querySelectorAll(".answers:has(.accept-all)")) // For two changes or more.
-      if (list.querySelectorAll(".view-changes:not([data-outcome])").length < 2) list.querySelector(".accept-all").remove();
+    for (const list of $("log").querySelectorAll(".answers:has(.accept-all)")) {
+      const n = list.querySelectorAll(".view-changes:not([data-outcome])").length;
+      const button = list.querySelector(".accept-all");
+      if (n < 2) button.remove();
+      else if (button.hasAttribute("data-idle")) button.textContent = "Accept " + count(n,"change");
+    }
   }
 
   // How many places of a change were accepted, and how many were decided on.
@@ -1516,7 +1591,7 @@ function makeReader() {
     const label = m.book.label, model = m.who === "system" ? done[0].proposal && author(m) : author(m);
     return {id:m.id, at, waits, status, part, used, pieces:list, hand:m.hand, by:m.hand || m.who === "user" ? "user" : model || "", back:m.who !== "system",
       ts:(done[0] || m).ts, chat:origin(done[0] || m), label, title:m.asked || (m.hand ? "Edited by hand" : m.who === "system" && !m.proposal ? "Paragraph restored" : label),
-      fate:accepted.length ? list.some(p => p.moved) ? CHANGED : "In the paper" : done.length ? "" : "Replaced by a newer change",
+      fate:accepted.length ? accepted.every(d => shared.found?.includes(d.id)) ? "Found in source" : list.some(p => p.moved) ? CHANGED : "Accepted in draft" : done.length ? "" : "Replaced by a newer change",
       undoable:!lost && (accepted.length ? accepted.every(mine) : !!done.length && !!m.edits)};
   }
   const difference = (was, now) => /\n[ \t]*\n/.test(was + now) ? changes(was,now,prose) : flat(was) === flat(now) ? changes(was,now,typeset) : changes(flat(was),flat(now),typeset);
@@ -1702,23 +1777,18 @@ function makeReader() {
     const mine = hand;
     if (!mine || mine.sending) return;
     if (untouched()) return stopEditing();
-    const done = [];
     mine.sending = true;
     nameSave();
     try {
-      for (const one of mine.all) if (one.field.value !== one.shown) {
-        await call("-edit",{path:one.b.path,at:one.b.key,was:one.was,text:one.field.value});
-        one.shown = one.field.value;
-        done.push(one);
-      }
+      const edits = mine.all.filter(one => one.field.value !== one.shown)
+        .map(one => ({path:one.b.path,at:one.b.key,was:one.was,text:one.field.value}));
+      await call("-edit",{edits});
       await sync(true);
       if (hand === mine) stopEditing();
       for (const one of mine.all) unsaved.delete(one.b.key);
       keepWords();
       blocks.get(mine.b.key)?.node.parentElement.classList.remove("unsaved");
     } catch (error) {
-      if (done.length) await sync(true).catch(() => {}); // The title is saved, its text is not.
-      for (const one of done) one.was = current(one.b);
       mine.sending = false;
       if (hand === mine) nameSave();
       toast(error.message);
@@ -1836,12 +1906,18 @@ function makeReader() {
 
   // During a review the message is a further wish for that change. Otherwise it goes with the comments, or alone.
   // What is said during a turn, or together with feedback, leaves both where they are.
+  let attempt;
   async function send({mode,text,...message}) {
     const alone = mode !== "ask", change = !alone && !room.busy && !message.feedback && candidate(), ids = alone ? [] : change ?
       (change.comments || []).filter(id => room.comments.some(c => c.id === id)) : comments.attached().map(c => c.id);
     const i = room.messages.findIndex(m => m.id === message.feedback); // It is about what was on screen for the question.
     const place = i >= 0 ? room.messages[i].book?.keys || room.messages.slice(0,i).findLast(m => m.who === "user")?.seen : change && [...focus.keys];
-    await call("-send",{...message,mode,text,comments:ids,change:change ? change.id : undefined,seen:seen(place)});
+    const versions = Object.fromEntries(ids.map(id => [id,room.comments.find(c => c.id === id)?.revision ?? null]));
+    const data = {...message,mode,text,comments:ids,versions,change:change ? change.id : undefined,seen:seen(place)};
+    const signature = JSON.stringify([room.id,shared.scope,data]);
+    if (attempt?.signature !== signature) attempt = {signature,operation:operation()};
+    await call("-send",{...data,operation:attempt.operation});
+    attempt = null;
     comments.sentOff(ids);
   }
 
@@ -1965,17 +2041,50 @@ function makeReader() {
 
   function menu() {
     menuPage = showPage("Drafts · " + projectName(room));
+    if (changedSource) {
+      pages.append(el("p",{class:"hint"},"Manuscript changed from " + shared.roots.join(", ") + " to " + changedSource.join(", ") + "."));
+      controls.append(action("Reload manuscript",reloadSource,"primary"));
+      return;
+    }
     sync();
+    const check = action("Check source again",async () => {
+      check.disabled = true;
+      check.textContent = "Checking…";
+      await sync(true,true);
+      if (check.isConnected) { check.textContent = "Check source again"; check.disabled = false; }
+    });
     const total = [...saved.keys()].filter(k => aliases.has(k) || blocks.get(k).aliases || current(blocks.get(k)) !== blocks.get(k).text).length;
-    const copy = action("Copy accepted edits",() => copyChecked(call("-copy",{}).then(r => r.text),
-      () => copied(copy,sum,"Paste into your project chat")),"primary");
-    copy.disabled = !total;
+    const receiptKey = "copied-" + shared.scope;
+    let last;
+    try { last = JSON.parse(sessionStorage.getItem(receiptKey)); } catch {}
+    const copy = action("Copy accepted edits",() => {
+      const current = shared, request = call("-copy",{});
+      copyChecked(request.then(r => r.text),async () => {
+        const {records} = await request;
+        last = {at:Date.now()/1000,records};
+        try { sessionStorage.setItem(receiptKey,JSON.stringify(last)); } catch {}
+        if (shared !== current) return;
+        copied(copy,sum,"Paste into your project chat");
+        receipt();
+      },"Ready to copy");
+    },"primary");
+    copy.disabled = !total || !!shared.missing?.length;
     const groups = new Map(["Pending","Accepted","Source changed","Discarded","Earlier"].map(tag => [tag,[]]));
     for (const c of record()) groups.get(c.status).push(c);
     // It counts what the list shows: changes, whatever number of paragraphs each has.
     const sum = el("div",{class:"handoff-count"},count(groups.get("Accepted").length + groups.get("Pending").filter(c => c.used).length,"accepted change"),pending.size ? " · Excludes pending" : null);
     if (total) tools.append(sum);
     controls.append(copy);
+    const found = groups.get("Earlier").filter(c => c.fate === "Found in source").length;
+    const state = el("small",{role:"status"});
+    function receipt() {
+      const ids = last?.records || [], matches = ids.filter(id => shared.found?.includes(id)).length;
+      const progress = ids.length ? matches + " of " + ids.length + " copied edits found in source" : found ? found + " found in source" : "";
+      state.textContent = [total && "Accepted in draft",last && "Copied " + clock(last.at),progress,"Build not verified"].filter(Boolean).join(" · ");
+    }
+    receipt();
+    pages.append(el("div",{class:"handoff-state"},el("div",{},el("strong",{},shared.roots.join(" · ")),state),check));
+    if (shared.missing?.length) pages.append(el("p",{class:"problem"},"Missing manuscript files · " + shared.missing.join(", ")));
     const list = el("div",{class:"draft-list"});
     for (const [tag,items] of groups) {
       if (!items.length) continue;
@@ -2295,7 +2404,7 @@ function makeReader() {
     if (focus && !focus.keys.has(node?.dataset.block)) choose(null);
     if (past && !past.keys.has(node?.dataset.block)) hidePast();
   });
-  const comments = makeComments({foot,looking:() => !!past,active,locate,paragraphs,visit,split,still,call,
+  const comments = makeComments({foot,operation,stale:() => !!changedSource,looking:() => !!past,active,locate,paragraphs,visit,split,still,call,
     inScope:path => paragraphs.some(b => b.path === path), wording:targetText,
     change:id => pending.get("comment:" + id),
     // The message is about something else for now: a first read, a plan, a debate or a change under review.
@@ -2308,7 +2417,7 @@ function makeReader() {
       if (spot.top < area.top+20 || spot.bottom > area.bottom-90) panel.scrollTop += spot.top - area.top - Math.min(area.line,area.height*.3);
     },
     // One comment on its own. A change has one writer: with both chosen, the one who wrote the latest change goes on.
-    post:(comment,targets) => call("-send",{mode:"ask",comment,targets,seen:seen(comment.parts.map(p => p.key)),locale:navigator.language}),
+    post:(comment,targets) => call("-send",{mode:"ask",operation:comment.operation,comment,targets,seen:seen(comment.parts.map(p => p.key)),locale:navigator.language}),
     writer:() => { const to = recipients(); return to.length === 1 ? to[0] : room.messages.findLast(m => everyone.includes(m.who) && m.proposals?.length)?.who || lead(); },
     redraw() { context(); composer(); }});
   document.addEventListener("selectionchange",() => { if (active() && !getSelection().isCollapsed) cancelSwipe(); });
@@ -2346,12 +2455,12 @@ function makeReader() {
     if (e.key !== "Escape" || !peeking || e.defaultPrevented || e.isComposing || openPanel() || !$("model-panel").hidden || comments.writing() || hand) return;
     peek(false);
   });
-  $("book-index").onclick = index;
+  $("book-index").onclick = () => changedSource ? reloadSource() : index();
   $("book-size").onclick = zoom;
   $("book-find").onclick = search;
   $("book-menu").onclick = menu;
   $("book-exit").onclick = () => close();
-  return {active,away,fit,use,useLink,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
+  return {active,sourceChanged,scope:() => shared?.scope,away,fit,use,useLink,rewrap,rest,foot,talking:() => talking,hear,open,close,arrange,sync,review,composer,about,writer,send,firstRead:read,addRevision,answers,rank,showDecisions,setWriter,quoted,firstReader,
     uncover,comments,talk() { if (active() && !talking) discuss(true,false); },
     readWhat, readHere() { part = null; },
     section:() => section() && part ? part.name.flatMap(t => typeset(t)) : typeset((following.heading || following).title || shortLabel(following))};
