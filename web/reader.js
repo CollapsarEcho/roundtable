@@ -274,12 +274,17 @@ function makeReader() {
     dock.style.setProperty("--sink",(stays ? dock.offsetHeight - bar.offsetTop - stays : dock.offsetHeight + 60) + "px");
   }
 
+  function progress() {
+    const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
+    const y = Math.max(0,Math.min(end,panel.scrollTop));
+    $("book-strip").querySelector("i").style.transform = "scaleX(" + y / end + ")";
+    return y;
+  }
+
   // Reading on hides the bars and the message box. Turning back, or reaching the top, returns them.
   function slideBars() {
     if (hand || peeking || talking && !split.matches || document.activeElement === input) return showBars();
-    const end = Math.max(1,panel.scrollHeight - panel.clientHeight);
-    const y = Math.max(0,Math.min(end,panel.scrollTop)), step = y - lastY;
-    $("book-strip").querySelector("i").style.transform = "scaleX(" + y / end + ")";
+    const y = progress(), step = y - lastY;
     lastY = y;
     travel = step * travel < 0 ? step : travel + step;
     if (y < bars() || travel < -12) shell.classList.remove("bars-away");
@@ -1088,13 +1093,7 @@ function makeReader() {
       index.replaceChildren(...typeset(title));
       index.parentNode.title = index.textContent; // In full, since a long one is cut off.
     }
-    const at = following, name = at.section || title; // A paper counts through, so its section is enough.
-    const strip = $("book-strip").querySelector("span"), here = name + (at.mark ? " · " + at.mark : "");
-    if (strip.dataset.here !== here) {
-      strip.dataset.here = here;
-      strip.replaceChildren(...typeset(name),here.slice(name.length));
-      if (firstRead) { drawFirstRead(); composer(); } // It reads what is in view, also after scrolling beside the chat.
-    }
+    if (firstRead) { drawFirstRead(); composer(); } // It reads what is in view, also after scrolling beside the chat.
   }
 
   function track() {
@@ -2321,11 +2320,14 @@ function makeReader() {
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(track,110);
   },{passive:true});
-  new ResizeObserver(() => {
+  const reflow = new ResizeObserver(() => {
     if (!active() || !following) return;
+    progress(); // Rotation, a new font or a loaded figure can change the range without a scroll.
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(track,120);
-  }).observe(panel);
+  });
+  reflow.observe(panel);
+  reflow.observe(article,{box:"border-box"});
   // Reflow notes when the chat pane changes width.
   let inputWidth;
   new ResizeObserver(() => {

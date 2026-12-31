@@ -105,7 +105,7 @@ body {
   font-variant-numeric: tabular-nums; /* The usual 1 of Anthropic Sans touches the next word. */
 }
 /* A `font` rule of their own resets it for these. */
-body :is(.card, .settled, .record, .heading h2, .draft-list h3, .draft-what small, .place-row strong, .handoff-count, .acts button, #book-strip) { font-variant-numeric: tabular-nums; }
+body :is(.card, .settled, .record, .heading h2, .draft-list h3, .draft-what small, .place-row strong, .handoff-count, .acts button) { font-variant-numeric: tabular-nums; }
 h1, h2, h3, h4, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 option, optgroup { font-family: inherit; }
@@ -1783,18 +1783,16 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   .book-view > #book-tools { transition: transform .2s ease-out, visibility .2s; }
   .book-view #book { grid-row: 1 / -1; }
   .bars-away:not(.apart) > #book-tools { transform: translateY(calc(-1 * var(--head))); visibility: hidden; }
-  /* Reading on leaves the name alone, in a small capsule that fills from the left. */
+  /* Only the line shows. Its tap area follows the reader, clear of the screen cutout in either orientation. */
   .book-view #book-strip {
-    display: grid; place-items: center; grid-area: 1 / 1; align-self: start; justify-self: center; z-index: 1; position: relative; max-width: 74%; height: 40px; padding: 0;
-    border: 0; background: none; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s;
+    display: block; grid-area: 1 / 1; align-self: start; justify-self: stretch; z-index: 1; position: relative; height: 24px; padding: 0;
+    margin: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    border: 0; border-radius: 0; background: none; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s;
   }
   .bars-away:not(.apart) #book-strip { opacity: 1; visibility: visible; }
-  #book-strip::after { content: ""; position: absolute; inset: 0 -14px -4px; }
-  #book-strip b {
-    position: relative; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; padding: 0 14px; border: 1px solid var(--line); border-radius: 99px;
-    background: var(--card); box-shadow: 0 3px 12px rgb(0 0 0 / .1); color: var(--soft); font: var(--xs)/26px var(--ui);
-  }
-  #book-strip i { position: absolute; inset: 0; background: color-mix(in srgb, var(--user-mark) 16%, transparent); transform: scaleX(0); transform-origin: 0 0; }
+  #book-strip::before, #book-strip i { position: absolute; inset: 0 0 auto; height: 3px; }
+  #book-strip::before { content: ""; background: var(--line); }
+  #book-strip i { background: var(--user-mark); transform: scaleX(0); transform-origin: left; }
   .top .menu { width: var(--button); min-width: 0; min-height: var(--button); border: 1px solid var(--line); border-radius: 50%; background: var(--card); box-shadow: 0 3px 12px rgb(0 0 0 / .1); }
   :root { --manuscript-leading: 1.54; }
   #book-pages { --gutter: 6px; font-size: calc(16px + var(--adjust, 0px)); }
@@ -1806,6 +1804,10 @@ body:has(.by-hand-open) .toast { margin-bottom: max(0px, calc(var(--keyboard, 0p
   /* Reading on moves the message box away with the bar at the top. A change under review stays in its place. */
   .book-view .composer { transition: transform .2s ease-out, margin-bottom .18s ease-out; }
   .text-only.bars-away .composer { transform: translateY(var(--sink)); }
+  .text-only.bars-away #chat-rise { display: none; }
+  /* The review bar stops above the home indicator. Move the controls below it past that gap as well. */
+  .text-only.bars-away #book-actions:not([hidden]) ~ :is(.options,#first-read,#reply-preview,#book-line),
+  .text-only.bars-away #book-actions:not([hidden]) ~ .compose-line .entry { translate: 0 calc(var(--dock) + 12px); }
   /* The keyboard leaves little of a phone's screen, so the review bar waits until the writing is done. */
   @media (hover: none) and (max-width: 599px), (hover: none) and (max-height: 599px) { .text-only .composer:has(textarea:focus) #book-actions:not([hidden]) { display: none; } }
   /* While a paragraph is edited by hand, nothing else floats over the text. */

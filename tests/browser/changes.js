@@ -108,9 +108,12 @@ if(splitView){ // The header stays, except in a slim window without the chat.
   input.blur(); await settled();
   // Reading on takes the message box away. The change under review stays.
   if(narrow.matches && handsOn){
+    const shell=doc.closest(".room");
+    shell.style.setProperty("--dock","34px"); // Leave room for a phone's home indicator.
     doc.style.paddingBottom="1500px"; await tick(); for(const y of [40,140,300]){ doc.scrollTop=y; await tick(); }
     await until(()=>doc.closest(".room").classList.contains("bars-away"),"bars stayed"); await settled();
-    check(box(entry).top>=innerHeight-1 && box(bar).bottom<=innerHeight-7 && box(bar).bottom>innerHeight-40 && bar.contains(document.elementFromPoint(box(bar).left+60,box(bar).bottom-20)),"the review bar left with the message box "+[box(entry).top,box(bar).bottom,innerHeight]);
+    check(!rise.offsetHeight && box(entry).top>=innerHeight && aligned(box(bar).bottom,innerHeight-34) && bar.contains(document.elementFromPoint(box(bar).left+60,box(bar).bottom-20)),"the review bar left with the message box "+[box(entry).top,box(bar).bottom,innerHeight]);
+    shell.style.removeProperty("--dock");
     doc.style.paddingBottom=""; doc.scrollTop=0; await until(()=>!doc.closest(".room").classList.contains("bars-away"),"bars away at the top"); await settled();
   }
   await drop(); talkTo("gpt"); await settled(); leaveChat(); await settled();
@@ -185,6 +188,7 @@ if(splitView){ // The header stays, except in a slim window without the chat.
 if(narrow.matches && !splitView){
   const shell=doc.closest(".room"), strip=$("book-strip"), shown=node=>getComputedStyle(node).visibility==="visible";
   leaveChat(); await settled();
+  shell.style.setProperty("--dock","34px");
   doc.scrollTop=0; await tick();
   const line=doc.querySelectorAll(".book-para")[3];
   for(const y of [40,140,300]){
@@ -195,15 +199,27 @@ if(narrow.matches && !splitView){
     await tick();
   }
   await until(()=>shell.classList.contains("bars-away") && !shown($("book-tools")) && shown(strip),"header stayed while reading on");
-  check(strip.textContent.includes("¶") && input.closest(".entry").getBoundingClientRect().top>=innerHeight,"no position strip, or the message box stayed");
+  await settled();
+  const fill=()=>strip.querySelector("i").getBoundingClientRect(), page=doc.getBoundingClientRect();
+  const progressFits=()=>Math.abs(fill().width-page.width*doc.scrollTop/(doc.scrollHeight-doc.clientHeight))<1;
+  check(!strip.textContent && aligned(fill().left,page.left) && aligned(fill().top,page.top) && fill().height>0 && fill().height<=3 && progressFits(),"reading progress does not fit the page");
+  check(!$("chat-rise").offsetHeight && input.closest(".entry").getBoundingClientRect().top>=innerHeight,"the arrow or message box stayed");
+  const pages=$("book-pages");
+  pages.style.paddingBottom="2000px";
+  await until(progressFits,"progress did not follow a change in text height");
+  pages.style.paddingBottom="";
+  shell.style.removeProperty("--dock");
   doc.scrollTop-=40;
   await until(()=>!shell.classList.contains("bars-away") && shown($("book-tools")) && barsInPlace(),"header did not return");
   doc.scrollTop+=80;
   await until(()=>shown(strip),"header did not hide again");
-  strip.click();
+  const target=document.elementFromPoint(page.left+page.width/2,page.top+12);
+  check(strip.contains(target),"the progress line is too hard to tap");
+  target.click();
   await until(()=>shown($("book-tools")),"strip tap did not return the header");
   const rests=what=>until(()=>!$("composer").getAnimations().length && aligned(input.closest(".entry").getBoundingClientRect().bottom,innerHeight-8),what);
   await rests("strip tap did not return the message box");
+  check($("chat-rise").offsetHeight,"the arrow did not return with the message box");
   // The chat follows the finger from the left. Stopping half way changes nothing.
   const y=doc.scrollTop, point=x=>({clientX:x,clientY:300,identifier:1});
   const touch=(node,type,x,wait)=>node.dispatchEvent(Object.assign(new Event(type,{bubbles:true,cancelable:true}),
