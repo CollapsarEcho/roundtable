@@ -773,7 +773,12 @@ function receive(event, landing = false, how) {
       hideCommands();
       showModels(false);
     }
-    if (book.active()) book.sync();
+    if (book.active()) {
+      book.sync();
+      // Reconnecting can skip comment and busy events without changing the draft.
+      // Refresh the open reader's comments and review buttons even in that case.
+      book.comments.draw();
+    }
     drawRoom();
     drawSide();
     if (!fresh) refresh().catch(() => {});

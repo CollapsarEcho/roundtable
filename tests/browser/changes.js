@@ -83,6 +83,20 @@ if(splitView){ // The header stays, except in a slim window without the chat.
   leaveChat(); await settled(); check(!rise.classList.contains("news"),"the dot stayed after reading");
   await write("[[Combined|Joined]]"); await until(reviewShown,"the change did not show itself"); await tick(); await settled();
   check(alone() && doc.querySelector(".fixed ins") && !rise.classList.contains("news"),"the change did not open in the text"); checkReadingControls();
+  // A reconnect can replace the last busy event after the reader already has the new draft.
+  await until(()=>!room.busy,"the change is still being written");
+  const actions=()=>[...bar.querySelectorAll(".review-main button")];
+  const reconnected=busy=>receive({type:"snapshot",room:{...room,busy}});
+  receive({type:"busy",busy:"Working"});
+  check(actions().length===3 && actions().every(b=>b.disabled),"review enabled during an answer");
+  reconnected(null);
+  check(reviewShown() && actions().every(b=>!b.disabled) && doc.querySelector(".fixed ins"),"review stayed disabled after reconnecting to the same draft");
+  rise.click(); await settled();
+  reconnected("Working");
+  check(actions().every(b=>b.disabled),"reconnecting during an answer left the review enabled");
+  reconnected(null);
+  rise.click(); await settled();
+  check(reviewShown() && actions().every(b=>!b.disabled),"the latest messages covered a stale review after reconnecting");
   // Writing what should be different. A phone has no room for the review bar next to the keyboard, and a tap in the text only ends the writing.
   input.focus(); await settled();
   check(handsOn && !tablet ? !bar.offsetHeight : bar.offsetHeight && box(bar).bottom<=box(entry).top-7,"review bar while writing "+[bar.offsetHeight,box(bar).bottom,box(entry).top]);
