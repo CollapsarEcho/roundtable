@@ -228,6 +228,17 @@ I wrote the first draft.}
             if path=="/api/test-onward":
                 onward.set()
                 return {"ok":True}
+            if path=="/api/test-reconnect":
+                # The first message reaches the live stream. The next one must come from the snapshot.
+                if not body.get("drop"):
+                    beta.post("gpt", "Before disconnect")
+                else:
+                    with beta.lock:
+                        for client in beta.clients:
+                            client.closed = True
+                            client.put_nowait('{"type":"busy","busy":"Reading"}')
+                        beta.post("gpt", "While offline")
+                return {"ok":True}
             if path=="/api/test-land":
                 # The project's editor applies a copied handoff exactly. Restored after the check.
                 files = [chapter, chapter.with_name("results.tex")]

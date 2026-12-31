@@ -1123,11 +1123,29 @@ class Room:
                     return text, {k: message.get(k) for k in ("who", "model", "effort")}
         return "", None
 
-    def subscribe(self):
+    def subscribe(self, resume=None):
         client = queue.Queue(maxsize=512)
         with self.lock, self.drafts.lock:
+            view = self.view()
+            event = {"type": "snapshot", "room": view}
+            if resume is not None:
+                # Only the previous snapshot is acknowledged. Any live messages since then
+                # will be replaced by the tail, including those received before the break.
+                messages = view["messages"]
+                def checkpoint(history):
+                    # Check the displayed messages too: old questions and plan titles can change.
+                    data = json.dumps([view["id"], history], ensure_ascii=False, separators=(",", ":"))
+                    return f"{len(history)}-" + hashlib.sha256(data.encode()).hexdigest()
+
+                client.checkpoint = checkpoint(messages)
+                match = re.fullmatch(r"([1-9][0-9]{0,8})-[0-9a-f]{64}", resume)
+                if match and (count := int(match[1])) <= len(messages):
+                    previous = client.checkpoint if count == len(messages) else checkpoint(messages[:count])
+                    if previous == resume:
+                        event["base"] = previous
+                        view["messages"] = messages[count:]
             # In many short lines. Safari goes over a line again with every piece that arrives, and a long chat takes megabytes.
-            client.put(json.dumps({"type": "snapshot", "room": self.view()}, ensure_ascii=False, separators=(",\n", ":")))
+            client.put(json.dumps(event, ensure_ascii=False, separators=(",\n", ":")))
             self.clients.add(client)
             self.drafts.clients.add(client)
         return client
@@ -3031,7 +3049,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "threads"]:
             room = self.room(parts[2])
             if parts[3] == "events":
-                return self.stream(room)
+                return self.stream(room, self.headers.get("Last-Event-ID", "") if url.query == "resume" else None)
         if len(parts) == 5 and parts[:2] == ["api", "threads"] and parts[3] == "figure":
             kind, image = self.room(parts[2]).figure(parts[4], "large" in url.query)
             return self.reply(200, image, kind)
@@ -3115,18 +3133,20 @@ class Handler(BaseHTTPRequestHandler):
                 return {"path": room.export()}
         raise UserError("Unknown action")
 
-    def stream(self, room):
+    def stream(self, room, resume=None):
         self.connection.settimeout(20)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
-        client = room.subscribe()
+        client = room.subscribe(resume)
+        first = f"id: {client.checkpoint}\n" if resume is not None else ""
         try:
             while not getattr(client, "closed", False):
                 try:
-                    data = "data: %s\n\n" % client.get(timeout=15).replace("\n", "\ndata: ")
+                    data = first + "data: %s\n\n" % client.get(timeout=15).replace("\n", "\ndata: ")
+                    first = ""
                 except queue.Empty:
                     data = ": ping\n\n"
                 self.wfile.write(data.encode("utf-8"))

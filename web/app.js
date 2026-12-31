@@ -728,11 +728,27 @@ function openThread(id, pending = false, how = "chosen") {
   leaveThread();
   $("title").textContent = "Loading…";
   history.replaceState(null, "", "#" + id);
-  const stream = events = new EventSource("/api/threads/" + id + "/events");
-  stream.onmessage = ({ data }) => {
+  connectThread(id, pending, how);
+}
+
+function connectThread(id, pending, how) {
+  const stream = events = new EventSource("/api/threads/" + id + "/events?resume");
+  let checkpoint, prefix;
+  stream.onmessage = ({ data, lastEventId }) => {
     if (events !== stream) return;
     const event = JSON.parse(data);
     if (event.type === "snapshot" ? event.room.id !== id : room?.id !== id) return;
+    if (event.type === "snapshot") {
+      if (event.base) {
+        if (event.base !== checkpoint) { // A fresh stream asks for the entire history without closing the reader.
+          stream.close();
+          return connectThread(id, pending, how);
+        }
+        event.room.messages = prefix.concat(event.room.messages);
+      }
+      checkpoint = lastEventId;
+      prefix = event.room.messages.slice(); // Live events append to the room, never to the saved prefix.
+    }
     receive(event, pending, how);
     if (pending && event.type === "snapshot") {
       const target = pending;

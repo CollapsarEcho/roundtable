@@ -298,3 +298,26 @@ check(!$("log").querySelector(".decision") && $("log").textContent.includes("wit
       $("log").textContent.includes("Question closed") && $("log").querySelector(".me .quote"),"closed items after reload");
 for(const item of $("log").querySelectorAll(".msg, .card, .record, .quote, .meta, .settled"))
   check(item.scrollWidth<=item.clientWidth+1 && item.getBoundingClientRect().right<=innerWidth+1,"reply overflow "+item.className);
+{ // The browser reconnects with Last-Event-ID. Even a message already received live occurs only once.
+  const before=room.messages.map(m=>m.id), stream=events;
+  let resumed;
+  stream.addEventListener("message",e=>{
+    const data=JSON.parse(e.data);
+    if(data.type==="snapshot") resumed=data;
+  });
+  input.value="Keep this note";
+  await api("/api/test-reconnect",{});
+  await until(()=>room.messages.at(-1)?.text==="Before disconnect","the live message was lost");
+  await api("/api/test-reconnect",{drop:true});
+  // Firefox waits several seconds before reconnecting.
+  for(let i=0;i<100 && !resumed;i++) await new Promise(resolve=>setTimeout(resolve,100));
+  check(resumed,"no snapshot after reconnect "+[stream.readyState,events===stream,room.messages.length-before.length]);
+  check(resumed.base && resumed.room.messages.length===2 && room.messages.length===before.length+2 &&
+    room.messages.slice(0,-2).every((m,i)=>m.id===before[i]) && room.messages.slice(-2).map(m=>m.text).join()==="Before disconnect,While offline" &&
+    !room.busy && input.value==="Keep this note","reconnect lost history, duplicated a live message or cleared the input");
+  // An unrecognized base must trigger a full snapshot without leaving the thread.
+  stream.onmessage({data:JSON.stringify({type:"snapshot",base:"unknown",room:{id:room.id,messages:[]}})});
+  const current=room;
+  await until(()=>events!==stream && room!==current,"no fallback for a missing snapshot");
+  check(room.messages.length===before.length+2 && input.value==="Keep this note","full recovery lost the chat");
+}

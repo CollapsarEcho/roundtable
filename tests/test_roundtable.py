@@ -3045,6 +3045,37 @@ class Reliability(Base):
         self.room.unsubscribe(new)
         self.assertFalse(self.room.clients)
 
+    def test_reconnect_reuses_only_an_unchanged_snapshot_prefix(self):
+        def reconnect(resume=None, prefix=None):
+            client = self.room.subscribe(resume)
+            self.room.unsubscribe(client)
+            event = json.loads(client.get_nowait())
+            self.assertEqual(event["type"], "snapshot")
+            if prefix is None:
+                self.assertNotIn("base", event)
+            else:
+                self.assertEqual(event["base"], resume)
+                event["room"]["messages"] = prefix + event["room"]["messages"]
+            self.assertEqual(event["room"], self.room.view())
+            return getattr(client, "checkpoint", None), event["room"]["messages"]
+
+        first = self.room.post("gpt", "A question", question={"question":"Which format?"})
+        self.assertIsNone(reconnect()[0])  # A page without resume support.
+        cursor, history = reconnect("")
+        self.room.set_busy("Reading")
+        self.assertEqual(reconnect(cursor, history)[0], cursor)
+        self.room.post("user", "A second message.\n🪐")
+        self.room.set_busy(None)
+        changed, more = reconnect(cursor, history)
+        self.assertNotEqual(changed, cursor)
+        reconnect(changed, more)
+        for invalid in ("", "x", "9"*5000, "99-"+"0"*64, "1-"+"0"*64):
+            reconnect(invalid)
+        # A previous message can acquire a different display even though its ID is unchanged.
+        self.room.earlier_questions.add(first["id"])
+        reconnect(changed)
+        reconnect(cursor)
+
     def test_context_retains_approval_and_current_request_without_changing_history(self):
         plan = self.reviewed("### Frozen\nImportant decision")
         self.room.approve(plan["id"])
